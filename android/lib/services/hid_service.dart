@@ -20,6 +20,10 @@ class HidService extends ChangeNotifier {
   double _pointerSensitivity = 2.5;
   String _channel = 'none';  // bt / tcp / none
 
+  // 触控板亚像素余量：慢速移动时不足 1px 的增量累积到下次一起发
+  double _resX = 0;
+  double _resY = 0;
+
   bool get enabled => _enabled;
   bool get registered => _registered;
   bool get hostConnected => _hostConnected;
@@ -37,6 +41,7 @@ class HidService extends ChangeNotifier {
     final c = await NativeBridge.instance.inputChannel();
     if (c != _channel) {
       _channel = c;
+      resetPointerRemainder();
       notifyListeners();
     }
   }
@@ -101,11 +106,20 @@ class HidService extends ChangeNotifier {
   }
 
   /// 触控板相对位移，输入为屏幕像素增量。
+  ///
+  /// 慢速拖动时单个事件的增量往往不足 1 像素，若每次都 `round()` 再发送，
+  /// 小数部分会被反复丢弃——表现为「手指在慢慢移，箭头却一顿一顿地跳」。
+  /// 这里把不足一像素的余量累积下来，攒够 1px 再发，慢速移动即变连续。
   Future<void> move(double dx, double dy) async {
     if (!_enabled) return;
+    _resX += dx * _pointerSensitivity;
+    _resY += dy * _pointerSensitivity;
+    // 取整数部分发出去，小数部分留到下次（因此余量恒在 (-1,1) 内）
+    var remainX = _resX.truncate();
+    var remainY = _resY.truncate();
+    _resX = (_resX - remainX).clamp(-1.0, 1.0);
+    _resY = (_resY - remainY).clamp(-1.0, 1.0);
     // 蓝牙 HID 单次最大 ±127，拆成多段发送（网络通道同样适用）
-    var remainX = (dx * _pointerSensitivity).round();
-    var remainY = (dy * _pointerSensitivity).round();
     while (remainX != 0 || remainY != 0) {
       final stepX = remainX.clamp(-127, 127);
       final stepY = remainY.clamp(-127, 127);
@@ -127,6 +141,12 @@ class HidService extends ChangeNotifier {
       remainX -= stepX;
       remainY -= stepY;
     }
+  }
+
+  /// 丢弃未发出的亚像素余量（切换连接/关开关时调用，避免残量突然生效）
+  void resetPointerRemainder() {
+    _resX = 0;
+    _resY = 0;
   }
 
   Future<void> scroll(double dy) async {
