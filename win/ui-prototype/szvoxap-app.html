@@ -87,10 +87,12 @@ h1,h2,h3,p{margin:0}
 
 /* 底部输入栏 */
 .input-bar{flex-shrink:0;display:flex;gap:8px;padding:12px 16px 6px;align-items:center}
-.input-box{flex:1;height:46px;border-radius:23px;background:var(--card-2);border:1px solid var(--field-line);
+.input-box{flex:1;height:46px;border-radius:3px;background:var(--card-2);border:1px solid var(--field-line);
   display:flex;align-items:center;padding:0 16px;color:var(--ink-4);font-size:12.5px}
+.input-box.voice{justify-content:center}
 .circle{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   border:1px solid var(--field-line);background:var(--card-2);color:var(--ink-2);flex-shrink:0}
+.circle[hidden]{display:none}
 .circle svg{width:20px;height:20px}
 .circle.send{background:var(--green-2);border-color:var(--green-2);color:#fff}
 .foot{flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 16px 14px;
@@ -146,10 +148,11 @@ h1,h2,h3,p{margin:0}
   color:var(--ink-2);font-size:11px;display:inline-flex;align-items:center}
 .chip.on{background:var(--green-soft);border-color:var(--green);color:var(--green-text);font-weight:600}
 .tc-row{display:flex;gap:9px}
-.tc-card{flex:1;border:1px solid var(--field-line);border-radius:12px;padding:11px;background:var(--card-2)}
+.tc-card{flex:1;border:1px solid var(--field-line);border-radius:12px;padding:11px;background:var(--card-2);
+  display:flex;align-items:center;justify-content:space-between;gap:10px}
 .tc-card.on{border-color:var(--green);background:var(--green-soft)}
 .tc-card .ic{width:26px;height:26px;border-radius:8px;background:#0F1319;display:flex;align-items:center;justify-content:center;
-  color:var(--ink-2);margin-bottom:7px}
+  color:var(--ink-2);flex-shrink:0}
 .tc-card .ic svg{width:15px;height:15px}
 .tc-card .t{font-size:12px;font-weight:600;color:var(--ink)}
 .tc-card .s{font-size:9.5px;color:var(--ink-3);margin-top:1px}
@@ -218,13 +221,10 @@ h1,h2,h3,p{margin:0}
             <div class="brand">szVoxTap</div>
             <div class="sp"></div>
             <span class="pill">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>
-              HID 待连
-            </span>
-            <span class="pill">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="18" rx="4"/><path d="M12 3v5"/><path d="M4 12H2M20 12h-2"/></svg>
               飞鼠
             </span>
+            <span class="pill">HID</span>
             <button class="icon-btn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.26.61.87 1.03 1.56 1.03H21a2 2 0 1 1 0 4h-.09c-.69 0-1.3.42-1.56 1.03Z"/></svg>
             </button>
@@ -267,9 +267,11 @@ h1,h2,h3,p{margin:0}
           </div>
 
           <div class="input-bar">
-            <div class="input-box">输入文字，发送到电脑…</div>
-            <div class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
-            <div class="circle send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+            <div class="circle" id="bar-toggle" title="切换输入方式">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>
+            </div>
+            <div class="input-box voice" id="bar-box">按住 说话</div>
+            <div class="circle send" id="bar-send" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
           </div>
           <div class="foot">
             <span class="link">
@@ -314,12 +316,12 @@ h1,h2,h3,p{margin:0}
             <div class="card">
               <div class="tc-row">
                 <div class="tc-card">
+                  <div><div class="t">蓝牙 BLE</div><div class="s">HID + BLE GATT</div></div>
                   <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg></div>
-                  <div class="t">蓝牙 BLE</div><div class="s">HID + BLE GATT</div>
                 </div>
                 <div class="tc-card on">
-                  <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6 4"/></svg></div>
-                  <div class="t">IP 直连</div><div class="s">Wi-Fi / USB / 公网</div>
+                  <div><div class="t">IP 直连</div><div class="s">Wi-Fi / USB / 公网</div></div>
+                  <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></div>
                 </div>
               </div>
               <div class="tcp">
@@ -498,6 +500,23 @@ document.querySelectorAll(".chips").forEach(function(group){
     });
   });
 });
+
+// 输入栏：语音 / 文字 切换（微信语音栏样式）
+(function(){
+  var btn=document.getElementById("bar-toggle"); if(!btn) return;
+  var box=document.getElementById("bar-box"), send=document.getElementById("bar-send");
+  var KB='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>';
+  var MIC='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+  var voice=true;
+  btn.addEventListener("click", function(){
+    voice=!voice;
+    if(voice){
+      btn.innerHTML=KB; box.classList.add("voice"); box.textContent="按住 说话"; send.hidden=true;
+    }else{
+      btn.innerHTML=MIC; box.classList.remove("voice"); box.textContent="输入文字，发送到电脑…"; send.hidden=false;
+    }
+  });
+})();
 </script>
 </body>
 </html>
