@@ -33,13 +33,13 @@ except ImportError:  # pragma: no cover
     raise SystemExit(2)
 
 from .keymap import BUTTONS, PRESSES, get_keymap
+from .paths import package_asset
 from .runtime import ServerRuntime
 from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
 APP_VERSION = "0.5.0"
-ASSETS = Path(__file__).with_name("assets")
-ICON_PATH = ASSETS / "app.png"
+ICON_PATH = package_asset("app.png")
 LOG_DIR = Path(os.getenv("APPDATA") or str(Path.home())) / "szVoxTap"
 
 # 左侧图标栏：(符号, 中文名, tooltip, 页面标题, 副标题)

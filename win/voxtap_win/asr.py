@@ -15,8 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-UPSTREAM_APP = (Path(__file__).resolve().parents[1]
-                / "third_party" / "DoubaoVoiceIME" / "app")
+from .paths import UPSTREAM_APP
 
 ENGINE_SPECS = {
     "doubao_api": ("api_doubao", "DoubaoApiEngine"),

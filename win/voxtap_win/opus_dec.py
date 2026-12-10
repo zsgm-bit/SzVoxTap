@@ -11,6 +11,8 @@ import os
 import sys
 from pathlib import Path
 
+from .paths import bundle_root
+
 SAMPLE_RATE = 16000
 CHANNELS = 1
 FRAME_SAMPLES = 320          # 20ms @ 16kHz
@@ -27,13 +29,15 @@ class OpusError(RuntimeError):
 
 
 def find_opus_dll() -> str:
-    """按优先级找 opus.dll：环境变量 → 包目录 → 上游 app 目录 → 当前目录。"""
+    """按优先级找 opus.dll：环境变量 → 包目录 → 解包目录 → 上游 app → 当前目录。"""
     here = Path(__file__).resolve().parent
     env = os.environ.get("VOX_OPUS_DLL")
+    root = bundle_root()
     candidates = [
         Path(env) if env else None,
         here / "opus.dll",
-        here.parent / "third_party" / "DoubaoVoiceIME" / "app" / "opus.dll",
+        root / "opus.dll",
+        root / "third_party" / "DoubaoVoiceIME" / "app" / "opus.dll",
         Path.cwd() / "opus.dll",
         Path(sys.executable).resolve().parent / "opus.dll",
     ]

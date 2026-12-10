@@ -37,3 +37,7 @@ verify_out/
 # 系统
 .DS_Store
 Thumbs.db
+
+# PyInstaller 产物
+win/build/
+win/dist/
