@@ -301,42 +301,42 @@ class _AirMouseToggle extends StatelessWidget {
         final on = air.active;
         return GestureDetector(
           onTap: air.toggle,
-          // 长按 = 一键回中（光标卡在边上 / 找不到时的兜底）
+          // 长按 = 一键回中（光标卡在边上 / 找不到时的兜底）。
+          // 注意：这里不能再套 Tooltip——它默认 triggerMode=longPress，内部
+          // LongPressGestureRecognizer 会先进手势竞技场并胜出，长按只弹气泡，
+          // recenter 永远不触发（真机踩过）。
           onLongPress: () => CursorLink.instance.recenter(),
-          child: Tooltip(
-            message: '点按开关飞鼠 · 长按把光标拉回屏幕中心',
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 2),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: on
-                    ? const Color(0xFF2D6BFF).withValues(alpha: 0.20)
-                    : const Color(0xFF171B22),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: on ? const Color(0xFF2D6BFF) : const Color(0xFF2A2F3A),
-                ),
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: on
+                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.20)
+                  : const Color(0xFF171B22),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: on ? const Color(0xFF2D6BFF) : const Color(0xFF2A2F3A),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.air_rounded,
-                      size: 14,
-                      color:
-                          on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686)),
-                  const SizedBox(width: 4),
-                  Text(
-                    '飞鼠',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: on
-                          ? const Color(0xFF7FA6FF)
-                          : const Color(0xFF6E7686),
-                    ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.air_rounded,
+                    size: 14,
+                    color:
+                        on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686)),
+                const SizedBox(width: 4),
+                Text(
+                  '飞鼠',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: on
+                        ? const Color(0xFF7FA6FF)
+                        : const Color(0xFF6E7686),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
