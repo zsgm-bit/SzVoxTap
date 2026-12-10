@@ -9,6 +9,7 @@ import '../services/ble_service.dart';
 import '../services/hid_service.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
+import '../widgets/mouse_buttons.dart';
 import '../widgets/touchpad.dart';
 import '../services/transport_service.dart';
 import 'settings_page.dart';
@@ -53,9 +54,12 @@ class _PadPageState extends State<PadPage> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF0D0F13),
         elevation: 0,
-        titleSpacing: 16,
+        titleSpacing: 12,
         title: const Text('szVoxTap',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         actions: [
           // HID 开关（默认开）
           _HidToggle(),
@@ -86,6 +90,9 @@ class _PadPageState extends State<PadPage> {
                   ],
                 ),
               ),
+              // 鼠标三键条：左/中/右走实体按钮，避开系统多指手势
+              const SizedBox(height: 8),
+              const MouseButtonBar(),
               _SplitHandle(
                 onDrag: (dy) => setState(() {
                   _topFlex = (_topFlex + dy * 2).round().clamp(20, 460);
@@ -142,41 +149,46 @@ class _HidToggle extends StatelessWidget {
     return AnimatedBuilder(
       animation: hid,
       builder: (context, _) {
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.mouse_outlined, size: 16,
-              color: hid.enabled ? const Color(0xFF26B36B) : const Color(0xFF5E6675)),
-            const SizedBox(width: 4),
-            GestureDetector(
-              onTap: () => hid.setEnabled(!hid.enabled),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: hid.enabled
-                      ? const Color(0xFF26B36B).withValues(alpha: 0.18)
-                      : const Color(0xFF171B22),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: hid.enabled ? const Color(0xFF26B36B) : const Color(0xFF2A2F3A),
-                  ),
-                ),
-                child: Text(
-                  !hid.enabled
-                      ? 'HID 关'
-                      : hid.channel == 'bt'
-                          ? 'HID 蓝牙'
-                          : hid.channel == 'tcp'
-                              ? 'HID 直连'
-                              : 'HID 待连',
-                  style: TextStyle(
-                    fontSize: 11, fontWeight: FontWeight.w700,
-                    color: hid.enabled ? const Color(0xFF26B36B) : const Color(0xFF5E6675),
-                  ),
-                ),
+        final on = hid.enabled;
+        final color = on ? const Color(0xFF26B36B) : const Color(0xFF5E6675);
+        // 鼠标图标并入胶囊内：整块读作「鼠标 + HID」，点一下就是开关
+        final label = !on
+            ? 'HID 关'
+            : hid.channel == 'bt'
+                ? 'HID 蓝牙'
+                : hid.channel == 'tcp'
+                    ? '鼠标+HID'
+                    : 'HID 待连';
+        return GestureDetector(
+          onTap: () => hid.setEnabled(!on),
+          child: Container(
+            margin: const EdgeInsets.only(right: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: on
+                  ? const Color(0xFF26B36B).withValues(alpha: 0.18)
+                  : const Color(0xFF171B22),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: on ? const Color(0xFF26B36B) : const Color(0xFF2A2F3A),
               ),
             ),
-          ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.mouse_outlined, size: 12, color: color),
+                const SizedBox(width: 3),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );

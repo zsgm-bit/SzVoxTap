@@ -7,15 +7,31 @@ class AppSettings extends ChangeNotifier {
   static final AppSettings instance = AppSettings._();
 
   static const _kLongPressMs = 'gesture.longPressMs';
+  static const _kTwoFinger = 'gesture.twoFingerClick';
+  static const _kThreeFinger = 'gesture.threeFingerClick';
+  static const _kLongPressAction = 'gesture.longPressAction';
   static const _kAirSensitivity = 'air.sensitivity';
   static const _kAirSmoothing = 'air.smoothing';
   static const _kAirInvertY = 'air.invertY';
   static const _kAirArrowColor = 'air.arrowColor';
   static const _kAirArrowSize = 'air.arrowSize';
 
-  /// 长按判定为右键的时长（毫秒）
-  int _longPressMs = 2000;
+  /// 单指按住不动多久触发「长按动作」（毫秒）
+  int _longPressMs = 700;
   int get longPressMs => _longPressMs;
+
+  // ------------------------------------------------------------ 触控板手势
+  /// 手势 → 鼠标键的映射。'off' 表示该手势不发送任何按键。
+  /// 双指/三指轻点在 MIUI、ColorOS 等系统上会和「双指识屏」「三指截屏」
+  /// 抢触摸事件，所以默认关闭，只保留单指轻点（左键）与长按（右键）。
+  String _twoFingerClick = 'off';
+  String get twoFingerClick => _twoFingerClick;
+
+  String _threeFingerClick = 'off';
+  String get threeFingerClick => _threeFingerClick;
+
+  String _longPressAction = 'right';
+  String get longPressAction => _longPressAction;
 
   // ---------------------------------------------------------------- 飞鼠
   /// 陀螺仪灵敏度（1.0 ~ 6.0，越大光标跑得越快）
@@ -64,7 +80,10 @@ class AppSettings extends ChangeNotifier {
   Future<void> load() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      _longPressMs = sp.getInt(_kLongPressMs) ?? 2000;
+      _longPressMs = sp.getInt(_kLongPressMs) ?? 700;
+      _twoFingerClick = sp.getString(_kTwoFinger) ?? 'off';
+      _threeFingerClick = sp.getString(_kThreeFinger) ?? 'off';
+      _longPressAction = sp.getString(_kLongPressAction) ?? 'right';
       _airSensitivity = sp.getDouble(_kAirSensitivity) ?? 2.6;
       _airSmoothing = sp.getDouble(_kAirSmoothing) ?? 0.55;
       _airInvertY = sp.getBool(_kAirInvertY) ?? false;
@@ -77,6 +96,36 @@ class AppSettings extends ChangeNotifier {
     _longPressMs = _longPressMs.clamp(500, 5000);
     _loaded = true;
     notifyListeners();
+  }
+
+  Future<void> setTwoFingerClick(String action) async {
+    if (action == _twoFingerClick) return;
+    _twoFingerClick = action;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kTwoFinger, action);
+    } catch (_) {}
+  }
+
+  Future<void> setThreeFingerClick(String action) async {
+    if (action == _threeFingerClick) return;
+    _threeFingerClick = action;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kThreeFinger, action);
+    } catch (_) {}
+  }
+
+  Future<void> setLongPressAction(String action) async {
+    if (action == _longPressAction) return;
+    _longPressAction = action;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kLongPressAction, action);
+    } catch (_) {}
   }
 
   Future<void> setLongPressMs(int ms) async {

@@ -246,9 +246,41 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) =>
                         _settings.setLongPressMs((v * 1000).round()),
                   ),
-                  const _Hint('单指轻点左键 · 双指轻点右键 · 三指轻点中键；'
-                      '按住不动到设定时长触发右键；长按后移动为左键拖拽，'
-                      '双指上下滑动为滚轮。'),
+                  _ChoiceRow(
+                    label: '长按动作',
+                    value: _settings.longPressAction,
+                    options: const [
+                      ('right', '右键'),
+                      ('middle', '中键'),
+                      ('off', '关闭'),
+                    ],
+                    onChanged: _settings.setLongPressAction,
+                  ),
+                  _ChoiceRow(
+                    label: '双指轻点',
+                    value: _settings.twoFingerClick,
+                    options: const [
+                      ('off', '关闭'),
+                      ('middle', '中键'),
+                      ('right', '右键'),
+                    ],
+                    onChanged: _settings.setTwoFingerClick,
+                  ),
+                  _ChoiceRow(
+                    label: '三指轻点',
+                    value: _settings.threeFingerClick,
+                    options: const [
+                      ('off', '关闭'),
+                      ('middle', '中键'),
+                    ],
+                    onChanged: _settings.setThreeFingerClick,
+                  ),
+                  const _Hint('单指轻点＝左键，单指按住不动＝长按动作，双指滑动＝滚轮。'
+                      '双指/三指轻点默认关闭：MIUI 的「双指识屏」「三指截屏」'
+                      '会在系统层抢先吃掉触摸事件，App 内改判定也抢不回来。'
+                      '需要中键/右键时用触控板下方的三键条，那条路径不经过系统手势。'),
+                  const _Hint('若确实想用手势：系统设置 → 更多设置 → 快捷手势，'
+                      '关掉「三指截屏」；设置 → 特色功能 → 关闭「传送门/识屏」。'),
                 ],
               ),
             ),
@@ -660,6 +692,76 @@ class _SliderRow extends StatelessWidget {
               style: const TextStyle(fontSize: 11, color: Color(0xFF7A8290))),
         ),
       ],
+    );
+  }
+}
+
+/// 一行「标签 + 若干互斥选项」的分段选择器（手势映射用）
+class _ChoiceRow extends StatelessWidget {
+  const _ChoiceRow({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String value;
+
+  /// (取值, 显示文字)
+  final List<(String, String)> options;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 66,
+            child: Text(label,
+                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+          ),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (key, text) in options)
+                  GestureDetector(
+                    onTap: () => onChanged(key),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: value == key
+                            ? const Color(0xFF2D6BFF).withValues(alpha: 0.22)
+                            : const Color(0xFF0D0F13),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: value == key
+                              ? const Color(0xFF2D6BFF)
+                              : const Color(0xFF2A2F3A),
+                        ),
+                      ),
+                      child: Text(
+                        text,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: value == key
+                              ? const Color(0xFF9DBBFF)
+                              : const Color(0xFF7A8290),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

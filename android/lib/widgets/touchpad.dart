@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,15 +7,20 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_settings.dart';
 import '../services/hid_service.dart';
 
-/// 触控板手势（简洁版）：
+/// 触控板手势（可配置版）：
+///
 /// - 单指移动 → 光标
 /// - 双指滑动 → 滚轮
-/// - **单指轻点** → 左键
-/// - **双指轻点** → 右键
-/// - **三指轻点** → 中键
-/// - **单指按住不动**（时长可在设置里调，默认 2s）→ 右键
-/// - 长按后移动 → 左键拖拽
-/// - 整块圆角深色背景，无分割线、无按键文字
+/// - **单指轻点 → 左键**（唯一默认开启的点击手势，与系统手势零冲突）
+/// - 单指按住不动 → 长按动作（默认右键，时长可调）
+/// - 双指 / 三指轻点 → 默认关闭（MIUI 等系统会抢双指识屏、三指截屏）
+///
+/// 中键/右键请用触控板下方的鼠标三键条，那条路径完全不经过系统手势识别，
+/// 任何机型都不会冲突。
+///
+/// 实现上只用 [Listener] 原始指针事件，不参与 Flutter 手势竞技场：
+/// 上一版混用 GestureDetector.onScale* 与 Listener，多指点击经常被
+/// scale 识别器抢走导致「三指点了没反应」。
 class Touchpad extends StatefulWidget {
   const Touchpad({super.key});
 
@@ -23,32 +29,23 @@ class Touchpad extends StatefulWidget {
 }
 
 class _TouchpadState extends State<Touchpad> {
-  Offset _lastFocal = Offset.zero;
-  bool _dragging = false;
-  int _pointers = 0;
-  double? _tapStartX;
-  double? _tapStartY;
-  int _tapStartPointer = -1;
-  int _tapPeakPointers = 0;   // 点击期间峰值手指数 → 决定点哪个键
-  bool _tapClaimed = false;
-  bool _anyScroll = false;    // 本次手势是否产生过滚轮
-  Timer? _holdTimer;          // 按住不动计时 → 右键
-  bool _moved = false;        // 本次手势是否移动过
+  /// 当前按下的手指位置（pointer id → 本地坐标）
+  final Map<int, Offset> _pos = <int, Offset>{};
 
-  bool _leftDown = false;
+  Timer? _holdTimer;
+  DateTime _downAt = DateTime.now();
+  int _peak = 0;        // 本次手势峰值手指数
+  double _travel = 0;   // 单指累计移动距离（判断是点还是划）
+  bool _scrolled = false;
+  bool _claimed = false; // 长按已消费本次手势
 
-  // 没按下过就不要发抬起：之前每次手势结束都无条件发 button(left,false)，
-  // 电脑端会收到一堆"凭空松开左键"，正在用鼠标拖东西时会被打断。
-  Future<void> _startDrag() async {
-    if (_leftDown) return;
-    _leftDown = true;
-    await HidService.instance.button('left', true);
-  }
+  static const _slop = 8.0;   // 超过这个位移就不算「点」
+  static const _tapMs = 320;  // 点按最长时长
 
-  Future<void> _endDrag() async {
-    if (!_leftDown) return;
-    _leftDown = false;
-    await HidService.instance.button('left', false);
+  @override
+  void dispose() {
+    _holdTimer?.cancel();
+    super.dispose();
   }
 
   void _cancelHold() {
@@ -56,33 +53,43 @@ class _TouchpadState extends State<Touchpad> {
     _holdTimer = null;
   }
 
-  /// 单指按住不动到设定时长 → 右键（左键拖拽状态先释放）
+  /// 按住不动到设定时长 → 执行长按动作（默认右键）
   void _startHold() {
     _cancelHold();
-    _moved = false;
     final ms = AppSettings.instance.longPressMs;
     _holdTimer = Timer(Duration(milliseconds: ms), () {
-      if (!mounted || _moved || _pointers != 1) return;
-      _endDrag();
-      _tapClick(2);
-      _tapClaimed = true;
+      if (!mounted || _claimed || _scrolled) return;
+      if (_pos.length != 1 || _travel > _slop) return;
+      final action = AppSettings.instance.longPressAction;
+      if (action == 'off') return;
+      _claimed = true;
+      _tapClick(action);
     });
   }
 
-  Future<void> _tapClick(int button) async {
-    _vibe();
-    final name = button == 1 ? 'left' : (button == 2 ? 'right' : 'middle');
+  /// 手势 → 鼠标键。返回 null 表示该手势被关闭。
+  String? _actionForFingers(int fingers) {
+    final s = AppSettings.instance;
+    if (fingers <= 1) return 'left';
+    if (fingers == 2) {
+      return s.twoFingerClick == 'off' ? null : s.twoFingerClick;
+    }
+    return s.threeFingerClick == 'off' ? null : s.threeFingerClick;
+  }
+
+  Future<void> _tapClick(String name) async {
+    if (!HidService.instance.ready) return;
+    HapticFeedback.lightImpact();
     await HidService.instance.button(name, true);
-    await Future.delayed(const Duration(milliseconds: 50));
+    await Future.delayed(const Duration(milliseconds: 45));
     await HidService.instance.button(name, false);
   }
 
-  void _vibe() => HapticFeedback.lightImpact();
-
-  @override
-  void dispose() {
-    _cancelHold();
-    super.dispose();
+  void _resetGesture() {
+    _peak = 0;
+    _travel = 0;
+    _scrolled = false;
+    _claimed = false;
   }
 
   @override
@@ -105,138 +112,125 @@ class _TouchpadState extends State<Touchpad> {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(22),
             child: Listener(
+              behavior: HitTestBehavior.opaque,
               onPointerDown: (evt) {
-                _pointers++;
-                if (_pointers > _tapPeakPointers) {
-                  _tapPeakPointers = _pointers;
+                _pos[evt.pointer] = evt.localPosition;
+                if (_pos.length == 1) {
+                  _resetGesture();
+                  _downAt = DateTime.now();
+                  _peak = 1;
+                  _startHold();
+                } else {
+                  // 第二根手指落下：不再是「按住不动」，也不再是单指点按
+                  _cancelHold();
+                  _peak = math.max(_peak, _pos.length);
                 }
-                if (_tapStartPointer < 0) {
-                  _tapStartPointer = evt.pointer;
-                  _tapStartX = evt.localPosition.dx;
-                  _tapStartY = evt.localPosition.dy;
-                  _tapClaimed = false;
-                  _anyScroll = false;
+              },
+              onPointerMove: (evt) {
+                final prev = _pos[evt.pointer];
+                if (prev == null) return;
+                _pos[evt.pointer] = evt.localPosition;
+                final d = evt.localPosition - prev;
+
+                if (_pos.length >= 2) {
+                  // 双指滑动 = 滚轮。手指一多就不再是「按住不动」
+                  _cancelHold();
+                  _travel += d.distance;
+                  if (d.dy.abs() >= 1.2) {
+                    _scrolled = true;
+                    unawaited(hid.scroll(d.dy));
+                  }
+                  return;
                 }
+
+                if (d.distance == 0) return;
+                _travel += d.distance;
+                if (_travel > _slop) _cancelHold();
+                unawaited(hid.move(d.dx, d.dy));
               },
               onPointerUp: (evt) {
-                _pointers = (_pointers - 1).clamp(0, 9);
-                if (_pointers == 0) _cancelHold();
-                if (evt.pointer == _tapStartPointer) {
-                  final wasClaimed = _tapClaimed;
-                  final wasScroll = _anyScroll;
-                  final peak = _tapPeakPointers;
-                  _tapStartPointer = -1;
-                  _tapStartX = null;
-                  _tapStartY = null;
-                  _tapPeakPointers = 0;
-                  _anyScroll = false;
-                  // 只有整个手势结束时（pointers==0）才判定点击
-                  if (_pointers == 0 && !wasClaimed && !wasScroll && peak > 0) {
-                    Future.delayed(Duration.zero, () {
-                      switch (peak) {
-                        case 1: _tapClick(1); break;   // 左键
-                        case 2: _tapClick(2); break;   // 右键
-                        default: _tapClick(3); break;  // 中键（三指+）
-                      }
-                    });
-                  }
+                _pos.remove(evt.pointer);
+                if (_pos.isNotEmpty) {
+                  _peak = math.max(_peak, _pos.length + 1);
+                  return;
                 }
+                _cancelHold();
+                final quick =
+                    DateTime.now().difference(_downAt).inMilliseconds < _tapMs;
+                if (!_claimed && !_scrolled && _travel <= _slop && quick) {
+                  final action = _actionForFingers(_peak);
+                  if (action != null) _tapClick(action);
+                }
+                _resetGesture();
               },
               onPointerCancel: (evt) {
-                _pointers = (_pointers - 1).clamp(0, 9);
-                if (evt.pointer == _tapStartPointer) {
-                  _tapStartPointer = -1;
-                  _tapStartX = null;
-                  _tapStartY = null;
-                  _tapPeakPointers = 0;
+                _pos.remove(evt.pointer);
+                if (_pos.isEmpty) {
+                  _cancelHold();
+                  _resetGesture();
                 }
               },
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onScaleStart: (details) {
-                  _lastFocal = details.focalPoint;
-                  _dragging = false;
-                  _tapClaimed = true;
-                  if (details.pointerCount == 1) _startHold();
-                },
-                onScaleUpdate: (details) {
-                  final delta = details.focalPoint - _lastFocal;
-                  _lastFocal = details.focalPoint;
-                  if (details.pointerCount >= 2) {
-                    _cancelHold();
-                    if (delta.dy.abs() > 1) {
-                      hid.scroll(delta.dy);
-                      _anyScroll = true;
-                    }
-                    _tapClaimed = true;
-                  } else if (delta.distance > 0.8) {
-                    _cancelHold();
-                    _moved = true;
-                    _tapClaimed = true;
-                    _dragging = true;
-                    hid.move(delta.dx, delta.dy);
-                  }
-                },
-                onScaleEnd: (_) {
-                  _cancelHold();
-                  _dragging = false;
-                  _endDrag();
-                },
-                onLongPressStart: (_) { _tapClaimed = true; _startDrag(); },
-                onLongPressEnd: (_) => _endDrag(),
-                child: Stack(
-                  children: [
-                    // 顶部状态点
-                    Positioned(
-                      left: 16, top: 14,
-                      child: Row(
-                        children: [
-                          Container(width: 6, height: 6,
-                            decoration: BoxDecoration(
-                              color: hid.ready
-                                  ? const Color(0xFF26B36B)
-                                  : const Color(0xFF5E6675),
-                              shape: BoxShape.circle,
-                            )),
-                          const SizedBox(width: 6),
-                          Text(
-                            !hid.enabled
-                                ? '触控板 · 已关闭'
-                                : hid.channel == 'bt'
-                                    ? '触控板 · 蓝牙'
-                                    : hid.channel == 'tcp'
-                                        ? '触控板 · 直连'
-                                        : '触控板 · 未连接',
-                            style: TextStyle(fontSize: 12,
-                              color: hid.ready
-                                  ? const Color(0xFF6BE3A2)
-                                  : const Color(0xFF6E7686)),
+              child: Stack(
+                children: [
+                  // 顶部状态点
+                  Positioned(
+                    left: 16,
+                    top: 14,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: hid.ready
+                                ? const Color(0xFF26B36B)
+                                : const Color(0xFF5E6675),
+                            shape: BoxShape.circle,
                           ),
-                        ],
-                      ),
-                    ),
-                    // 中心淡图标
-                    Center(
-                      child: Icon(
-                        _dragging ? Icons.pan_tool_alt : Icons.touch_app_outlined,
-                        size: 44, color: const Color(0xFF2C313A),
-                      ),
-                    ),
-                    // 底部极淡手势提示（小字，透明度过低基本看不到）
-                    Positioned(
-                      left: 0, right: 0, bottom: 10,
-                      child: Center(
-                        child: Text(
-                          '单指点击左键 · 双指右键 · 三指中键 · 按住不动右键',
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          !hid.enabled
+                              ? '触控板 · 已关闭'
+                              : hid.channel == 'bt'
+                                  ? '触控板 · 蓝牙'
+                                  : hid.channel == 'tcp'
+                                      ? '触控板 · 鼠标+HID'
+                                      : '触控板 · 未连接',
                           style: TextStyle(
-                            fontSize: 10,
-                            color: const Color(0xFF39404D).withValues(alpha: 0.8),
+                            fontSize: 12,
+                            color: hid.ready
+                                ? const Color(0xFF6BE3A2)
+                                : const Color(0xFF6E7686),
                           ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // 中心淡图标
+                  const Center(
+                    child: Icon(
+                      Icons.touch_app_outlined,
+                      size: 44,
+                      color: Color(0xFF2C313A),
+                    ),
+                  ),
+                  // 底部极淡手势提示
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 10,
+                    child: Center(
+                      child: Text(
+                        '单指点击左键 · 长按右键 · 双指滑动滚轮',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: const Color(0xFF39404D).withValues(alpha: 0.8),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),

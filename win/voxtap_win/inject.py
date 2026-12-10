@@ -190,7 +190,19 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_WHEEL = 0x0800
+
+# 三个主键的按下/抬起标志；side 键（back/forward）走 XBUTTON 通道
+_MOUSE_BUTTON_FLAGS = {
+    "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+}
+_MOUSE_XBUTTON_DATA = {"back": 1, "forward": 2}
 
 VK_RETURN = 0x0D
 VK_ESCAPE = 0x1B
@@ -245,8 +257,19 @@ def scroll_wheel(delta: int) -> bool:
 
 
 def mouse_button(name: str, down: bool) -> bool:
-    if name == "right":
-        return _send([_mouse_event(MOUSEEVENTF_RIGHTDOWN if down else MOUSEEVENTF_RIGHTUP)])
+    """注入鼠标按键。name: left / middle / right / back / forward。
+
+    旧实现只区分 right，其余一律当左键，导致手机端点「中键」实际是左键。
+    """
+    key = (name or "left").strip().lower()
+    flags = _MOUSE_BUTTON_FLAGS.get(key)
+    if flags is not None:
+        return _send([_mouse_event(flags[0] if down else flags[1])])
+    xdata = _MOUSE_XBUTTON_DATA.get(key)
+    if xdata is not None:
+        return _send([_mouse_event(MOUSEEVENTF_XDOWN if down else MOUSEEVENTF_XUP,
+                                   data=xdata)])
+    # 未知键名：按左键处理，保证不会静默丢事件
     return _send([_mouse_event(MOUSEEVENTF_LEFTDOWN if down else MOUSEEVENTF_LEFTUP)])
 
 

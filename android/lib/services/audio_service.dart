@@ -2,7 +2,6 @@
 
 import 'package:flutter/foundation.dart';
 
-import 'ble_service.dart';
 import 'native_bridge.dart';
 
 /// 语音输入模式：一期只实现模式 3（音频流直传）。

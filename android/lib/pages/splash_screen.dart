@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// szVoxTap 简洁启动屏：
 /// - 深色背景（与 Android 原生 launch_background 完全一致，无白闪）
