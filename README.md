@@ -2,6 +2,12 @@
 
 手机是你的触控板、宏键盘和第二支麦克风。
 
+> **仓库位置**：`C:\dev\szvoxap`（唯一工作副本，git 主分支 `main`）。
+> 放在 ASCII 路径是硬要求——AGP 生成的 CMake JSON 对中文路径转义有缺陷，
+> 工程放在 `软件开发\...` 这类中文目录下会直接构建失败。
+> 桌面旧路径 `…\软件开发\szVoxTap` 已用目录联接指回这里；若尚未建立，
+> 运行 `tools\fix_desktop_path_v20261210104500.bat` 即可（需先关闭占用该目录的程序）。
+
 Android 手机通过蓝牙同时扮演两个角色：**经典蓝牙 HID 鼠标/键盘**（Windows 免驱接管光标与宏按键）和 **BLE 数据通道**（把 16kHz Opus 音频流送到电脑）。电脑端用 Python 接收音频、复用 [DoubaoVoiceIME](https://github.com/yc-2018/DoubaoVoiceIME) 的识别引擎做流式转写，再经热词/标点/智能整理后注入当前光标位置。
 
 ```
@@ -23,7 +29,7 @@ Android 手机通过蓝牙同时扮演两个角色：**经典蓝牙 HID 鼠标/�
 实际主链路是「电脑 TCP Server + 手机 TCP Client」，BLE/HID 为可选通道：
 
 ```powershell
-cd szVoxTap\win
+cd C://dev//szvoxap//win
 .venv\Scripts\python.exe -m voxtap_win            # 默认 TCP Server
 .venv\Scripts\python.exe -m voxtap_win --port 6000
 ```
@@ -37,19 +43,19 @@ cd szVoxTap\win
 ## 目录
 
 ```
-szVoxTap/
-├─ android/                  Flutter 工程（UI + 原生 BLE/HID/音频）
-├─ win/                      Windows 伴侣（Python 3.12 CLI 原型）
+szvoxap/                   ← C://dev//szvoxap/n├─ android/                  Flutter 工程（UI + 原生 BLE/HID/音频）
+├─ win/                      Windows 伴侣（Python 3.13 CLI）
 │  ├─ voxtap_win/            protocol / ble_client / opus_dec / asr / postproc / inject / cli
-│  ├─ tests/                 协议与 Opus 编解码单测
+│  ├─ tests/                 协议、Opus 编解码、鼠标按键注入单测
 │  └─ third_party/DoubaoVoiceIME/   上游引擎（只读引用，不随产物分发）
-└─ docs/                     一期协议.md、联调手册.md
+├─ tools/                   环境维护脚本（桌面路径归并等）
+└─ docs/                     一期协议.md、联调手册.md、screenshots/
 ```
 
 ## 快速开始（Windows 端，无需手机）
 
 ```powershell
-cd szVoxTap\win
+cd C://dev//szvoxap//win
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
@@ -75,7 +81,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ## 快速开始（Android 端）
 
 ```powershell
-cd szVoxTap\android
+cd C://dev//szvoxap//android
 flutter pub get
 flutter run            # 真机调试
 flutter analyze
@@ -90,7 +96,7 @@ App 首次启动会申请蓝牙扫描/广播/连接与录音权限；设置页�
 | Flutter | `C:\dev\flutter`（3.50.1 stable，Dart 3.14） |
 | JDK | `C:\dev\jdk17\jdk-17.0.2`（17.0.2） |
 | Android SDK | `C:\dev\android-sdk`（仅 cmdline-tools，平台包待装） |
-| Python | `win\.venv`（3.12.13） |
+| Python | `win\.venv`（3.13） |
 
 首次构建 APK 前需要接受 Android SDK 许可并安装平台包（许可确认必须由你本人执行）：
 
@@ -101,7 +107,7 @@ $env:ANDROID_SDK_ROOT='C:\dev\android-sdk'
 C:\dev\android-sdk\cmdline-tools\latest\bin\sdkmanager.bat --licenses
 C:\dev\android-sdk\cmdline-tools\latest\bin\sdkmanager.bat "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-cd szVoxTap\android
+cd C://dev//szvoxap//android
 $env:PUB_HOSTED_URL='https://mirrors.cloud.tencent.com/dart-pub'
 $env:FLUTTER_STORAGE_BASE_URL='https://mirrors.cloud.tencent.com/flutter'
 flutter build apk --debug
@@ -111,7 +117,7 @@ flutter build apk --debug
 ## 运行测试
 
 ```powershell
-cd szVoxTap\win
+cd C://dev//szvoxap//win
 .venv\Scripts\python.exe -m pytest tests -q
 ```
 
