@@ -68,6 +68,10 @@ class NativeBridge {
   Future<bool> textSend(String text) async =>
       await invoke<bool>('text.send', {'text': text}) ?? false;
 
+  /// 发一条 CTRL 控制指令给电脑端（JSON 字符串，如光标回传/回中）
+  Future<bool> ctrlSend(String json) async =>
+      await invoke<bool>('ctrl.send', {'json': json}) ?? false;
+
   // ---- 音频 -----------------------------------------------------
   Future<bool> audioStart({int mode = 3}) async =>
       await invoke<bool>('audio.start', {'mode': mode}) ?? false;

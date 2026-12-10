@@ -5,6 +5,7 @@ import '../services/air_mouse.dart';
 import '../services/app_settings.dart';
 import '../services/audio_service.dart';
 import '../services/ble_service.dart';
+import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import '../services/native_bridge.dart';
 import '../services/transport_service.dart';
@@ -391,12 +392,19 @@ class _SettingsPageState extends State<SettingsPage> {
           const _SectionTitle('飞鼠', icon: Icons.air_rounded),
           _Card(
             child: AnimatedBuilder(
-              animation: Listenable.merge([_settings, AirMouse.instance]),
+              animation: Listenable.merge(
+                  [_settings, AirMouse.instance, CursorLink.instance]),
               builder: (context, _) {
                 final air = AirMouse.instance;
+                final link = CursorLink.instance;
+                final tcp = _transport.tcpConnected;
+                final linkText = link.live
+                    ? '${link.px}, ${link.py} · ${link.screenW}×${link.screenH}'
+                    : (tcp ? '已连接，等待电脑回传…' : '不可用（需 USB / Wi-Fi 连接）');
                 return Column(
                   children: [
                     _InfoRow(label: '状态', value: air.statusText),
+                    _InfoRow(label: '光标', value: linkText),
                     _SwitchRow(
                       label: '开启飞鼠',
                       value: air.active,
@@ -405,14 +413,14 @@ class _SettingsPageState extends State<SettingsPage> {
                     _SliderRow(
                       label: '灵敏度',
                       value: _settings.airSensitivity,
-                      min: 1.0, max: 6.0,
+                      min: 1.0, max: 5.0,
                       display: '${_settings.airSensitivity.toStringAsFixed(1)}x',
                       onChanged: _settings.setAirSensitivity,
                     ),
                     _SliderRow(
                       label: '平滑',
                       value: _settings.airSmoothing,
-                      min: 0.0, max: 0.9,
+                      min: 0.0, max: 0.8,
                       display: _settings.airSmoothing.toStringAsFixed(2),
                       onChanged: _settings.setAirSmoothing,
                     ),
@@ -435,8 +443,41 @@ class _SettingsPageState extends State<SettingsPage> {
                       onPick: (c) => _settings.setAirArrow(
                         c.toARGB32(), _settings.airArrowSize),
                     ),
-                    const _Hint('箭头颜色/大小会实时作用到触控板右上角的指示箭头。'
-                        '灵敏度不够就调大；觉得飘就把「平滑」调大。'),
+                    // 找回光标：两个动作分工不同，别合并
+                    //   重定位 = 把「手机当前姿态」设为零点（不需要读坐标，蓝牙也能用）
+                    //   一键回中 = 让电脑把光标拉回屏幕中心（需要 USB / Wi-Fi 回传）
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _MiniButton(
+                              icon: Icons.my_location_rounded,
+                              label: '重定位',
+                              onTap: () {
+                                air.reanchor();
+                                link.requestOnce();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _MiniButton(
+                              icon: Icons.center_focus_strong_rounded,
+                              label: '一键回中',
+                              onTap: () => link.recenter(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const _Hint('「重定位」把手机当前朝向当成新的零点，等价于把有线鼠标'
+                        '抬起来放回垫子中央——光标位置不变，但之后的转腕从这里算起。'
+                        '「一键回中」需要 USB / Wi-Fi 连接：纯蓝牙 HID 是单向的，'
+                        '电脑无法把光标位置告诉手机，也就没法拉回来。'),
+                    const _Hint('飞鼠模式下触控板右上角会显示电脑光标的位置（USB / Wi-Fi 时）；'
+                        '光标顶到屏幕边缘会变黄并提示，反向转手腕即可脱离。'
+                        '停手 0.3 秒后零偏会自动归零，慢速漂移不会再累积。'),
                   ],
                 );
               },
@@ -1060,6 +1101,35 @@ class _ColorRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 飞鼠卡片里的紧凑按钮（重定位 / 一键回中）
+class _MiniButton extends StatelessWidget {
+  const _MiniButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 15),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: const Color(0xFF9FB3D9),
+        side: const BorderSide(color: Color(0xFF2A2F3A)),
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
     );
   }

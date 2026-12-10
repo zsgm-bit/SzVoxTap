@@ -132,5 +132,52 @@ void main() {
         prev = g;
       }
     });
+
+    test('恒定零偏会被自动吃掉，不会持续漂移', () {
+      // 手机陀螺静止时输出 0.022 rad/s（≈1.3°/s）的恒定零偏：
+      // 高于静止阈值，若按「低于阈值才学零偏」的逻辑会被当成真实转动，
+      // 结果就是光标每秒稳定飘 50px，用户只能反复往回找。
+      final f = AirMouseFilter();
+      var total = 0;
+      for (var i = 0; i < 2000; i++) {
+        f.add(0.022, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        final (dx, _) = f.take();
+        total += dx;
+      }
+      // 前 300ms 的判定窗口内允许有少量漂移，之后必须停住
+      expect(total.abs(), lessThan(40),
+          reason: '10 秒累计漂了 $total px，零偏没被吃掉');
+    });
+
+    test('零偏学习不会吃掉真实的慢速平移', () {
+      final out = _run(radPerSec: 0.05, durationMs: 2000);
+      final steady = out.skip(20).toList();
+      final half = steady.length ~/ 2;
+      final first = steady.take(half).reduce((a, b) => a + b);
+      final second = steady.skip(half).reduce((a, b) => a + b);
+      // 如果慢速平移被当成零偏学掉，后半段会明显衰减甚至归零
+      expect(second, greaterThan(first * 0.7),
+          reason: '后半段位移 $second px 相比前半段 $first px 明显衰减，慢速被误判成零偏');
+      expect(second, greaterThan(30), reason: '慢速平移后半段几乎没有位移');
+    });
+
+    test('重定位后残留速度立即归零', () {
+      final f = AirMouseFilter();
+      // 先给一段真实转动，让平滑状态里有残留速度
+      for (var i = 0; i < 40; i++) {
+        f.add(0.4, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      f.reanchor();
+      final (dx, dy) = f.take();
+      expect(dx, 0, reason: '重定位后亚像素余量应清空');
+      expect(dy, 0);
+      // 锚定后输入同样的原始值（手机保持当前姿态）不应再产生位移
+      var moved = 0;
+      for (var i = 0; i < 200; i++) {
+        f.add(0.4, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        moved += f.take().$1;
+      }
+      expect(moved, 0, reason: '锚定后保持姿态仍在移动，说明零偏没写成当前读数');
+    });
   });
 }

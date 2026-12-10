@@ -245,6 +245,18 @@ class VoxTapChannel(
             // 当前输入通道：bt（蓝牙 HID）/ tcp（IP 直连、USB 网络）/ none
             "input.channel" -> result.success(inputChannel())
 
+            // 任意 CTRL 控制指令（光标回传/回中、飞鼠参数查询等）。
+            // 走当前 TCP 链路，纯蓝牙 HID 时无回传能力，直接返回 false。
+            "ctrl.send" -> {
+                val json = call.argument<String>("json") ?: ""
+                if (json.isEmpty()) {
+                    result.success(false)
+                } else {
+                    val pkt = packPacket(TYPE_CTRL, json.toByteArray(Charsets.UTF_8))
+                    result.success(sendViaTcp(pkt) || ble.send(pkt))
+                }
+            }
+
             // 文字发送：走当前传输层（TCP 优先，其次 BLE），电脑端注入到光标处
             "text.send" -> {
                 val text = call.argument<String>("text") ?: ""

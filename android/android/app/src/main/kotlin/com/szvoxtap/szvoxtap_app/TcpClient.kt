@@ -326,25 +326,74 @@ class TcpClient(
 
     private fun readLoop(myGen: Int, i: DataInputStream) {
         val buf = ByteArray(1024)
+        // 电脑端按行下发（每行一个 JSON，行尾 \n）。光标位置回传是 15Hz，
+        // 多个 JSON 会被 TCP 合并进一次 read，必须按行切分后再派发，
+        // 否则 jsonDecode 会整包失败、飞鼠参数/光标全部收不到。
+        val acc = StringBuilder()
         try {
             while (gen.get() == myGen && connected.get()) {
                 val n = i.read(buf)
                 if (n <= 0) break
-                val cmd = String(buf, 0, n, Charsets.UTF_8).trim()
-                if (cmd.startsWith("ERR auth")) {
-                    Log.w(TAG, "TCP Client 鉴权被拒: $cmd")
-                    wantConnected = false
-                    lastInfo = null
-                    onEvent(mapOf("type" to "tcp", "state" to "error",
-                        "message" to "配对码校验失败，请重新扫码连接"))
+                acc.append(String(buf, 0, n, Charsets.UTF_8))
+                while (true) {
+                    val nl = acc.indexOf("\n")
+                    if (nl >= 0) {
+                        val line = acc.substring(0, nl).trim()
+                        acc.delete(0, nl + 1)
+                        if (line.isNotEmpty()) dispatch(line)
+                        continue
+                    }
+                    // 兼容旧版电脑端：一次 read 就是一个完整 JSON，没有换行
+                    val pending = acc.toString().trim()
+                    if (pending.startsWith("{") && jsonComplete(pending)) {
+                        acc.setLength(0)
+                        dispatch(pending)
+                    }
                     break
                 }
-                Log.i(TAG, "TCP Client recv ctrl: $cmd")
-                onEvent(mapOf("type" to "tcp", "ctrl" to cmd))
+                // 鉴权被拒时 dispatch 已把 wantConnected 置 false，必须跳出读循环，
+                // 否则会一直挂在 read 上不关闭这条无效连接
+                if (!wantConnected) break
             }
         } catch (_: Exception) {
             // 断开由 connectOnce 的 finally 统一处理
         }
         connected.set(false)
+    }
+
+    /** 判断一段文本是不是一个括号配平、字符串已闭合的完整 JSON 对象 */
+    private fun jsonComplete(s: String): Boolean {
+        var depth = 0
+        var inStr = false
+        var esc = false
+        for (c in s) {
+            if (inStr) {
+                when {
+                    esc -> esc = false
+                    c == '\\' -> esc = true
+                    c == '"' -> inStr = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inStr = true
+                '{', '[' -> depth++
+                '}', ']' -> depth--
+            }
+        }
+        return depth == 0 && !inStr
+    }
+
+    private fun dispatch(cmd: String) {
+        if (cmd.startsWith("ERR auth")) {
+            Log.w(TAG, "TCP Client 鉴权被拒: $cmd")
+            wantConnected = false
+            lastInfo = null
+            onEvent(mapOf("type" to "tcp", "state" to "error",
+                "message" to "配对码校验失败，请重新扫码连接"))
+            return
+        }
+        Log.i(TAG, "TCP Client recv ctrl: $cmd")
+        onEvent(mapOf("type" to "tcp", "ctrl" to cmd))
     }
 }

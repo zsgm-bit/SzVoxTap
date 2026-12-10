@@ -252,6 +252,94 @@ def move_cursor(dx: int, dy: int) -> bool:
     return _send([_mouse_event(MOUSEEVENTF_MOVE, dx, dy)])
 
 
+# ---------------------------------------------------------------- 光标位置
+# 手机端飞鼠需要「光标现在在哪」才能做重定位/回中/卡边检测。
+# HID 是单向的，所以只能由电脑端读坐标再回传。
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+# 多屏时用虚拟桌面（所有显示器合并后的矩形）：
+# 只取主屏尺寸的话，光标跑到副屏（x > 主屏宽）会被手机端归一化后夹到 1.0，
+# 迷你光标点就永远贴在最右边。
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+user32.SetCursorPos.restype = wintypes.BOOL
+user32.GetSystemMetrics.argtypes = [wintypes.INT]
+user32.GetSystemMetrics.restype = ctypes.c_int
+
+
+def screen_size() -> tuple[int, int]:
+    """主屏逻辑分辨率（与 GetCursorPos 同一坐标系）。"""
+    try:
+        w = int(user32.GetSystemMetrics(SM_CXSCREEN)) or 1920
+        h = int(user32.GetSystemMetrics(SM_CYSCREEN)) or 1080
+        return w, h
+    except Exception:
+        return 1920, 1080
+
+
+def virtual_screen() -> tuple[int, int, int, int]:
+    """虚拟桌面矩形 (x, y, w, h)：多显示器合并后的坐标范围。"""
+    try:
+        x = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+        y = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+        w = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+        h = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+        if w <= 0 or h <= 0:
+            w, h = screen_size()
+            x, y = 0, 0
+        return x, y, w, h
+    except Exception:
+        w, h = screen_size()
+        return 0, 0, w, h
+
+
+def get_cursor_pos() -> tuple[int, int] | None:
+    try:
+        p = _POINT()
+        if user32.GetCursorPos(ctypes.byref(p)):
+            return int(p.x), int(p.y)
+    except Exception:
+        pass
+    return None
+
+
+def set_cursor_pos(x: int, y: int) -> bool:
+    try:
+        return bool(user32.SetCursorPos(int(x), int(y)))
+    except Exception:
+        return False
+
+
+def center_cursor() -> bool:
+    """把光标拉回主屏中心（飞鼠「一键回中」）。"""
+    w, h = screen_size()
+    return set_cursor_pos(w // 2, h // 2)
+
+
+def cursor_snapshot() -> dict | None:
+    """一帧光标状态：坐标 + 屏幕尺寸（手机端据此画迷你光标点）。
+
+    坐标换算到虚拟桌面左上角为原点，多屏时手机上的小地图就是整个桌面，
+    光点落在哪块屏上一目了然。
+    """
+    pos = get_cursor_pos()
+    if pos is None:
+        return None
+    vx, vy, vw, vh = virtual_screen()
+    return {"x": pos[0] - vx, "y": pos[1] - vy, "w": vw, "h": vh}
+
+
 def scroll_wheel(delta: int) -> bool:
     return _send([_mouse_event(MOUSEEVENTF_WHEEL, data=delta)])
 

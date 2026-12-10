@@ -2,9 +2,18 @@ import 'dart:math' as math;
 
 /// 飞鼠的核心滤波链路（纯 Dart，不依赖 Flutter，方便单测）。
 ///
-/// 处理顺序：动态零偏 → 自适应软死区 → dt 无关的指数平滑 → 弹道增益 →
-/// 亚像素累积。外部按固定节拍调用 [take] 取走整数像素，从而把「传感器采样率」
-/// 和「HID 报告率」解耦。
+/// 处理顺序：静止判定 → 动态零偏 → 自适应软死区 → dt 无关的指数平滑 →
+/// 弹道增益 → 亚像素累积。外部按固定节拍调用 [take] 取走整数像素，从而把
+/// 「传感器采样率」和「HID 报告率」解耦。
+///
+/// 关于「光标自己飘走」：
+/// 陀螺仪输出的是角速度（增量），光标位置 = 增量之和。静止时陀螺仍有
+/// 0.005~0.02 rad/s 的零偏，直接积分就是持续单向漂移。所以零偏必须实时
+/// 估计；但「一有输入就学零偏」会把真实的慢速转动也吃掉，表现是慢速微操
+/// 推不动。这里的做法是**先确认静止再学**：
+///   - 连续 [stillDwellMs] 毫秒低于 [stillThreshold] 才认「用户停手了」；
+///   - 确认后以较大增益把零偏拉向当前读数，并衰减平滑残速；
+///   - 长时间静止时清掉亚像素余量，避免静止状态每隔几秒「跳 1px」。
 class AirMouseFilter {
   AirMouseFilter({this.gyroPxPerRad = 2300.0});
 
@@ -13,7 +22,24 @@ class AirMouseFilter {
 
   static const minDeadzone = 0.0035;
   static const maxDeadzone = 0.018;
-  static const stillThreshold = 0.030;
+
+  /// 静止判定阈值（rad/s）。0.015 rad/s ≈ 0.86°/s：
+  /// 低于这个角速度人基本感觉不到，当停手处理才能把慢漂吃掉。
+  static const stillThreshold = 0.015;
+
+  /// 方差判稳：均值低于此值且方差极小，也算「停手」。
+  /// 用来吃掉比 [stillThreshold] 大、但绝对恒定的零偏（手机陀螺常见 1°/s 级）。
+  /// 上限取 0.030 rad/s ≈ 1.7°/s——再快就是人真的在转手腕了。
+  static const steadyMean = 0.030;
+
+  /// 判稳的角速度标准差上限（rad/s）。手腕有生理性抖动，真实转动方差远大于此值。
+  static const steadyStd = 0.015;
+
+  /// 连续静止多久才认「停手」（毫秒）。太短会把慢速微操误判成静止。
+  static const stillDwellMs = 300.0;
+
+  /// 静止超过这个时长就清亚像素余量（毫秒）
+  static const settleMs = 700.0;
 
   double biasH = 0;
   double biasV = 0;
@@ -25,6 +51,22 @@ class AirMouseFilter {
   double pendY = 0;
   int warmup = 0;
 
+  // 均值/方差估计（时间常数 ~150ms），用于判稳
+  double _meanH = 0;
+  double _meanV = 0;
+  double _sqH = 0;
+  double _sqV = 0;
+
+  /// 已连续静止的毫秒数
+  double stillMs = 0;
+
+  /// 最近一帧原始角速度（[reanchor] 用它当新零点）
+  double lastRawH = 0;
+  double lastRawV = 0;
+
+  /// 是否已确认静止（设置页可据此显示「已停手」）
+  bool get atRest => stillMs >= stillDwellMs;
+
   void reset() {
     biasH = 0;
     biasV = 0;
@@ -35,6 +77,34 @@ class AirMouseFilter {
     pendX = 0;
     pendY = 0;
     warmup = 0;
+    stillMs = 0;
+    lastRawH = 0;
+    lastRawV = 0;
+    _meanH = 0;
+    _meanV = 0;
+    _sqH = 0;
+    _sqV = 0;
+  }
+
+  /// 重新锚定：把「手机当前姿态」当成新的零点。
+  ///
+  /// 相对映射里「姿态零点」等价于「零偏」——所以直接把当前读数写成零偏，
+  /// 同时清掉平滑残速与亚像素余量。否则锚定后光标还会沿旧方向滑一小段，
+  /// 用户会以为没生效。
+  void reanchor() {
+    biasH = lastRawH;
+    biasV = lastRawV;
+    smoothH = 0;
+    smoothV = 0;
+    pendX = 0;
+    pendY = 0;
+    stillMs = 0;
+    // 均值/方差也一起归到新零点，否则 150ms 的旧均值窗口会把零偏又拉回去
+    _meanH = lastRawH;
+    _meanV = lastRawV;
+    _sqH = lastRawH * lastRawH;
+    _sqV = lastRawV * lastRawV;
+    warmup = 20; // 锚定值可信，后续用正常增益微调
   }
 
   /// 软死区：阈值内归零，阈值外经 smoothstep 过渡到「扣掉阈值」的线性区。
@@ -56,17 +126,54 @@ class AirMouseFilter {
     required double sensitivity,
     required double smoothing,
   }) {
-    // ---- 动态零偏 + 噪声估计（只在静止时学习） ----
+    lastRawH = rawH;
+    lastRawV = rawV;
+
+    // ---- 均值/方差（时间常数 150ms）----
+    final a = 1 - math.exp(-dt / 0.15);
+    _meanH += a * (rawH - _meanH);
+    _meanV += a * (rawV - _meanV);
+    _sqH += a * (rawH * rawH - _sqH);
+    _sqV += a * (rawV * rawV - _sqV);
+    final meanMag = math.sqrt(_meanH * _meanH + _meanV * _meanV);
+    final varH = math.max(0.0, _sqH - _meanH * _meanH);
+    final varV = math.max(0.0, _sqV - _meanV * _meanV);
+    final std = math.sqrt(varH + varV);
+
+    // ---- 静止判定：绝对安静 或 「恒定但偏大」的零偏 ----
     final devH = rawH - biasH;
     final devV = rawV - biasV;
-    final still = (devH * devH + devV * devV) < stillThreshold * stillThreshold;
-    if (still) {
-      final k = warmup < 20 ? 0.25 : 0.02;
-      biasH += k * devH;
-      biasV += k * devV;
-      noiseH += 0.05 * (devH.abs() - noiseH);
-      noiseV += 0.05 * (devV.abs() - noiseV);
-      warmup++;
+    final devMag = math.sqrt(devH * devH + devV * devV);
+    final quiet = devMag < stillThreshold;
+    // 手腕不可能 300ms 保持完全恒定的角速度，方差极小说明这是零偏而不是真动作
+    final steady = meanMag < steadyMean && std < steadyStd;
+
+    if (quiet || steady) {
+      stillMs += dt * 1000.0;
+      // 噪声估计只在「疑似静止」时更新：运动中的 |dev| 含真实转动，
+      // 拿来估噪声会把死区越推越大，最后慢速完全推不动。
+      noiseH += 0.03 * (devH.abs() - noiseH);
+      noiseV += 0.03 * (devV.abs() - noiseV);
+      noiseH = noiseH.clamp(0.004, 0.010);
+      noiseV = noiseV.clamp(0.004, 0.010);
+
+      if (stillMs >= stillDwellMs) {
+        // 确认停手：把零偏拉向窗口均值（比单帧读数稳，不会被一帧噪声带跑）
+        final k = warmup < 20 ? 0.35 : 0.12;
+        biasH += k * (_meanH - biasH);
+        biasV += k * (_meanV - biasV);
+        warmup++;
+        // 残留速度快速衰减，停手后光标不再自己滑一段
+        smoothH *= 0.55;
+        smoothV *= 0.55;
+        if (stillMs >= settleMs) {
+          // 长时间静止：丢掉不足 1px 的余量，避免每隔几秒「跳 1px」
+          pendX = 0;
+          pendY = 0;
+        }
+      }
+    } else {
+      stillMs = 0;
     }
 
     final dzH = (noiseH * 2.2).clamp(minDeadzone, maxDeadzone).toDouble();

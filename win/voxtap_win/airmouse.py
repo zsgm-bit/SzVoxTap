@@ -5,8 +5,8 @@
 
 ```json
 {
-  "sensitivity": 2.6,      // 1.0 ~ 6.0，越大光标跑得越快
-  "smoothing": 0.55,       // 0.0 ~ 0.9，越大越顺但略滞后
+  "sensitivity": 2.6,      // 1.0 ~ 5.0，越大光标跑得越快
+  "smoothing": 0.55,       // 0.0 ~ 0.8，越大越顺但略滞后
   "invertY": false,        // 上下反向
   "arrowColor": "#26B36B", // 手机端飞鼠箭头的颜色
   "arrowSize": 26          // 箭头大小（逻辑像素 12 ~ 56）
@@ -30,6 +30,11 @@ DEFAULTS = {
     "arrowSize": 26,
 }
 
+# 与手机端设置页一致：灵敏度 1~5x、平滑 0~0.8。
+# 上限压到 5 是有意的——6x 时手腕 1° 就能甩出半个屏幕，微操完全不可控。
+SENS_MIN, SENS_MAX = 1.0, 5.0
+SMOOTH_MIN, SMOOTH_MAX = 0.0, 0.8
+
 
 def config_path() -> Path:
     base = os.getenv("APPDATA") or str(Path.home())
@@ -39,8 +44,8 @@ def config_path() -> Path:
 def _clamp(d: dict) -> dict:
     out = dict(DEFAULTS)
     try:
-        out["sensitivity"] = min(6.0, max(1.0, float(d.get("sensitivity", 2.6))))
-        out["smoothing"] = min(0.9, max(0.0, float(d.get("smoothing", 0.55))))
+        out["sensitivity"] = min(SENS_MAX, max(SENS_MIN, float(d.get("sensitivity", 2.6))))
+        out["smoothing"] = min(SMOOTH_MAX, max(SMOOTH_MIN, float(d.get("smoothing", 0.55))))
         out["invertY"] = bool(d.get("invertY", False))
         c = str(d.get("arrowColor", "#26B36B"))
         if not (len(c) == 7 and c.startswith("#")):

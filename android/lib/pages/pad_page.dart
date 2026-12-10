@@ -6,6 +6,7 @@ import '../services/air_mouse.dart';
 import '../services/app_settings.dart';
 import '../services/audio_service.dart';
 import '../services/ble_service.dart';
+import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
@@ -81,7 +82,8 @@ class _PadPageState extends State<PadPage> {
                 child: Stack(
                   children: const [
                     Positioned.fill(child: Touchpad()),
-                    Positioned(right: 10, top: 10, child: _AirArrow()),
+                    Positioned(right: 10, top: 10, child: _CursorMap()),
+                    Positioned(left: 10, top: 10, child: _AirHint()),
                   ],
                 ),
               ),
@@ -299,34 +301,42 @@ class _AirMouseToggle extends StatelessWidget {
         final on = air.active;
         return GestureDetector(
           onTap: air.toggle,
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 2),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-            decoration: BoxDecoration(
-              color: on
-                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.20)
-                  : const Color(0xFF171B22),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: on ? const Color(0xFF2D6BFF) : const Color(0xFF2A2F3A),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.air_rounded,
-                    size: 14,
-                    color: on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686)),
-                const SizedBox(width: 4),
-                Text(
-                  '飞鼠',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686),
-                  ),
+          // 长按 = 一键回中（光标卡在边上 / 找不到时的兜底）
+          onLongPress: () => CursorLink.instance.recenter(),
+          child: Tooltip(
+            message: '点按开关飞鼠 · 长按把光标拉回屏幕中心',
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: on
+                    ? const Color(0xFF2D6BFF).withValues(alpha: 0.20)
+                    : const Color(0xFF171B22),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: on ? const Color(0xFF2D6BFF) : const Color(0xFF2A2F3A),
                 ),
-              ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.air_rounded,
+                      size: 14,
+                      color:
+                          on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686)),
+                  const SizedBox(width: 4),
+                  Text(
+                    '飞鼠',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: on
+                          ? const Color(0xFF7FA6FF)
+                          : const Color(0xFF6E7686),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -335,24 +345,121 @@ class _AirMouseToggle extends StatelessWidget {
   }
 }
 
-/// 飞鼠开启时在触控板右上角显示的可配置箭头（颜色/大小来自设置）
-class _AirArrow extends StatelessWidget {
-  const _AirArrow();
+/// 飞鼠开启时在触控板右上角显示电脑光标的位置（USB / Wi-Fi 通道）。
+///
+/// 纯蓝牙 HID 拿不到光标坐标，这时退回原来的方向箭头——至少还能看出飞鼠开着。
+class _CursorMap extends StatelessWidget {
+  const _CursorMap();
+
+  static const _w = 76.0;
+  static const _h = 46.0;
+  static const _dot = 8.0;
 
   @override
   Widget build(BuildContext context) {
     final air = AirMouse.instance;
+    final link = CursorLink.instance;
     final st = AppSettings.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge([air, st]),
+      animation: Listenable.merge([air, link, st]),
       builder: (context, _) {
         if (!air.active) return const SizedBox.shrink();
-        return Transform.rotate(
-          angle: -math.pi / 4,
-          child: Icon(
-            Icons.navigation_rounded,
-            size: st.airArrowSize,
-            color: Color(st.airArrowColor),
+        if (!link.live) {
+          return Transform.rotate(
+            angle: -math.pi / 4,
+            child: Icon(
+              Icons.navigation_rounded,
+              size: st.airArrowSize,
+              color: Color(st.airArrowColor),
+            ),
+          );
+        }
+        final edge = link.atEdge;
+        final tint = edge ? const Color(0xFFF0A020) : const Color(0xFF2A2F3A);
+        final dotColor = Color(st.airArrowColor);
+        return Container(
+          width: _w,
+          height: _h,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0B0D11).withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: tint, width: edge ? 1.4 : 1),
+          ),
+          child: Stack(
+            children: [
+              // 中心十字，方便判断「光标是不是在屏幕中央」
+              Center(
+                child: Container(
+                  width: 12,
+                  height: 1,
+                  color: const Color(0xFF2A2F3A),
+                ),
+              ),
+              Center(
+                child: Container(
+                  width: 1,
+                  height: 10,
+                  color: const Color(0xFF2A2F3A),
+                ),
+              ),
+              Positioned(
+                left: (link.nx * (_w - _dot)).clamp(0.0, _w - _dot),
+                top: (link.ny * (_h - _dot)).clamp(0.0, _h - _dot),
+                child: Container(
+                  width: _dot,
+                  height: _dot,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: dotColor.withValues(alpha: 0.55),
+                        blurRadius: 6,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 飞鼠状态提示（卡边 / 回中结果），2 秒后自动消失
+class _AirHint extends StatelessWidget {
+  const _AirHint();
+
+  @override
+  Widget build(BuildContext context) {
+    final link = CursorLink.instance;
+    return AnimatedBuilder(
+      animation: link,
+      builder: (context, _) {
+        final text = link.hint;
+        if (text == null || !AirMouse.instance.active) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1206).withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF6B4A12)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.info_outline_rounded,
+                  size: 12, color: Color(0xFFF0A020)),
+              const SizedBox(width: 5),
+              Text(
+                text,
+                style: const TextStyle(fontSize: 11, color: Color(0xFFE8C88A)),
+              ),
+            ],
           ),
         );
       },

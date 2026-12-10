@@ -5,6 +5,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import 'air_mouse_filter.dart';
 import 'app_settings.dart';
+import 'cursor_link.dart';
 import 'hid_service.dart';
 
 /// 飞鼠：把手机角速度积分成电脑光标位移。
@@ -22,12 +23,20 @@ import 'hid_service.dart';
 ///
 /// 具体数值计算都在 [AirMouseFilter]（纯 Dart，有单测覆盖）。
 class AirMouse extends ChangeNotifier {
-  AirMouse._();
+  AirMouse._() {
+    // 输入通道变化（蓝牙 HID ↔ USB/Wi-Fi）会决定光标位置能不能回传：
+    // 纯蓝牙 HID 是单向的，拿不到电脑光标坐标。
+    HidService.instance.addListener(_syncCursorWatch);
+    CursorLink.instance.onReanchor = reanchor;
+  }
   static final AirMouse instance = AirMouse._();
 
   StreamSubscription<GyroscopeEvent>? _sub;
   bool _active = false;
   bool get active => _active;
+
+  /// 陀螺仪是否已判定「用户停手」（设置页用来解释光标为什么不再漂）
+  bool get atRest => _active && _filter.atRest;
 
   // ---------------------------------------------------------------- 诊断
   /// 启动后收到的陀螺仪采样数（0 表示传感器没吐数据）
@@ -47,7 +56,8 @@ class AirMouse extends ChangeNotifier {
     if (!_active) return '未开启';
     if (_lastError != null) return _lastError!;
     if (_samples == 0) return '等待陀螺仪数据…';
-    return '运行中 · 采样 $_samples · ${_pxPerSec.toStringAsFixed(0)} px/s';
+    final rest = _filter.atRest ? ' · 已停手（零偏已归零）' : '';
+    return '运行中 · 采样 $_samples · ${_pxPerSec.toStringAsFixed(0)} px/s$rest';
   }
 
   Timer? _watchdog;
@@ -65,6 +75,26 @@ class AirMouse extends ChangeNotifier {
 
   void toggle() => _active ? stop() : start();
 
+  /// 重新锚定：把手机当前姿态当成新的零点（等价于把有线鼠标抬起来放回垫子中央）。
+  ///
+  /// 只解决「位置不顺手」，不会把光标从边缘拉回来——那要用
+  /// [CursorLink.recenter]（需要电脑端配合 SetCursorPos）。
+  void reanchor() {
+    _filter.reanchor();
+    _pxWindow = 0;
+    notifyListeners();
+  }
+
+  /// 光标位置回传只在 TCP（USB / Wi-Fi）链路上可用；蓝牙 HID 时主动关掉。
+  void _syncCursorWatch() {
+    final link = CursorLink.instance;
+    if (_active && HidService.instance.channel == 'tcp') {
+      unawaited(link.startWatch());
+    } else {
+      unawaited(link.stopWatch());
+    }
+  }
+
   void start() {
     if (_active) return;
     _active = true;
@@ -74,6 +104,7 @@ class AirMouse extends ChangeNotifier {
     _lastError = null;
     _resetMotion();
     notifyListeners();
+    _syncCursorWatch();
     try {
       // 20ms（50Hz）：光标够顺滑，且低于 Android 12+ 的 200Hz 高采样率门槛
       // （超过 200Hz 需要 HIGH_SAMPLING_RATE_SENSORS 权限，否则静默无数据）
@@ -121,6 +152,7 @@ class AirMouse extends ChangeNotifier {
     }
     _active = false;
     _resetMotion();
+    _syncCursorWatch();
     notifyListeners();
   }
 
@@ -172,6 +204,8 @@ class AirMouse extends ChangeNotifier {
     if (ix == 0 && iy == 0) return;
     _lastSend = now;
     _pxWindow += (ix.abs() + iy.abs()).toDouble();
+    // 登记发出去的位移：电脑端回传坐标没跟着变就说明顶到屏幕边缘了
+    CursorLink.instance.noteSent(ix, iy);
     unawaited(HidService.instance.moveRaw(ix, iy));
   }
 

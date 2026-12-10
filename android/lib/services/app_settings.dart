@@ -84,8 +84,8 @@ class AppSettings extends ChangeNotifier {
       _twoFingerClick = sp.getString(_kTwoFinger) ?? 'off';
       _threeFingerClick = sp.getString(_kThreeFinger) ?? 'off';
       _longPressAction = sp.getString(_kLongPressAction) ?? 'right';
-      _airSensitivity = sp.getDouble(_kAirSensitivity) ?? 2.6;
-      _airSmoothing = sp.getDouble(_kAirSmoothing) ?? 0.55;
+      _airSensitivity = (sp.getDouble(_kAirSensitivity) ?? 2.6).clamp(1.0, 5.0);
+      _airSmoothing = (sp.getDouble(_kAirSmoothing) ?? 0.55).clamp(0.0, 0.8);
       _airInvertY = sp.getBool(_kAirInvertY) ?? false;
       _airArrowColor = sp.getInt(_kAirArrowColor) ?? 0xFF26B36B;
       _airArrowSize = sp.getDouble(_kAirArrowSize) ?? 26;
@@ -140,7 +140,8 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> setAirSensitivity(double v) async {
-    _airSensitivity = v.clamp(1.0, 6.0);
+    // 1~5x：6x 时手腕 1° 就甩半个屏幕，微操不可控，上限压到 5
+    _airSensitivity = v.clamp(1.0, 5.0);
     notifyListeners();
     try {
       final sp = await SharedPreferences.getInstance();
@@ -149,7 +150,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> setAirSmoothing(double v) async {
-    _airSmoothing = v.clamp(0.0, 0.9);
+    _airSmoothing = v.clamp(0.0, 0.8);
     notifyListeners();
     try {
       final sp = await SharedPreferences.getInstance();

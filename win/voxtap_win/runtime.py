@@ -13,8 +13,8 @@ import threading
 from typing import Callable, Optional
 
 from .asr import AsrSession, set_logger as set_asr_logger
-from .inject import (inject_text, move_cursor, mouse_button, scroll_wheel,
-                     send_macro)
+from .inject import (center_cursor, cursor_snapshot, inject_text, move_cursor,
+                     mouse_button, scroll_wheel, send_macro)
 from .keymap import get_keymap
 from .opus_dec import OpusDecoder
 from .protocol import PacketType, StreamParser
@@ -116,6 +116,8 @@ class ServerRuntime:
         self._ready = threading.Event()
         self._last_status = None
         self._last_writer = None
+        # 光标位置回传任务（手机开飞鼠时启动，15Hz）
+        self._cursor_task: Optional[asyncio.Task] = None
 
     # -------------------------------------------------- 工具
     def log(self, message: str) -> None:
@@ -214,6 +216,7 @@ class ServerRuntime:
         finally:
             self.listening = False
             self.connected = False
+            self._stop_cursor_watch()
             stats_task.cancel()
             await server.stop()
             self._emit_status()
@@ -239,6 +242,8 @@ class ServerRuntime:
                 await self._push_airmouse()
             if now != self.connected:
                 self.connected = now
+                if not now:
+                    self._stop_cursor_watch()
                 self._emit_status()
                 self.log("手机已连接" if now else "手机已断开")
         self._emit_stats()
@@ -248,7 +253,8 @@ class ServerRuntime:
         """手机连上后把电脑端配置的飞鼠参数推过去。
 
         手机端 TcpClient 的读循环把收到的字节当「文本控制命令」处理，
-        所以这里发裸 JSON（不是 VX 二进制包）。
+        所以这里发裸 JSON（不是 VX 二进制包），且每条后面必须带 \\n——
+        光标回传是 15Hz，多个 JSON 会被 TCP 合并进一次 read，手机端按行切分。
         """
         if self._server is None:
             return
@@ -256,18 +262,70 @@ class ServerRuntime:
         from .keymap import get_keymap
 
         payload = {"cmd": "airmouse", "cfg": to_phone(load_config())}
-        ok = await self._server.send(
-            json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        ok = await self._send_ctrl(payload)
 
         # 告诉手机哪些按键配了「双击」——只有这些键才启用 250ms 双击窗口
         try:
             doubles = get_keymap().double_buttons()
         except Exception:
             doubles = []
-        await self._server.send(
-            json.dumps({"cmd": "keymap", "double": doubles},
-                       ensure_ascii=False).encode("utf-8"))
+        await self._send_ctrl({"cmd": "keymap", "double": doubles})
         self.log("参数已下发" if ok else "参数下发失败")
+
+    async def _send_ctrl(self, obj: dict) -> bool:
+        """向手机发一行 JSON（行尾 \\n，手机端按行切分）。"""
+        if self._server is None:
+            return False
+        data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        return await self._server.send(data.encode("utf-8"))
+
+    # -------------------------------------------------- 光标位置回传
+    # 飞鼠是相对映射：陀螺增量累积成光标位置，电脑端不知道光标在哪，
+    # 手机端就无法「重定位 / 回中 / 判断卡边」。这里按需以 15Hz 回传坐标。
+    def _on_cursor(self, ctrl: dict) -> None:
+        if not self.inject:
+            return
+        if ctrl.get("set") == "center":
+            ok = center_cursor()
+            self.log("光标已回中" if ok else "光标回中失败（可能被前台程序锁定）")
+            asyncio.ensure_future(self._push_cursor())
+            return
+        if ctrl.get("watch"):
+            self._start_cursor_watch()
+        elif "watch" in ctrl:
+            self._stop_cursor_watch()
+        else:
+            asyncio.ensure_future(self._push_cursor())
+
+    def _start_cursor_watch(self) -> None:
+        if self._cursor_task is not None and not self._cursor_task.done():
+            return
+        self._cursor_task = asyncio.ensure_future(self._cursor_loop())
+        self.log("光标位置回传已开启（15Hz）")
+
+    def _stop_cursor_watch(self) -> None:
+        task = self._cursor_task
+        self._cursor_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _cursor_loop(self) -> None:
+        try:
+            while True:
+                await self._push_cursor()
+                await asyncio.sleep(1 / 15.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # 读坐标失败不该影响主链路
+            logging.getLogger(__name__).debug("光标回传停止: %r", exc)
+
+    async def _push_cursor(self) -> None:
+        if self._server is None or not self._server.connected:
+            return
+        snap = cursor_snapshot()
+        if not snap:
+            return
+        await self._send_ctrl({"cmd": "cursor", **snap})
 
     def push_airmouse_now(self) -> None:
         """GUI 改完参数后调用（任意线程安全），连着手机会立即生效。"""
@@ -309,7 +367,9 @@ class ServerRuntime:
         if ptype == PacketType.CTRL:
             ctrl = parsed.json()
             cmd = ctrl.get("cmd") or ctrl.get("ptt") or ctrl.get("action") or ""
-            if cmd in ("start", "rec_start", "start_recording", "begin"):
+            if cmd == "cursor":
+                self._on_cursor(ctrl)
+            elif cmd in ("start", "rec_start", "start_recording", "begin"):
                 asyncio.ensure_future(self._asr_start())
             elif cmd in ("end", "stop", "rec_stop", "stop_recording", "finish"):
                 asyncio.ensure_future(self._asr_finish_and_inject())

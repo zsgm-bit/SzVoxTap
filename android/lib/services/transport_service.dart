@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'app_settings.dart';
+import 'cursor_link.dart';
 import 'hid_service.dart';
 import 'native_bridge.dart';
 
@@ -117,6 +118,7 @@ class TransportService extends ChangeNotifier {
         if (!connected) {
           _tcpAddress = null;
           _tcpMode = null;
+          CursorLink.instance.reset();
         }
         _tcpError = null;
         _scheduleKeepAlive(connected);
@@ -226,6 +228,12 @@ class TransportService extends ChangeNotifier {
             size is num ? size.toDouble() : st.airArrowSize,
           );
         }
+        return;
+      }
+      // 电脑端光标位置回传（15Hz）：飞鼠迷你光标点 + 卡边判定都靠它
+      if (obj['cmd'] == 'cursor') {
+        CursorLink.instance.onCursor(obj.cast<String, dynamic>());
+        return;
       }
     } catch (_) {
       // 陌生指令直接忽略
@@ -274,6 +282,7 @@ class TransportService extends ChangeNotifier {
         unawaited(NativeBridge.instance.invoke<void>('tcp.forgetCode'));
       }
       _scheduleKeepAlive(false);
+      CursorLink.instance.reset();
       notifyListeners();
     }
     // TCP 链路变化会影响输入通道（蓝牙 HID / IP 直连 / USB 网络）
