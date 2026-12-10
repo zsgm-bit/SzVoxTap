@@ -19,13 +19,17 @@ from __future__ import annotations
 import asyncio
 import hmac
 import inspect
+import json
 import logging
 import secrets
 import socket
 from dataclasses import dataclass
 from typing import Optional
 
-from .protocol import StreamParser, pack
+from .protocol import (
+    SESSION_SIZE, StreamParser, UDP_SAFE_PAYLOAD, pack, pack_udp, parse_udp,
+    udp_split,
+)
 
 LOG = logging.getLogger("voxtap.tcp_server")
 
@@ -61,10 +65,22 @@ class Client:
     connected_at: float = 0.0
     # 这台设备是否要求 15Hz 回传光标位置（飞鼠开着时才要）
     watching: bool = False
+    # UDP 媒体通道：鉴权后下发的 8 字节会话号，手机每个媒体包都要带上
+    session: bytes = b""
+    # 手机第一次发来 UDP 包时把它的来源地址记下来（也是 NAT 打洞的结果）
+    udp_addr: tuple | None = None
+    udp_rx: int = 0
+    udp_lost: int = 0
+    udp_dup: int = 0
+    _udp_seq: int = -1
 
     @property
     def label(self) -> str:
         return self.name or self.device_id[:8]
+
+    @property
+    def has_udp(self) -> bool:
+        return self.udp_addr is not None
 
 
 @dataclass
@@ -75,6 +91,24 @@ class ServerInfo:
     pair_url: str = ""    # http:// 格式（系统相机可扫，浏览器打开配对页）
     token: str = ""
     pair_pin: str = ""
+    udp_port: int = 0     # 媒体面端口（TCP 端口 +1，被占用时由系统分配）
+
+
+class UdpMediaProtocol(asyncio.DatagramProtocol):
+    """媒体面接收：一个 datagram 一个包，解析完交给 server 分发。"""
+
+    def __init__(self, server: "TcpServer") -> None:
+        self._server = server
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport) -> None:  # noqa: N802
+        self.transport = transport
+
+    def datagram_received(self, data: bytes, addr) -> None:  # noqa: N802
+        self._server._on_udp(data, addr)
+
+    def error_received(self, exc) -> None:  # noqa: N802
+        LOG.debug("UDP 错误: %s", exc)
 
 
 def get_local_ips() -> list[str]:
@@ -101,17 +135,22 @@ def get_local_ips() -> list[str]:
 
 
 def make_connection_code(host: str, port: int, token: str = "",
-                         uuid: str = DEFAULT_UUID, mode: str = "lan") -> str:
+                         uuid: str = DEFAULT_UUID, mode: str = "lan",
+                         uport: int = 0) -> str:
     # token 必须放在最后：手机端按 & 分段解析，顺序变化不影响兼容
+    # uport 是媒体面（UDP）端口，老版本 App 会直接忽略这个未知参数
+    extra = f"&uport={uport}" if uport else ""
     return (f"szvoxtap://connect?host={host}&port={port}&uuid={uuid}"
-            f"&mode={mode}&token={token}")
+            f"&mode={mode}{extra}&token={token}")
 
 
 def make_pair_url(host: str, port: int, token: str = "",
-                  uuid: str = DEFAULT_UUID, mode: str = "lan") -> str:
+                  uuid: str = DEFAULT_UUID, mode: str = "lan",
+                  uport: int = 0) -> str:
     """配对链接（参考 tranvoice）：http 格式，系统相机/微信可直接扫码打开。"""
+    extra = f"&uport={uport}" if uport else ""
     return (f"http://{host}:{port}/pair?host={host}&port={port}&uuid={uuid}"
-            f"&mode={mode}&token={token}")
+            f"&mode={mode}{extra}&token={token}")
 
 
 # 配对页模板（参考 tranvoice pair-template.html 精简版）
@@ -230,6 +269,12 @@ class TcpServer:
         self._port = port
         self._bind_all = bind_all
         self._servers: list[asyncio.AbstractServer] = []
+        # 媒体面（UDP）：音频帧、飞鼠增量、光标回传走这里，控制面仍走 TCP
+        self._udp_transports: list[asyncio.DatagramTransport] = []
+        self._udp_port = 0
+        self._sessions: dict[bytes, str] = {}     # session -> device_id
+        self.udp_rx = 0                            # 累计收包（面板/日志用）
+        self.udp_dropped = 0                       # 无主/畸形包
         # device_id -> Client。允许同时接入多台设备，互不影响。
         self._clients: dict[str, Client] = {}
         self._last_device_id: str = ""
@@ -308,16 +353,49 @@ class TcpServer:
                             bind_host, self._port, exc)
 
         port = self.bound_port
-        code = make_connection_code(host, port, self.token)
-        self._pair_url = make_pair_url(host, port, self.token)
+        await self._start_udp(hosts, port)
+        code = make_connection_code(host, port, self.token,
+                                    uport=self._udp_port)
+        self._pair_url = make_pair_url(host, port, self.token,
+                                       uport=self._udp_port)
         self._code = code
-        LOG.info("TCP Server 监听 %s:%d", ",".join(hosts), port)
+        LOG.info("TCP Server 监听 %s:%d（控制面）", ",".join(hosts), port)
         LOG.info("配对链接（二维码内容，系统相机可扫）: %s", self._pair_url)
         LOG.info("连接码: %s", code)
         LOG.info("配对页 PIN（浏览器扫码时需输入）: %s", self.pair_pin)
         return ServerInfo(host=host, port=port, connection_code=code,
                           pair_url=self._pair_url, token=self.token,
-                          pair_pin=self.pair_pin)
+                          pair_pin=self.pair_pin, udp_port=self._udp_port)
+
+    async def _start_udp(self, hosts: list[str], tcp_port: int) -> None:
+        """媒体面监听：默认 TCP 端口 +1，被占用时退到系统分配。
+
+        多网卡绑同一端口（与 TCP 一致）。UDP 绑不上不该拖垮整条链路，
+        失败就退化成「全部走 TCP」，功能不受影响。
+        """
+        loop = asyncio.get_running_loop()
+        want = tcp_port + 1 if 0 < tcp_port < 65534 else 0
+        for bind_host in hosts:
+            port = self._udp_port or want
+            try:
+                transport, _ = await loop.create_datagram_endpoint(
+                    lambda: UdpMediaProtocol(self), local_addr=(bind_host, port))
+            except OSError as exc:
+                if self._udp_port:
+                    LOG.warning("UDP %s:%d 绑定失败（该网卡走 TCP）: %s",
+                                bind_host, port, exc)
+                    continue
+                try:
+                    transport, _ = await loop.create_datagram_endpoint(
+                        lambda: UdpMediaProtocol(self), local_addr=(bind_host, 0))
+                except OSError as exc2:
+                    LOG.warning("UDP 监听不可用，媒体改走 TCP: %s", exc2)
+                    return
+            self._udp_transports.append(transport)
+            if self._udp_port == 0:
+                self._udp_port = int(
+                    transport.get_extra_info("sockname")[1])
+                LOG.info("UDP 媒体通道监听 %s:%d", bind_host, self._udp_port)
 
     async def run_forever(self):
         if not self._servers:
@@ -375,6 +453,10 @@ class TcpServer:
         device_id = (parts[1].strip()[:64] if len(parts) > 1 else "") \
             or "peer:%s" % (peer,)
         name = (parts[2].strip()[:32] if len(parts) > 2 else "") or "手机"
+        # 鉴权行第 4 段是能力标记（逗号分隔）。老版本 App 不带这一段，
+        # 就完全不发 UDP 会话号——否则它会把这行 JSON 当成业务数据误读。
+        caps = (parts[3].strip()[:64] if len(parts) > 3 else "")
+        want_udp = "udp" in caps.split(",")
 
         # 同一台设备重连：先踢掉旧连接，否则两个收包循环会重复处理各自的数据
         existed = self._clients.get(device_id)
@@ -393,7 +475,137 @@ class TcpServer:
         self._on_event({"type": "tcp", "state": "device_joined",
                         "device": {"id": device_id, "name": name,
                                    "peer": str(peer)}})
+
+        # 媒体面通路：把会话号发给手机，它拿这个去发 UDP。
+        # 走 TCP 下发是为了「先鉴权、后开媒体口」，UDP 本身没有身份。
+        if want_udp and self._udp_port:
+            client.session = secrets.token_bytes(SESSION_SIZE)
+            self._sessions[client.session] = device_id
+            try:
+                hello = json.dumps({"cmd": "udp", "port": self._udp_port,
+                                    "session": client.session.hex(),
+                                    "mtu": UDP_SAFE_PAYLOAD},
+                                   ensure_ascii=False, separators=(",", ":"))
+                writer.write((hello + "\n").encode("utf-8"))
+                await writer.drain()
+            except Exception as exc:
+                LOG.warning("下发 UDP 会话号失败（媒体走 TCP）: %s", exc)
+                self._sessions.pop(client.session, None)
+                client.session = b""
+
         await self._recv_loop(client)
+
+    # ------------------------------------------------------------ 媒体面
+    def _find_client_by_session(self, session: bytes) -> Client | None:
+        device_id = self._sessions.get(session)
+        if not device_id:
+            return None
+        return self._clients.get(device_id)
+
+    def _on_udp(self, data: bytes, addr: tuple) -> None:
+        """收到一个媒体包：认会话 → 记来源地址 → 交给统一的分包回调。"""
+        parsed = parse_udp(data)
+        if parsed is None:
+            self.udp_dropped += 1
+            return
+        session, pkt = parsed
+        client = self._find_client_by_session(session)
+        if client is None:
+            # 会话号不认识：可能是刚断开那台还在发，也可能是别人瞎打
+            self.udp_dropped += 1
+            if self.udp_dropped % 200 == 1:
+                LOG.debug("UDP 无主包（累计 %d）来自 %s", self.udp_dropped, addr)
+            return
+
+        if client.udp_addr != addr:
+            first = client.udp_addr is None
+            if not first:
+                LOG.info("UDP 来源地址变化: %s %s -> %s",
+                         client.label, client.udp_addr, addr)
+            # 先把来源地址落到 client 上再通知：订阅方收到 udp/ready 时会
+            # 立刻读状态快照，此处若还没写，has_udp 仍是 False，界面上的
+            # 「· UDP」要等到下一次心跳才亮。
+            client.udp_addr = addr
+            if first:
+                LOG.info("UDP 媒体通道已打通: %s <- %s", client.label, addr)
+                self._on_event({"type": "udp", "state": "ready",
+                                "device": {"id": client.device_id,
+                                           "name": client.name}})
+
+        self.udp_rx += 1
+        client.udp_rx += 1
+        # 16 位序号：差值取模，用于统计丢包（UDP 不重传，只做诊断）
+        seq = pkt.seq
+        if client._udp_seq >= 0:
+            gap = (seq - client._udp_seq) & 0xFFFF
+            if gap == 0:
+                client.udp_dup += 1
+            elif gap < 0x8000:
+                client.udp_lost += max(0, gap - 1)
+        client._udp_seq = seq
+
+        self._call_packet(pack(pkt.type, pkt.seq, pkt.payload), client.device_id)
+
+    def _pick_udp_transport(self, target_ip: str):
+        """按目标地址挑绑对了网卡的 UDP socket。
+
+        Windows 上从「绑 172.16.x.x 的 socket」发往 127.0.0.1 会静默丢包
+        （transport.sendto 不抛异常），表现就是「上行正常、下行永远收不到」。
+        """
+        if not self._udp_transports:
+            return None
+        for transport in self._udp_transports:
+            try:
+                host = transport.get_extra_info("sockname")[0]
+            except Exception:
+                continue
+            if host == target_ip:
+                return transport
+        for transport in self._udp_transports:
+            try:
+                host = transport.get_extra_info("sockname")[0]
+            except Exception:
+                continue
+            if host in ("0.0.0.0", ""):
+                return transport
+        return None
+
+    async def send_media(self, packet: bytes,
+                         device_id: str | None = None) -> bool:
+        """把一条已封好的包改走 UDP（不含会话头）。
+
+        返回 False 表示没发出去（未打通 / 太长），调用方应回落 TCP。
+        音频与指针都是「新包覆盖旧包」的语义，丢一两个不影响体验。
+        """
+        if not self._udp_transports:
+            return False
+        targets = ([self._clients[device_id]]
+                   if device_id and device_id in self._clients
+                   else (list(self._clients.values()) if device_id is None
+                         else []))
+        sent = False
+        for client in targets:
+            if not client.session or client.udp_addr is None:
+                continue
+            parts = udp_split(packet)
+            if parts is None:
+                continue
+            ptype, seq, payload = parts
+            if len(payload) > UDP_SAFE_PAYLOAD:
+                continue   # 大帧（PCM）会被 IP 分片，宁可走 TCP
+            try:
+                datagram = pack_udp(client.session, ptype, seq, payload)
+            except ValueError:
+                continue
+            transport = self._pick_udp_transport(client.udp_addr[0])
+            if transport is None:
+                continue
+            try:
+                transport.sendto(datagram, client.udp_addr)
+                sent = True
+            except Exception:
+                continue
+        return sent
 
     @staticmethod
     def _reject(writer: asyncio.StreamWriter) -> None:
@@ -515,6 +727,8 @@ class TcpServer:
             # 只有「自己仍是当前连接」才允许移除，旧循环不能把新连接踢掉
             if self._is_current(client):
                 self._clients.pop(client.device_id, None)
+                if client.session:
+                    self._sessions.pop(client.session, None)
                 if self._last_device_id == client.device_id:
                     self._last_device_id = (
                         next(iter(self._clients), ""))
@@ -557,7 +771,15 @@ class TcpServer:
             except Exception:
                 pass
         self._clients.clear()
+        self._sessions.clear()
         self._last_device_id = ""
+        for transport in self._udp_transports:
+            try:
+                transport.close()
+            except Exception:
+                pass
+        self._udp_transports.clear()
+        self._udp_port = 0
         for srv in self._servers:
             srv.close()
         for srv in self._servers:

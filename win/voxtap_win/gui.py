@@ -2590,7 +2590,8 @@ class MainWindow(QWidget):
             return
 
         self.lbl_state.setText(
-            "监听中 · %s" % ("USB 通道" if snap.get("usb") else "局域网"))
+            "监听中 · %s%s" % ("USB 通道" if snap.get("usb") else "局域网",
+                                " · UDP" if snap.get("udp") else ""))
         self.lbl_peer.setText("手机已连接" if connected else "等待手机")
         self.lbl_peer.setStyleSheet(
             "font-size:11px;color:%s;"

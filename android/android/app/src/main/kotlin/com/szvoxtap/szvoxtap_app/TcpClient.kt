@@ -265,6 +265,10 @@ class TcpClient(
                     if (deviceId.isNotEmpty()) {
                         append('|').append(deviceId)
                         append('|').append(deviceName.ifEmpty { "手机" })
+                        // 第 4 段是能力标记：电脑端看到 udp 才会下发媒体面会话号。
+                        // 老版本 App 不带这一段，电脑端就完全不发，避免它被多出来的
+                        // 一行 JSON 打乱读循环。
+                        append("|udp")
                     }
                     append('\n')
                 }

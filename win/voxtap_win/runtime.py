@@ -17,7 +17,7 @@ from .inject import (center_cursor, cursor_snapshot, inject_text, move_cursor,
                      mouse_button, scroll_wheel, send_macro)
 from .keymap import get_keymap
 from .opus_dec import OpusDecoder
-from .protocol import PacketType, StreamParser
+from .protocol import PacketType, StreamParser, pack
 from .tcp_server import TcpServer
 
 AUDIO_TYPES = (PacketType.AUDIO_OPUS, PacketType.AUDIO_PCM)
@@ -102,6 +102,7 @@ class ServerRuntime:
         self.usb_code = ""
         self.token = ""
         self.pair_pin = ""
+        self.udp_port = 0
 
         # 语音控制米家（OpenMexia 联动）：开启后识别结果先交给米家执行
         self.openmexia_voice = False
@@ -141,6 +142,9 @@ class ServerRuntime:
             "engine": self.engine,
             "usb": bool(self.usb_code),
             "pair_pin": self.pair_pin,
+            # 媒体面是否已打通（有设备在走 UDP）
+            "udp": bool(self.udp_port and self._server is not None
+                        and any(c.has_udp for c in self._server.clients)),
             "devices": (self._server.devices if self._server is not None
                         else []),
         }
@@ -182,6 +186,18 @@ class ServerRuntime:
     def _thread_main(self) -> None:
         asyncio.run(self.serve())
 
+    def _on_server_event(self, ev: dict) -> None:
+        """服务端事件 → 界面日志（只挑用户看得懂的那几条）。"""
+        state = ev.get("state")
+        if state == "auth_rejected":
+            self.log("拒绝未授权连接：%s" % ev.get("peer", "?"))
+        elif ev.get("type") == "udp" and state == "ready":
+            dev = ev.get("device") or {}
+            self.log("媒体面已切到 UDP：%s（音频/指针/光标不再走 TCP）"
+                     % (dev.get("name") or dev.get("id") or "手机"))
+            # 状态行要立刻带上「· UDP」，不用等下一次心跳
+            self._emit_status()
+
     async def serve(self) -> None:
         """在当前事件循环里跑服务（CLI 用 await，GUI 用线程）。"""
         self._loop = asyncio.get_running_loop()
@@ -190,13 +206,13 @@ class ServerRuntime:
 
         server = TcpServer(
             port=self.port, bind_all=self.bind_all,
-            on_event=lambda ev: self.log(
-                "拒绝未授权连接：%s" % ev.get("peer", "?"))
-            if ev.get("state") == "auth_rejected" else None,
+            on_event=self._on_server_event,
         )
         server._on_packet = self._on_packet
         info = await server.start()
         self._server = server
+        self.port = info.port          # port=0 时以系统实际分配为准
+        self.udp_port = info.udp_port
         self.listening = True
         self.connection_code = info.connection_code
         self.pair_url = info.pair_url or ""
@@ -205,6 +221,11 @@ class ServerRuntime:
 
         self.log("TCP Server 监听 %s:%d（随机 token 鉴权已开启）"
                  % (info.host, info.port))
+        if info.udp_port:
+            self.log("UDP 媒体通道就绪（端口 %d，音频/指针/光标回传走这里）"
+                     % info.udp_port)
+        else:
+            self.log("UDP 媒体通道不可用，全部走 TCP")
         self.log("配对页 PIN：%s（浏览器扫码时需输入，App 扫码无需）"
                  % self.pair_pin)
         self.usb_code = setup_usb_channel(info.port, self.token) or ""
@@ -268,6 +289,9 @@ class ServerRuntime:
             self.peer = ", ".join(
                 "%s(%s)" % (c.label, c.peer) for c in self._server.clients)
         self._emit_stats()
+        # 每秒补一次状态：UDP 打通、设备名变化这类事件没有专门的触发点，
+        # 靠这里兜底（_emit_status 内部按快照比对，没变不会打扰界面）。
+        self._emit_status()
 
     # -------------------------------------------------- 飞鼠参数下发
     async def _push_airmouse(self, device_id: str | None = None) -> None:
@@ -315,6 +339,23 @@ class ServerRuntime:
             return False
         data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
         return await self._server.send(data.encode("utf-8"), device_id)
+
+    async def _send_media_ctrl(self, obj: dict,
+                               device_id: str | None = None) -> bool:
+        """会「过期即作废」的控制消息（光标坐标）优先走 UDP。
+
+        光标是 15Hz 的当前位置快照，丢一个包下一个就补上了；走 TCP 时一旦
+        丢包触发重传，后面的坐标全被队头阻塞，手机上的光点会先卡住再猛跳。
+        媒体面没打通（或包太大）就回落 TCP，行为与以前一致。
+        """
+        if self._server is None:
+            return False
+        text = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        raw = text.encode("utf-8")
+        pkt = pack(PacketType.CTRL, 0, raw)
+        if await self._server.send_media(pkt, device_id):
+            return True
+        return await self._server.send(raw, device_id)
 
     # -------------------------------------------------- 光标位置回传
     # 飞鼠是相对映射：陀螺增量累积成光标位置，电脑端不知道光标在哪，
@@ -383,11 +424,11 @@ class ServerRuntime:
             return
         data = {"cmd": "cursor", **snap}
         if device_id is not None:
-            await self._send_ctrl(data, device_id)
+            await self._send_media_ctrl(data, device_id)
             return
         # 广播时只发给「正在看光标」的设备
         for did in self._server.watching_devices():
-            await self._send_ctrl(data, did)
+            await self._send_media_ctrl(data, did)
 
     def push_airmouse_now(self, device_id: str | None = None) -> None:
         """GUI 改完参数后调用（任意线程安全），连着手机会立即生效。

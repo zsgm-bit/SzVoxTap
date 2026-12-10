@@ -53,7 +53,10 @@ class VoxTapChannel(
     private val ble = BlePeripheral(activity.applicationContext) { emit(it) }
     private val hid = HidPointer(activity.applicationContext) { emit(it) }
     private val tcpServer = TcpServer(activity.applicationContext) { emit(it) }
-    private val tcpClient = TcpClient { emit(it) }
+    // 媒体面：音频帧、飞鼠增量、光标回传。必须在 tcpClient 之前声明，
+    // 下面 tcpClient 的事件回调会用到它。
+    private val udp = UdpMedia { emit(it) }
+    private val tcpClient = TcpClient { ev -> onTcpEvent(ev) }
     private var audio: AudioEncoder? = null
     private var mode = MODE_AUDIO_STREAM
     private var transport = "ble"  // "ble" | "tcp_server" | "tcp_client"
@@ -94,9 +97,29 @@ class VoxTapChannel(
         activity.runOnUiThread { sink?.success(event) }
     }
 
+    /**
+     * TCP 事件先过一遍媒体面：`{"cmd":"udp"}` 是电脑端发来的会话号，
+     * 收到就开 UDP 通道并把它吃掉（Dart 侧不需要知道这件事）。
+     * 其余事件原样下发给 Dart。
+     */
+    private fun onTcpEvent(ev: Map<String, Any?>) {
+        val state = ev["state"] as? String
+        if (ev["type"] == "tcp") {
+            val ctrl = ev["ctrl"] as? String
+            if (ctrl != null) {
+                udp.lastHost = tcpClient.host
+                // usb 模式靠 adb reverse，它只转发 TCP，UDP 必然不通
+                if (tcpClient.mode != "usb" && udp.handleCtrl(ctrl)) return
+            }
+        }
+        if (state == "disconnected" || state == "stopped") udp.stop()
+        emit(ev)
+    }
+
     fun dispose() {
         audio?.stop()
         audio = null
+        udp.stop()
         ble.stop()
         tcpServer.stop()
         tcpClient.disconnect()
@@ -131,6 +154,17 @@ class VoxTapChannel(
     }
 
     /**
+     * 媒体包优先走 UDP，没打通就回落 TCP。
+     *
+     * 只给「新包覆盖旧包」的数据用：音频帧、飞鼠增量、光标坐标。
+     * 按键的 down/up、宏、配置必须走 [sendViaTcp]——丢一个 up 键就卡住。
+     */
+    private fun sendMedia(pkt: ByteArray): Boolean {
+        if (udp.isReady() && udp.send(pkt)) return true
+        return sendViaTcp(pkt)
+    }
+
+    /**
      * 尝试通过网络发送输入事件。
      * 返回 true = 已发出；false = 应回退到蓝牙 HID。
      */
@@ -143,7 +177,9 @@ class VoxTapChannel(
             return false
         }
         val pkt = packPacket(TYPE_INPUT, obj.toString().toByteArray(Charsets.UTF_8))
-        val ok = sendViaTcp(pkt)
+        // 鼠标移动是高频增量，走媒体面；按键/滚轮/宏要可靠，留在控制面
+        val kind = obj.optString("k")
+        val ok = if (kind == "move") sendMedia(pkt) else sendViaTcp(pkt)
         if (inputDiag++ % 20 == 1) {
             Log.i(TAG, "输入 k=${obj.optString("k")} 入队=$ok len=${pkt.size}")
         }
@@ -348,7 +384,7 @@ class VoxTapChannel(
                 onFrame = { frame, isOpus ->
                     val type = if (bruteMode) TYPE_AUDIO_PCM else if (isOpus) TYPE_AUDIO_OPUS else TYPE_AUDIO_PCM
                     val pkt = packPacket(type, frame)
-                    if (!sendViaTcp(pkt)) ble.send(pkt)
+                    if (!sendMedia(pkt)) ble.send(pkt)
                 },
                 onEvent = { emit(it) },
             )
