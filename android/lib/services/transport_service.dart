@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'air_mouse.dart';
 import 'app_settings.dart';
 import 'cursor_link.dart';
 import 'hid_service.dart';
@@ -18,8 +19,18 @@ class TransportService extends ChangeNotifier {
     _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
       unawaited(_pollStatus());
     });
+    // 端到端时延测量：每 2s 发一次 ping，电脑端原样回 pong。
+    _pingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_tcpListening) unawaited(_ping());
+    });
   }
   static final TransportService instance = TransportService._();
+
+  /// Opus 一帧的时长（毫秒）：端到端里最大的一块固定延迟
+  static const opusFrameMs = 20;
+
+  /// 电脑端解码 + 注入的固定预算（毫秒），实测 2ms 上下
+  static const pcDecodeMs = 2;
 
   Transport _transport = Transport.ble;
   bool _tcpListening = false;
@@ -32,6 +43,14 @@ class TransportService extends ChangeNotifier {
   bool _keepAliveOn = false;
   Timer? _kaOnTimer;
   Timer? _kaOffTimer;
+  Timer? _pingTimer;
+  int? _latencyMs;
+
+  /// 端到端时延（毫秒），测不到时为 null（蓝牙通道 / 未连接）
+  ///
+  /// 组成：采集一帧 Opus（20ms）+ 半程网络 RTT + 电脑端解码注入（约 2ms）。
+  /// 半程 RTT 由 ping/pong 实测，不是写死的常数。
+  int? get latencyMs => _latencyMs;
 
   Transport get transport => _transport;
   bool get tcpListening => _tcpListening;
@@ -118,7 +137,9 @@ class TransportService extends ChangeNotifier {
         if (!connected) {
           _tcpAddress = null;
           _tcpMode = null;
+          _latencyMs = null;
           CursorLink.instance.reset();
+          _onLinkLost();
         }
         _tcpError = null;
         _scheduleKeepAlive(connected);
@@ -130,6 +151,27 @@ class TransportService extends ChangeNotifier {
     } finally {
       _polling = false;
     }
+  }
+
+  /// 发一次 ping，电脑端会原样回 pong（带同一个 t）
+  Future<void> _ping() async {
+    if (!_tcpListening) return;
+    try {
+      await NativeBridge.instance.ctrlSend(
+          jsonEncode({'cmd': 'ping', 't': DateTime.now().millisecondsSinceEpoch}));
+    } catch (_) {
+      // 发送失败下一轮重试
+    }
+  }
+
+  /// 链路断掉时统一的收尾：飞鼠必须停，不能让它在重连后自己又活过来。
+  ///
+  /// 用户要求「重连后飞鼠保持关闭、要手动开」——如果只靠界面置灰而
+  /// `AirMouse.active` 还是 true，重连瞬间就会朝电脑发陀螺仪位移。
+  void _onLinkLost() {
+    _latencyMs = null;
+    if (AirMouse.instance.active) AirMouse.instance.stop();
+    unawaited(CursorLink.instance.stopWatch());
   }
 
   /// 设置监听端口（下次启动生效）
@@ -157,6 +199,7 @@ class TransportService extends ChangeNotifier {
     _tcpAddress = null;
     _tcpMode = null;
     _tcpError = null;
+    _onLinkLost();
     notifyListeners();
     await HidService.instance.refreshChannel();
   }
@@ -230,9 +273,40 @@ class TransportService extends ChangeNotifier {
         }
         return;
       }
+      // 触控板参数：电脑端和手机端是同一套配置项，连上时以电脑端为准
+      if (obj['cmd'] == 'touchpad' && obj['cfg'] is Map) {
+        final c = obj['cfg'] as Map;
+        final st = AppSettings.instance;
+        final sens = c['sensitivity'];
+        final ms = c['longPressMs'];
+        final act = c['longPressAction'];
+        final two = c['twoFingerClick'];
+        final three = c['threeFingerClick'];
+        if (sens is num) HidService.instance.setSensitivity(sens.toDouble());
+        if (ms is num) await st.setLongPressMs(ms.round());
+        if (act is String) await st.setLongPressAction(act);
+        if (two is String) await st.setTwoFingerClick(two);
+        if (three is String) await st.setThreeFingerClick(three);
+        return;
+      }
       // 电脑端光标位置回传（15Hz）：飞鼠迷你光标点 + 卡边判定都靠它
       if (obj['cmd'] == 'cursor') {
         CursorLink.instance.onCursor(obj.cast<String, dynamic>());
+        return;
+      }
+      // 时延测量回包：同一个 t 原样回来，差值就是 RTT
+      if (obj['cmd'] == 'pong') {
+        final t = obj['t'];
+        if (t is num) {
+          final rtt = DateTime.now().millisecondsSinceEpoch - t.toInt();
+          if (rtt >= 0 && rtt < 2000) {
+            final v = opusFrameMs + (rtt / 2).round() + pcDecodeMs;
+            if (v != _latencyMs) {
+              _latencyMs = v;
+              notifyListeners();
+            }
+          }
+        }
         return;
       }
     } catch (_) {
@@ -244,6 +318,8 @@ class TransportService extends ChangeNotifier {
   void dispose() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _pingTimer?.cancel();
+    _pingTimer = null;
     _kaOnTimer?.cancel();
     _kaOnTimer = null;
     _kaOffTimer?.cancel();
@@ -261,6 +337,7 @@ class TransportService extends ChangeNotifier {
     final state = evt['state'] as String?;
     if (state == null) return;
     if (state == 'listening' || state == 'connected') {
+      final wasOff = !_tcpListening;
       _tcpListening = true;
       _tcpAddress = evt['address'] as String?;
       _tcpMode = evt['mode'] as String?;
@@ -269,6 +346,8 @@ class TransportService extends ChangeNotifier {
       if (p is int) _tcpPort = p;
       _scheduleKeepAlive(true);
       notifyListeners();
+      // 刚连上就先测一次，底栏别停在「延迟 --」
+      if (wasOff) unawaited(_ping());
     } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
       _tcpListening = false;
       _tcpAddress = null;
@@ -283,6 +362,7 @@ class TransportService extends ChangeNotifier {
       }
       _scheduleKeepAlive(false);
       CursorLink.instance.reset();
+      _onLinkLost();
       notifyListeners();
     }
     // TCP 链路变化会影响输入通道（蓝牙 HID / IP 直连 / USB 网络）

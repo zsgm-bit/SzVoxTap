@@ -23,8 +23,8 @@ try:
         QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
         QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
         QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-        QSizePolicy, QSlider, QSpinBox, QStackedWidget, QToolButton,
-        QVBoxLayout, QWidget,
+        QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTextBrowser,
+        QToolButton, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     sys.stderr.write(
@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover
 
 from .keymap import BUTTONS, PRESSES, get_keymap
 from .runtime import ServerRuntime
+from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
 APP_VERSION = "0.5.0"
@@ -473,6 +474,39 @@ class KeyCaptureDialog(QDialog):
             self.accept()
 
 
+class HelpDialog(QDialog):
+    """帮助窗口：界面上删掉的说明文字都收在这里。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("帮助 · szVoxTap")
+        self.setMinimumSize(640, 560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel("帮助")
+        f = QFont("Microsoft YaHei UI", 14)
+        f.setBold(True)
+        title.setFont(f)
+        head.addWidget(title)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        view = QTextBrowser()
+        view.setOpenExternalLinks(False)
+        view.setHtml(help_html())
+        lay.addWidget(view, 1)
+
+        btn = QPushButton("关闭")
+        btn.clicked.connect(self.accept)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(btn)
+        lay.addLayout(row)
+
+
 class MainWindow(QWidget):
     """左侧图标栏 + 四个页面（设备 / 按键 / 语音 / 日志）。"""
 
@@ -492,6 +526,8 @@ class MainWindow(QWidget):
         self._current_key = BUTTONS[0][0]
         # 运行日志缓冲：只在界面侧保留，不落盘、不影响 runtime
         self._log_lines: list[str] = []
+        # 已接入设备（多设备：{id,name,peer}），由 runtime 状态推送
+        self._devices: list[dict] = []
 
         self._theme_setting = load_theme()
         self._theme = resolve_theme(self._theme_setting)
@@ -572,6 +608,15 @@ class MainWindow(QWidget):
             lay.addWidget(btn, 0, Qt.AlignHCenter)
 
         lay.addStretch(1)
+
+        btn_help = QToolButton()
+        btn_help.setObjectName("nav")
+        btn_help.setText("?")
+        btn_help.setToolTip("帮助\n界面说明都在这里")
+        btn_help.setFixedSize(52, 40)
+        btn_help.setCursor(Qt.PointingHandCursor)
+        btn_help.clicked.connect(self._open_help)
+        lay.addWidget(btn_help, 0, Qt.AlignHCenter)
 
         self.side_dot = QLabel()
         self.side_dot.setFixedSize(8, 8)
@@ -758,9 +803,6 @@ class MainWindow(QWidget):
         self.lbl_qr.setFixedSize(150, 150)
         self.lbl_qr.setAlignment(Qt.AlignCenter)
         qr_col.addWidget(self.lbl_qr)
-        qr_tip = self._mk_hint_label("手机端 App → 设置 → IP 直连 → 扫描")
-        qr_tip.setAlignment(Qt.AlignCenter)
-        qr_col.addWidget(qr_tip)
         body.addLayout(qr_col)
 
         col = QVBoxLayout()
@@ -910,9 +952,6 @@ class MainWindow(QWidget):
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(6)
         left_lay.addWidget(self._phone_mock(), 0, Qt.AlignHCenter)
-        tip = self._mk_hint_label("点击手机上的按键，右侧即可设置映射")
-        tip.setAlignment(Qt.AlignCenter)
-        left_lay.addWidget(tip)
         left_lay.addStretch(1)
         body.addWidget(left, 0, Qt.AlignTop)
 
@@ -1026,8 +1065,6 @@ class MainWindow(QWidget):
         head.addWidget(btn_restore, 0, Qt.AlignVCenter)
         c.addLayout(head)
 
-        c.addWidget(self._mk_hint_label("为这台手机的每个按键分别设置电脑端动作"))
-        c.addSpacing(2)
 
         for press, press_label in PRESSES:
             row = QHBoxLayout()
@@ -1056,8 +1093,6 @@ class MainWindow(QWidget):
             c.addLayout(row)
 
         c.addStretch(1)
-        c.addWidget(self._mk_hint_label(
-            "双击留空时，手机端不会开启双击判定，按键零延迟"))
         return card
 
     def _refresh_keys(self) -> None:
@@ -1187,6 +1222,7 @@ class MainWindow(QWidget):
 
         lay.addLayout(self._page_header(2))
         lay.addWidget(self._engine_card())
+        lay.addWidget(self._touchpad_card())
         lay.addWidget(self._airmouse_card())
         lay.addWidget(self._external_card())
         lay.addWidget(self._result_card())
@@ -1224,20 +1260,17 @@ class MainWindow(QWidget):
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
         columns = (
-            ("语音引擎", self.cb_engine, "决定语音识别走哪个服务"),
-            ("识别语言", self.cb_lang, "影响识别准确率与标点"),
-            ("注入方式", self.cb_inject_mode, "识别结果如何送到当前窗口"),
+            ("语音引擎", self.cb_engine),
+            ("识别语言", self.cb_lang),
+            ("注入方式", self.cb_inject_mode),
         )
-        for col, (title, control, desc) in enumerate(columns):
+        for col, (title, control) in enumerate(columns):
             control.setMinimumWidth(0)
             control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             header = QLabel(title)
             header.setObjectName("fieldLabel")
             grid.addWidget(header, 0, col)
             grid.addWidget(control, 1, col)
-            tip = self._card_hint(desc)
-            tip.setWordWrap(True)
-            grid.addWidget(tip, 2, col)
             grid.setColumnStretch(col, 1)
         c.addLayout(grid)
 
@@ -1274,8 +1307,6 @@ class MainWindow(QWidget):
         btn_vokie.setToolTip("把手机语音直连给 Vokie 插件")
         btn_vokie.clicked.connect(lambda: self._connect_external("Vokie"))
         grid.addWidget(lbl_vokie, 0, 0, Qt.AlignVCenter)
-        grid.addWidget(self._card_hint("把手机语音直连给 Vokie 插件"),
-                       0, 1, Qt.AlignVCenter)
         grid.addWidget(btn_vokie, 0, 2, Qt.AlignRight | Qt.AlignVCenter)
 
         lbl_mexia = QLabel("OpenMexia")
@@ -1286,8 +1317,6 @@ class MainWindow(QWidget):
         self.btn_mexia.setToolTip("语音指令控制米家设备")
         self.btn_mexia.clicked.connect(lambda: self._connect_external("OpenMexia"))
         grid.addWidget(lbl_mexia, 1, 0, Qt.AlignVCenter)
-        grid.addWidget(self._card_hint("语音指令控制米家设备"),
-                       1, 1, Qt.AlignVCenter)
         grid.addWidget(self.btn_mexia, 1, 2, Qt.AlignRight | Qt.AlignVCenter)
         c.addLayout(grid)
         return card
@@ -1543,6 +1572,9 @@ class MainWindow(QWidget):
         QApplication.clipboard().setText(text)
         self._append_log("已复制到剪贴板")
 
+    def _open_help(self) -> None:
+        HelpDialog(self).exec_()
+
     def _open_bluetooth(self) -> None:
         try:
             subprocess.Popen("start ms-settings:bluetooth", shell=True)
@@ -1617,6 +1649,135 @@ class MainWindow(QWidget):
         self.btn_mexia.setText("已开启 · 关闭" if on else "连接")
         self._append_log("米家语音控制%s%s" % ("已开启" if on else "已关闭", extra))
 
+    # ------------------------------------------------------------ 触控板
+    def _touchpad_card(self) -> QWidget:
+        """与手机端「手势与指针」一一对应，按设备保存并下发。"""
+        from . import touchpad
+
+        cfg = touchpad.load_config(self._air_target() or None)
+        self._touch_cfg = cfg
+
+        card, c = self._card()
+        c.setContentsMargins(18, 16, 18, 16)
+        c.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        head.addWidget(self._card_title("触控板与手势"), 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        self.btn_touch_apply = QPushButton("应用到手机")
+        self.btn_touch_apply.setMinimumSize(112, 30)
+        self.btn_touch_apply.clicked.connect(self._apply_touchpad)
+        head.addWidget(self.btn_touch_apply, 0, Qt.AlignVCenter)
+        c.addLayout(head)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        grid.setColumnMinimumWidth(0, 84)
+        grid.setColumnStretch(1, 1)
+
+        self.sl_touch_sens = QSlider(Qt.Horizontal)
+        self.sl_touch_sens.setRange(3, 30)   # 0.3 ~ 3.0
+        self.sl_touch_sens.setValue(int(cfg["sensitivity"] * 10))
+        self.lbl_touch_sens = self._value_label()
+        self.sl_touch_sens.valueChanged.connect(self._touch_changed)
+        self._air_row(grid, 0, "指针速度", self.sl_touch_sens,
+                      self.lbl_touch_sens)
+
+        self.sl_touch_long = QSlider(Qt.Horizontal)
+        self.sl_touch_long.setRange(1, 20)   # 100 ~ 2000ms，每档 100
+        self.sl_touch_long.setValue(int(cfg["longPressMs"] // 100))
+        self.lbl_touch_long = self._value_label()
+        self.sl_touch_long.valueChanged.connect(self._touch_changed)
+        self._air_row(grid, 1, "长按右键", self.sl_touch_long,
+                      self.lbl_touch_long)
+
+        self.cb_touch_action = QComboBox()
+        for label, val in (("右键", "right"), ("中键", "middle"),
+                           ("关闭", "off")):
+            self.cb_touch_action.addItem(label, val)
+        self.cb_touch_action.setCurrentIndex(
+            max(0, self.cb_touch_action.findData(cfg["longPressAction"])))
+        self.cb_touch_action.currentIndexChanged.connect(self._touch_changed)
+        grid.addWidget(self._field_label("长按动作"), 2, 0)
+        grid.addWidget(self.cb_touch_action, 2, 1, 1, 2)
+
+        self.cb_touch_two = QComboBox()
+        for label, val in (("关闭", "off"), ("中键", "middle"),
+                           ("右键", "right")):
+            self.cb_touch_two.addItem(label, val)
+        self.cb_touch_two.setCurrentIndex(
+            max(0, self.cb_touch_two.findData(cfg["twoFingerClick"])))
+        self.cb_touch_two.currentIndexChanged.connect(self._touch_changed)
+        grid.addWidget(self._field_label("双指轻点"), 3, 0)
+        grid.addWidget(self.cb_touch_two, 3, 1, 1, 2)
+
+        self.cb_touch_three = QComboBox()
+        for label, val in (("关闭", "off"), ("中键", "middle")):
+            self.cb_touch_three.addItem(label, val)
+        self.cb_touch_three.setCurrentIndex(
+            max(0, self.cb_touch_three.findData(cfg["threeFingerClick"])))
+        self.cb_touch_three.currentIndexChanged.connect(self._touch_changed)
+        grid.addWidget(self._field_label("三指轻点"), 4, 0)
+        grid.addWidget(self.cb_touch_three, 4, 1, 1, 2)
+
+        c.addLayout(grid)
+        self._refresh_touch_values()
+        return card
+
+    def _refresh_touch_values(self) -> None:
+        self.lbl_touch_sens.setText(
+            "%.1fx" % (self.sl_touch_sens.value() / 10.0))
+        self.lbl_touch_long.setText("%dms" % (self.sl_touch_long.value() * 100))
+
+    def _touch_changed(self, *_args) -> None:
+        self._refresh_touch_values()
+        self._touch_cfg["sensitivity"] = self.sl_touch_sens.value() / 10.0
+        self._touch_cfg["longPressMs"] = self.sl_touch_long.value() * 100
+        self._touch_cfg["longPressAction"] = self.cb_touch_action.currentData()
+        self._touch_cfg["twoFingerClick"] = self.cb_touch_two.currentData()
+        self._touch_cfg["threeFingerClick"] = self.cb_touch_three.currentData()
+
+    def _apply_touchpad(self) -> None:
+        from . import touchpad
+
+        self._touch_changed()
+        did = self._air_target()
+        self._touch_cfg = touchpad.save_config(self._touch_cfg, did)
+        if self.runtime is not None:
+            self.runtime.push_touchpad_now(did)
+        self.btn_touch_apply.setText("已应用")
+        QTimer.singleShot(1000, lambda: self.btn_touch_apply.setText("应用到手机"))
+
+    def _load_touchpad(self, device_id: str) -> None:
+        from . import touchpad
+
+        cfg = touchpad.load_config(device_id or None)
+        self._touch_cfg = cfg
+        pairs = (
+            (getattr(self, "sl_touch_sens", None),
+             int(cfg["sensitivity"] * 10)),
+            (getattr(self, "sl_touch_long", None),
+             int(cfg["longPressMs"] // 100)),
+        )
+        for slider, value in pairs:
+            if slider is not None:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+        for combo, key in (
+            (getattr(self, "cb_touch_action", None), "longPressAction"),
+            (getattr(self, "cb_touch_two", None), "twoFingerClick"),
+            (getattr(self, "cb_touch_three", None), "threeFingerClick"),
+        ):
+            if combo is not None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(max(0, combo.findData(cfg[key])))
+                combo.blockSignals(False)
+        if hasattr(self, "lbl_touch_sens"):
+            self._refresh_touch_values()
+
     # ------------------------------------------------------------ 飞鼠
     def _airmouse_card(self) -> QWidget:
         from . import airmouse
@@ -1633,9 +1794,16 @@ class MainWindow(QWidget):
         head.setSpacing(12)
         head.addWidget(self._card_title("飞鼠（体感鼠标）"), 0, Qt.AlignVCenter)
         head.addStretch(1)
+        # 多设备：参数按设备存，这里选「改哪一台」
+        self.cb_air_device = QComboBox()
+        self.cb_air_device.setMinimumWidth(150)
+        self.cb_air_device.setToolTip("参数按设备单独保存；选「默认配置」= 所有设备共用")
+        self.cb_air_device.addItem("默认配置（所有设备）", "")
+        self.cb_air_device.currentIndexChanged.connect(self._on_air_device_changed)
+        head.addWidget(self.cb_air_device, 0, Qt.AlignVCenter)
         self.btn_air_apply = QPushButton("应用到手机")
         self.btn_air_apply.setMinimumSize(112, 30)
-        self.btn_air_apply.setToolTip("把当前飞鼠参数立即推送到手机")
+        self.btn_air_apply.setToolTip("把当前飞鼠参数立即推送到选中的设备")
         self.btn_air_apply.clicked.connect(self._apply_airmouse)
         head.addWidget(self.btn_air_apply, 0, Qt.AlignVCenter)
         c.addLayout(head)
@@ -1688,9 +1856,6 @@ class MainWindow(QWidget):
             slider.valueChanged.connect(self._air_changed)
         self._refresh_air_values()
 
-        c.addWidget(self._card_hint(
-            "决定手机倾斜时飞鼠箭头的移动速度、跟手程度与外观；"
-            "调整后点「应用到手机」立即推送。"))
         return card
 
     def _air_row(self, grid: QGridLayout, row: int, title: str,
@@ -1737,14 +1902,54 @@ class MainWindow(QWidget):
         from . import airmouse
 
         self._air_changed()
-        self._air_cfg = airmouse.save_config(self._air_cfg)
-        self.runtime.push_airmouse_now()
+        did = self._air_target()
+        self._air_cfg = airmouse.save_config(self._air_cfg, did)
+        if self.runtime is not None:
+            self.runtime.push_airmouse_now(did)
         if not silent:
-            self._append_log("飞鼠参数已保存"
-                             + ("，并推送到手机" if self.runtime.connected
-                                else "（手机未连接，下次连上自动生效）"))
+            where = "" if did else "（所有设备）"
+            self._append_log("飞鼠参数已保存%s" % where
+                             + ("，并推送" if self.runtime and
+                                self.runtime.connected
+                                else "（设备未连接，下次连上自动生效）"))
             self.btn_air_apply.setText("已应用")
             QTimer.singleShot(1000, self._restore_air_apply_text)
+
+    def _air_target(self) -> str:
+        """当前飞鼠参数对应的设备 id（空 = 全局默认）。"""
+        if not hasattr(self, "cb_air_device"):
+            return ""
+        return self.cb_air_device.currentData() or ""
+
+    def _on_air_device_changed(self, _index: int) -> None:
+        """切设备时把该设备自己的参数读进滑块，避免"看着 A 的数值改 B"。"""
+        from . import airmouse
+
+        cfg = airmouse.load_config(self._air_target() or None)
+        self._air_cfg = cfg
+        widgets = [
+            (getattr(self, "sl_air_sens", None),
+             int(cfg["sensitivity"] * 10)),
+            (getattr(self, "sl_air_smooth", None),
+             int(cfg["smoothing"] * 100)),
+            (getattr(self, "sl_air_size", None), int(cfg["arrowSize"])),
+        ]
+        for slider, value in widgets:
+            if slider is not None:
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+        if hasattr(self, "chk_air_invert"):
+            self.chk_air_invert.blockSignals(True)
+            self.chk_air_invert.setChecked(bool(cfg["invertY"]))
+            self.chk_air_invert.blockSignals(False)
+        if hasattr(self, "lbl_air_sens"):
+            self._refresh_air_values()
+        if hasattr(self, "btn_air_color"):
+            self._paint_air_color_btn()
+        # 触控板参数也是按设备存的，切设备要一起换过来
+        if hasattr(self, "sl_touch_sens"):
+            self._load_touchpad(self._air_target())
 
     def _restore_air_apply_text(self) -> None:
         if hasattr(self, "btn_air_apply"):
@@ -1887,6 +2092,49 @@ class MainWindow(QWidget):
         self.lbl_srv_state.setText("运行中")
         self.lbl_key_service.setText("正常")
         self._set_connected(connected)
+        self._sync_devices(snap.get("devices") or [])
+
+    def _sync_devices(self, devices: list[dict]) -> None:
+        """多设备：刷新徽标、设备名提示与两个设备下拉。"""
+        self._devices = devices
+        if devices:
+            names = "、".join(
+                (d.get("name") or (d.get("id") or "")[:6]) for d in devices)
+            self.lbl_dev_hint.setText(
+                ("%d 台已接入：%s" % (len(devices), names))
+                if len(devices) > 1 else names)
+            self.lbl_dev_badge.setText(
+                "● 已连接 %d 台" % len(devices) if len(devices) > 1
+                else "● 已连接")
+            self.lbl_peer.setText(
+                "%d 台手机在线" % len(devices) if len(devices) > 1
+                else "手机已连接")
+
+        self._fill_device_combo(getattr(self, "cb_air_device", None),
+                                devices, keep_first=("默认配置（所有设备）", ""))
+        self._fill_device_combo(getattr(self, "cb_device", None), devices,
+                                keep_first=None)
+
+    @staticmethod
+    def _fill_device_combo(combo, devices: list[dict],
+                           keep_first: tuple[str, str] | None) -> None:
+        if combo is None:
+            return
+        cur = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        if keep_first is not None:
+            combo.addItem(keep_first[0], keep_first[1])
+        for d in devices:
+            label = d.get("name") or "手机"
+            combo.addItem("%s · %s" % (label, (d.get("id") or "")[:6]),
+                          d.get("id") or "")
+        if combo.count() == 0:
+            combo.addItem("暂无设备接入", "" if keep_first is not None
+                          else "phone")
+        idx = combo.findData(cur)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
 
     def _on_stats(self, s: dict) -> None:
         self.lbl_rate.setText("%d 包 / %.1f KB/s" % (s.get("packets", 0),

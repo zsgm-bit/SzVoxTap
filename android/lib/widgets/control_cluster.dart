@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -39,19 +37,19 @@ class _ControlClusterState extends State<ControlCluster> {
       final w = constraints.maxWidth;
       const gap = 8.0;
 
-      // 侧键列宽：约占可用宽度 15%，下限 54、上限 76
-      final sideW = (w * 0.15).clamp(54.0, 76.0);
-      // 圆盘吃掉剩余宽度；相对旧版 168 目标放大约一倍，上限 340 防止平板过大
-      final dpad = math.min(
-        340.0,
-        math.max(168.0, w - sideW * 2 - gap * 2),
-      );
-      // 侧键与圆盘等高：3 键 + 2 间隙 = 圆盘高度
-      final keyH = (dpad - gap * 2) / 3;
+      // 圆盘直径：占可用宽度 55%（上限 300 防止平板过大）
+      final dpad = (w * 0.55).clamp(180.0, 300.0);
+      // 侧键列宽：吃掉剩余宽度平分，下限 64、上限 120
+      final sideW = ((w - dpad - gap * 2) / 2).clamp(64.0, 120.0);
+      // 侧键是横向长方形（宽:高 ≈ 1.6:1）——原来按圆盘高度三等分成高瘦方块，
+      // 手指按上去像在点竖条，视觉上也和圆盘不协调。
+      final keyH = sideW / 1.6;
+      // 三键 + 两个间隙 = 整列高度，整列在圆盘高度里居中
+      final colH = keyH * 3 + gap * 2;
 
       Widget sideCol(List<Widget> keys) => SizedBox(
             width: sideW,
-            height: dpad,
+            height: colH,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: keys,

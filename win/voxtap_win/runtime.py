@@ -116,6 +116,9 @@ class ServerRuntime:
         self._ready = threading.Event()
         self._last_status = None
         self._last_writer = None
+        # device_id -> 接入时间：多设备接入/重连时用来判断「要不要重新下发配置」
+        self._known_devices: dict[str, float] = {}
+        self._last_device_id = ""
         # 光标位置回传任务（手机开飞鼠时启动，15Hz）
         self._cursor_task: Optional[asyncio.Task] = None
 
@@ -138,6 +141,8 @@ class ServerRuntime:
             "engine": self.engine,
             "usb": bool(self.usb_code),
             "pair_pin": self.pair_pin,
+            "devices": (self._server.devices if self._server is not None
+                        else []),
         }
         if snap == self._last_status:
             return
@@ -235,21 +240,37 @@ class ServerRuntime:
     async def _tick_once(self) -> None:
         if self._server is not None:
             now = bool(self._server.connected)
-            # 换了一条新 socket 就重新下发一次参数（重连可能快于 1s 心跳）
-            writer = getattr(self._server, "_writer", None)
-            if writer is not None and writer is not self._last_writer:
-                self._last_writer = writer
-                await self._push_airmouse()
+            # 有新设备接入就给这一台下发它自己的配置（多设备各一份参数）。
+            # 用 device_id 集合判断，而不是「writer 变了」——后者在多设备下
+            # 会把 A 的连接当成「变化」，给所有人重发一遍。
+            seen = {}
+            for c in self._server.clients:
+                seen[c.device_id] = (c.connected_at, c.name)
+                if c.device_id not in self._known_devices:
+                    self._known_devices[c.device_id] = c.connected_at
+                    self.log("设备接入：%s" % c.label)
+                    await self._push_airmouse(c.device_id)
+                elif self._known_devices[c.device_id] != c.connected_at:
+                    # 同一台设备重连：更新记录并重新下发参数
+                    self._known_devices[c.device_id] = c.connected_at
+                    await self._push_airmouse(c.device_id)
+            gone = [d for d in self._known_devices if d not in seen]
+            for d in gone:
+                self._known_devices.pop(d, None)
+                self.log("设备离开：%s" % d[:8])
             if now != self.connected:
                 self.connected = now
                 if not now:
                     self._stop_cursor_watch()
                 self._emit_status()
                 self.log("手机已连接" if now else "手机已断开")
+            self._last_device_id = (self._server._last_device_id or "")
+            self.peer = ", ".join(
+                "%s(%s)" % (c.label, c.peer) for c in self._server.clients)
         self._emit_stats()
 
     # -------------------------------------------------- 飞鼠参数下发
-    async def _push_airmouse(self) -> None:
+    async def _push_airmouse(self, device_id: str | None = None) -> None:
         """手机连上后把电脑端配置的飞鼠参数推过去。
 
         手机端 TcpClient 的读循环把收到的字节当「文本控制命令」处理，
@@ -260,42 +281,77 @@ class ServerRuntime:
             return
         from .airmouse import load_config, to_phone
         from .keymap import get_keymap
+        from .touchpad import load_config as load_touch, to_phone as touch_to_phone
 
-        payload = {"cmd": "airmouse", "cfg": to_phone(load_config())}
-        ok = await self._send_ctrl(payload)
+        # 每台设备一套参数：device_id 为空时发给所有设备（开机广播场景）
+        if device_id:
+            ids = [device_id] if device_id in {
+                c.device_id for c in self._server.clients} else []
+        else:
+            ids = [c.device_id for c in self._server.clients]
+        ok = False
+        for did in ids:
+            payload = {"cmd": "airmouse", "cfg": to_phone(load_config(did))}
+            if await self._send_ctrl(payload, did):
+                ok = True
+            # 触控板参数（指针速度 / 长按 / 手势）也按设备下发，两端配置一致
+            await self._send_ctrl(
+                {"cmd": "touchpad", "cfg": touch_to_phone(load_touch(did))}, did)
 
         # 告诉手机哪些按键配了「双击」——只有这些键才启用 250ms 双击窗口
         try:
             doubles = get_keymap().double_buttons()
         except Exception:
             doubles = []
-        await self._send_ctrl({"cmd": "keymap", "double": doubles})
+        await self._send_ctrl({"cmd": "keymap", "double": doubles}, device_id)
         self.log("参数已下发" if ok else "参数下发失败")
 
-    async def _send_ctrl(self, obj: dict) -> bool:
-        """向手机发一行 JSON（行尾 \\n，手机端按行切分）。"""
+    async def _send_ctrl(self, obj: dict, device_id: str | None = None) -> bool:
+        """向手机发一行 JSON（行尾 \\n，手机端按行切分）。
+
+        device_id 为 None 时广播给所有已接入设备。
+        """
         if self._server is None:
             return False
         data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
-        return await self._server.send(data.encode("utf-8"))
+        return await self._server.send(data.encode("utf-8"), device_id)
 
     # -------------------------------------------------- 光标位置回传
     # 飞鼠是相对映射：陀螺增量累积成光标位置，电脑端不知道光标在哪，
     # 手机端就无法「重定位 / 回中 / 判断卡边」。这里按需以 15Hz 回传坐标。
-    def _on_cursor(self, ctrl: dict) -> None:
+    def _on_cursor(self, ctrl: dict, device_id: str | None = None) -> None:
         if not self.inject:
             return
+        if device_id is None and self._server is not None:
+            device_id = self._last_device_id or None
         if ctrl.get("set") == "center":
             ok = center_cursor()
             self.log("光标已回中" if ok else "光标回中失败（可能被前台程序锁定）")
-            asyncio.ensure_future(self._push_cursor())
+            asyncio.ensure_future(self._push_cursor(device_id))
             return
         if ctrl.get("watch"):
-            self._start_cursor_watch()
+            self._set_watch(device_id, True)
         elif "watch" in ctrl:
-            self._stop_cursor_watch()
+            self._set_watch(device_id, False)
         else:
-            asyncio.ensure_future(self._push_cursor())
+            asyncio.ensure_future(self._push_cursor(device_id))
+
+    def _set_watch(self, device_id: str | None, on: bool) -> None:
+        """记录「哪台设备要光标回传」。
+
+        多设备时不能用一个全局开关——A 开着飞鼠、B 没开，
+        全局开关会给 B 也推 15Hz 的坐标，白白占带宽。
+        """
+        if self._server is None or not device_id:
+            return
+        for c in self._server.clients:
+            if c.device_id == device_id:
+                c.watching = on
+                break
+        if any(c.watching for c in self._server.clients):
+            self._start_cursor_watch()
+        else:
+            self._stop_cursor_watch()
 
     def _start_cursor_watch(self) -> None:
         if self._cursor_task is not None and not self._cursor_task.done():
@@ -319,23 +375,58 @@ class ServerRuntime:
         except Exception as exc:  # 读坐标失败不该影响主链路
             logging.getLogger(__name__).debug("光标回传停止: %r", exc)
 
-    async def _push_cursor(self) -> None:
+    async def _push_cursor(self, device_id: str | None = None) -> None:
         if self._server is None or not self._server.connected:
             return
         snap = cursor_snapshot()
         if not snap:
             return
-        await self._send_ctrl({"cmd": "cursor", **snap})
+        data = {"cmd": "cursor", **snap}
+        if device_id is not None:
+            await self._send_ctrl(data, device_id)
+            return
+        # 广播时只发给「正在看光标」的设备
+        for did in self._server.watching_devices():
+            await self._send_ctrl(data, did)
 
-    def push_airmouse_now(self) -> None:
-        """GUI 改完参数后调用（任意线程安全），连着手机会立即生效。"""
+    def push_airmouse_now(self, device_id: str | None = None) -> None:
+        """GUI 改完参数后调用（任意线程安全），连着手机会立即生效。
+
+        device_id 为空表示广播给所有在线设备。
+        """
         loop = self._loop
         if loop is None or loop.is_closed() or not self.connected:
             return
         try:
-            asyncio.run_coroutine_threadsafe(self._push_airmouse(), loop)
+            asyncio.run_coroutine_threadsafe(
+                self._push_airmouse(device_id), loop)
         except Exception:
             pass
+
+    def push_touchpad_now(self, device_id: str | None = None) -> None:
+        """GUI 改完触控板参数后调用（任意线程安全）。"""
+        loop = self._loop
+        if loop is None or loop.is_closed() or not self.connected:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self._push_touchpad(device_id), loop)
+        except Exception:
+            pass
+
+    async def _push_touchpad(self, device_id: str | None = None) -> bool:
+        if self._server is None:
+            return False
+        from .touchpad import load_config, to_phone
+
+        ids = ([device_id] if device_id else
+               [c.device_id for c in self._server.clients])
+        ok = False
+        for did in ids:
+            payload = {"cmd": "touchpad", "cfg": to_phone(load_config(did))}
+            if await self._send_ctrl(payload, did):
+                ok = True
+        return ok
 
     def stop(self) -> None:
         """停服务（可从任意线程调用）。"""
@@ -356,7 +447,7 @@ class ServerRuntime:
             await self._server.stop()
 
     # -------------------------------------------------- 收包处理
-    def _on_packet(self, pkt: bytes) -> None:
+    def _on_packet(self, pkt: bytes, device_id: str | None = None) -> None:
         parsed = _parse_pkt(pkt)
         if parsed is None:
             return
@@ -368,7 +459,12 @@ class ServerRuntime:
             ctrl = parsed.json()
             cmd = ctrl.get("cmd") or ctrl.get("ptt") or ctrl.get("action") or ""
             if cmd == "cursor":
-                self._on_cursor(ctrl)
+                self._on_cursor(ctrl, device_id)
+            elif cmd == "ping":
+                # 原样把 t 打回去，手机端用差值算 RTT（底栏「延迟 xx ms」）
+                asyncio.ensure_future(
+                    self._send_ctrl({"cmd": "pong", "t": ctrl.get("t")},
+                                    device_id))
             elif cmd in ("start", "rec_start", "start_recording", "begin"):
                 asyncio.ensure_future(self._asr_start())
             elif cmd in ("end", "stop", "rec_stop", "stop_recording", "finish"):

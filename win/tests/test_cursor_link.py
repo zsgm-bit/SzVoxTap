@@ -82,13 +82,18 @@ def test_set_cursor_pos_clamps_nothing_but_passes_through(fake_user32):
 
 class _FakeServer:
     connected = True
+    devices: list[dict] = []
 
     def __init__(self):
         self.sent: list[bytes] = []
+        self.clients: list = []
 
-    async def send(self, data: bytes) -> bool:
+    async def send(self, data: bytes, device_id=None) -> bool:
         self.sent.append(data)
         return True
+
+    def watching_devices(self) -> list[str]:
+        return [c.device_id for c in self.clients if getattr(c, "watching", False)]
 
 
 def test_send_ctrl_is_newline_delimited():

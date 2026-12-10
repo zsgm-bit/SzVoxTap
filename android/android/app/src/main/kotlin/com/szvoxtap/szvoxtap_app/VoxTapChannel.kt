@@ -63,6 +63,22 @@ class VoxTapChannel(
         eventChannel.setStreamHandler(this)
         // 网络链路通着的时候，别让蓝牙 HID 的重连去抢主线程
         hid.networkLinkUp = { tcpReady() }
+        // 设备身份：电脑端按这个 id 分别保存每台手机的配置（多设备接入）
+        TcpClient.deviceId = ensureDeviceId()
+        TcpClient.deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .take(32)
+    }
+
+    /** 稳定的设备 id：首次生成后一直复用，卸载重装才会换 */
+    private fun ensureDeviceId(): String {
+        prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }?.let {
+            return it
+        }
+        val id = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        prefs.edit().putString("device_id", id).apply()
+        return id
     }
 
     // ---------------------------------------------------------------- 事件

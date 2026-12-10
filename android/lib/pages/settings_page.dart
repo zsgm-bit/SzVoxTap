@@ -9,6 +9,7 @@ import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import '../services/native_bridge.dart';
 import '../services/transport_service.dart';
+import 'help_page.dart';
 import 'qr_scan_page.dart';
 
 /// 设置页：连接 / 语音 / 手势 / 设备 / 关于，分组卡片式布局。
@@ -102,6 +103,15 @@ class _SettingsPageState extends State<SettingsPage> {
         backgroundColor: const Color(0xFF0D0F13),
         elevation: 0,
         title: const Text('设置', style: TextStyle(fontSize: 17)),
+        actions: [
+          IconButton(
+            tooltip: '帮助',
+            icon: const Icon(Icons.help_outline_rounded),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const HelpPage()),
+            ),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
@@ -175,12 +185,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     const SizedBox(height: 10),
                     _InfoRow(label: '通道', value: channelText),
-                    _InfoRow(
-                      label: '输入',
-                      value: hid.ready
-                          ? '${hid.message}（${hid.channel}）'
-                          : '未就绪 · ${hid.message}',
-                    ),
+                    _InfoRow(label: '输入', value: hid.statusText),
                     _InfoRow(label: 'BLE', value: ble.message),
                     if (_transport.tcpAddress != null)
                       _InfoRow(label: '远端', value: _transport.tcpAddress!),
@@ -206,8 +211,6 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ],
                     ),
-                    const _Hint('状态每 0.7 秒从原生层同步。首次用蓝牙：先在系统蓝牙里与电脑配对一次'
-                        '（电脑出现「输入设备」即成功），再回来点「注册 HID」。'),
                   ],
                 );
               },
@@ -292,9 +295,6 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ],
                     ),
-                    const _Hint('上方卡片显示的是「当前选中的方式」，绿点表示这条链路真的连着。'
-                        'USB 与 Wi-Fi 都走连接码：USB 用电脑端的「USB 连接码」，'
-                        'Wi-Fi 用「局域网连接码」。'),
                     if (_transport.transport == Transport.tcp) _tcpPanel(),
                   ],
                 );
@@ -318,8 +318,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           : '${mode.description}（即将支持）',
                       onTap: mode.available ? () => audio.setMode(mode) : null,
                     ),
-                  const _Hint('模式 3 下手机只负责采集与 Opus 编码，'
-                      '识别、整理与注入全部在电脑端完成。'),
                 ],
               ),
             ),
@@ -378,12 +376,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     ],
                     onChanged: _settings.setThreeFingerClick,
                   ),
-                  const _Hint('单指轻点＝左键，单指按住不动＝长按动作，双指滑动＝滚轮。'
-                      '双指/三指轻点默认关闭：MIUI 的「双指识屏」「三指截屏」'
-                      '会在系统层抢先吃掉触摸事件，App 内改判定也抢不回来。'
-                      '需要中键/右键时用触控板下方的三键条，那条路径不经过系统手势。'),
-                  const _Hint('若确实想用手势：系统设置 → 更多设置 → 快捷手势，'
-                      '关掉「三指截屏」；设置 → 特色功能 → 关闭「传送门/识屏」。'),
                 ],
               ),
             ),
@@ -471,14 +463,6 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     ),
-                    const _Hint('「重定位」把手机当前朝向当成新的零点，等价于把有线鼠标'
-                        '抬起来放回垫子中央——光标位置不变，但之后的转腕从这里算起。'
-                        '「一键回中」需要 USB / Wi-Fi 连接：纯蓝牙 HID 是单向的，'
-                        '电脑无法把光标位置告诉手机，也就没法拉回来。'
-                        '长按顶栏「飞鼠」胶囊也能一键回中。'),
-                    const _Hint('飞鼠模式下触控板右上角会显示电脑光标的位置（USB / Wi-Fi 时）；'
-                        '光标顶到屏幕边缘会变黄并提示，反向转手腕即可脱离。'
-                        '停手 0.3 秒后零偏会自动归零，慢速漂移不会再累积。'),
                   ],
                 );
               },
@@ -606,8 +590,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
-          const _Hint('电脑端启动 voxtap-win 后，终端/窗口里会显示连接码或二维码；'
-              '扫码即可直连。USB 直连请用「USB 连接码」那一条。'),
         ],
       ),
     );
@@ -677,23 +659,6 @@ class _Card extends StatelessWidget {
         border: Border.all(color: const Color(0xFF23272F)),
       ),
       child: child,
-    );
-  }
-}
-
-class _Hint extends StatelessWidget {
-  const _Hint(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Text(
-        text,
-        style: const TextStyle(fontSize: 11, color: Color(0xFF5E6675), height: 1.5),
-      ),
     );
   }
 }

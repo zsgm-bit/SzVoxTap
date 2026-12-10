@@ -36,6 +36,23 @@ class HidService extends ChangeNotifier {
   /// 有任一输入通道可用即可操作触控板与宏键
   bool get ready => _enabled && _channel != 'none';
 
+  /// 通道感知的一句话状态。
+  ///
+  /// TCP 链路（USB / Wi-Fi）下输入根本不经过蓝牙 HID，此时把「HID 注册被拒绝」
+  /// 摆在设置页最显眼的位置会让人以为触控板坏了——实际触控板走的是 TCP。
+  String get statusText {
+    if (!_enabled) return '已关闭';
+    switch (_channel) {
+      case 'tcp':
+        return 'TCP 直连 · 触控板与快捷键可用';
+      case 'bt':
+        return _hostConnected ? '蓝牙 HID 已接管' : '蓝牙 HID 已注册，等待电脑连接';
+      default:
+        // 未连电脑时才需要看 HID 注册的具体报错
+        return _message;
+    }
+  }
+
   /// 向原生查询当前输入通道并刷新（传输层变化后调用）
   Future<void> refreshChannel() async {
     final c = await NativeBridge.instance.inputChannel();

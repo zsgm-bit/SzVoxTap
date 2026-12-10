@@ -60,8 +60,6 @@ class _PadPageState extends State<PadPage> {
           // HID 开关（默认开）
           _HidToggle(),
           const _AirMouseToggle(),
-          const SizedBox(width: 4),
-          const _StatusChips(),
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
@@ -98,7 +96,15 @@ class _PadPageState extends State<PadPage> {
               const SizedBox(height: 40),
               const ChatInputBar(),
               const SizedBox(height: 6),
-              _ModeHint(),
+              // 底栏：模式/编解码/延迟 + 电脑连接状态（原顶栏的 USB 胶囊挪到这里）
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(child: _ModeHint()),
+                  const SizedBox(width: 10),
+                  const _StatusChips(),
+                ],
+              ),
             ],
           ),
         ),
@@ -180,7 +186,12 @@ class _HidToggle extends StatelessWidget {
       animation: hid,
       builder: (context, _) {
         final on = hid.enabled;
-        final color = on ? const Color(0xFF26B36B) : const Color(0xFF5E6675);
+        // 胶囊只表示「现在能不能用」：用户开着 HID 但链路没通时必须显示灰色，
+        // 否则断连后绿点还在亮，看上去像还连着。
+        final live = hid.channel != 'none';
+        final color = on && live
+            ? const Color(0xFF26B36B)
+            : const Color(0xFF5E6675);
         // 鼠标图标已在胶囊内，文字只留 HID：整块读作「鼠标 + HID」，点一下就是开关
         final label = !on
             ? 'HID 关'
@@ -195,12 +206,14 @@ class _HidToggle extends StatelessWidget {
             margin: const EdgeInsets.only(right: 2),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: on
+              color: on && live
                   ? const Color(0xFF26B36B).withValues(alpha: 0.18)
                   : const Color(0xFF171B22),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: on ? const Color(0xFF26B36B) : const Color(0xFF2A2F3A),
+                color: on && live
+                    ? const Color(0xFF26B36B)
+                    : const Color(0xFF2A2F3A),
               ),
             ),
             child: Row(
@@ -295,10 +308,14 @@ class _AirMouseToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final air = AirMouse.instance;
+    final hid = HidService.instance;
     return AnimatedBuilder(
-      animation: air,
+      animation: Listenable.merge([air, hid]),
       builder: (context, _) {
-        final on = air.active;
+        // 链路断了飞鼠就是死的（TransportService 会主动 stop），
+        // 这里再兜一层：没有输入通道时不让胶囊保持高亮。
+        final linked = hid.channel != 'none';
+        final on = air.active && linked;
         return GestureDetector(
           onTap: air.toggle,
           // 长按 = 一键回中（光标卡在边上 / 找不到时的兜底）。
@@ -471,11 +488,19 @@ class _ModeHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final audio = AudioService.instance;
+    final tcp = TransportService.instance;
     return AnimatedBuilder(
-      animation: audio,
+      animation: Listenable.merge([audio, tcp]),
       builder: (context, _) {
+        // 帧长是编码参数（Opus 20ms），延迟是实测的端到端时延：
+        // 采集一帧 + 半程网络 RTT（ping/pong 测出来）+ 电脑端解码注入约 2ms。
+        final lat = tcp.latencyMs;
+        final latText = lat == null ? '延迟 --' : '延迟 $lat ms';
         return Text(
-          '${audio.mode.title} · ${audio.opusSupported ? "Opus 20ms" : "PCM 兜底"}',
+          '${audio.mode.title} · ${audio.opusSupported ? "Opus 20ms" : "PCM 兜底"}'
+          ' · $latText',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 11, color: Color(0xFF5E6675)),
         );
       },

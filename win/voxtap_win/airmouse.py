@@ -36,9 +36,28 @@ SENS_MIN, SENS_MAX = 1.0, 5.0
 SMOOTH_MIN, SMOOTH_MAX = 0.0, 0.8
 
 
-def config_path() -> Path:
+def config_dir() -> Path:
     base = os.getenv("APPDATA") or str(Path.home())
-    return Path(base) / "szVoxTap" / "airmouse.json"
+    return Path(base) / "szVoxTap"
+
+
+def config_path() -> Path:
+    """全局默认配置：没有单独保存过的设备都用它。"""
+    return config_dir() / "airmouse.json"
+
+
+def _safe_id(device_id: str) -> str:
+    keep = [c for c in str(device_id) if c.isalnum() or c in "-_.@:"]
+    return "".join(keep)[:64] or "unknown"
+
+
+def device_config_path(device_id: str) -> Path:
+    """每台设备一份配置：`devices/<id>.json`。
+
+    多设备接入时各设备手感不同（平板转手腕幅度大、手机小），
+    共用一份配置必然互相干扰，所以按设备存。
+    """
+    return config_dir() / "devices" / ("%s.json" % _safe_id(device_id))
 
 
 def _clamp(d: dict) -> dict:
@@ -57,21 +76,42 @@ def _clamp(d: dict) -> dict:
     return out
 
 
-def load_config() -> dict:
+def _read(path: Path) -> dict | None:
     try:
-        # utf-8-sig：兼容被记事本/PowerShell 写成带 BOM 的文件
-        data = json.loads(config_path().read_text(encoding="utf-8-sig"))
+        # utf-8-sig：兼容被记事本等编辑器写成带 BOM 的文件
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
             return _clamp(data)
     except Exception:
         pass
+    return None
+
+
+def load_config(device_id: str | None = None) -> dict:
+    """读配置。
+
+    传 device_id 时优先读该设备自己的文件；没有就退回全局默认
+    （第一次接入的设备直接沿用主配置，不用重新调一遍）。
+    """
+    if device_id:
+        got = _read(device_config_path(device_id))
+        if got is not None:
+            return got
+    got = _read(config_path())
+    if got is not None:
+        return got
     return dict(DEFAULTS)
 
 
-def save_config(cfg: dict) -> dict:
+def has_device_config(device_id: str) -> bool:
+    return device_config_path(device_id).exists()
+
+
+def save_config(cfg: dict, device_id: str | None = None) -> dict:
+    """存配置。device_id 为 None 时写全局默认（同时作为新设备的初始值）。"""
     clean = _clamp(cfg or {})
+    path = device_config_path(device_id) if device_id else config_path()
     try:
-        path = config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(clean, ensure_ascii=False, indent=2),
                         encoding="utf-8")

@@ -33,6 +33,13 @@ class TcpClient(
     companion object {
         private const val TAG = "VoxTap"
 
+        /**
+         * 设备身份：多设备接入时电脑端按 id 分别保存配置。
+         * 由 VoxTapChannel 在启动时写入（稳定的随机 id + 机型名）。
+         */
+        @Volatile var deviceId: String = ""
+        @Volatile var deviceName: String = ""
+
         /** 解析 szvoxtap://connect?host=...&port=...&uuid=...&mode=lan|usb|internet */
         fun parseConnectionCode(code: String): ConnectionInfo? {
             return try {
@@ -252,7 +259,16 @@ class TcpClient(
 
             if (!authFailed) {
                 if (info.token.isEmpty()) Log.w(TAG, "连接码缺少 token，电脑端会拒绝")
-                o.write((info.token + "\n").toByteArray(Charsets.US_ASCII))
+                // 鉴权行：token|deviceId|设备名。带设备身份，电脑端才能按设备存配置。
+                val authLine = buildString {
+                    append(info.token)
+                    if (deviceId.isNotEmpty()) {
+                        append('|').append(deviceId)
+                        append('|').append(deviceName.ifEmpty { "手机" })
+                    }
+                    append('\n')
+                }
+                o.write(authLine.toByteArray(Charsets.UTF_8))
                 o.flush()
                 // 服务端只在拒绝时回 ERR auth；正常时不回包，不能把下发配置吞掉
                 try {

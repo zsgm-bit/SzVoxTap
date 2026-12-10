@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import logging
 import secrets
 import socket
@@ -43,6 +44,27 @@ def new_token() -> str:
 def new_pair_pin() -> str:
     """配对页兜底 PIN，在电脑端日志/GUI 明示。"""
     return "%06d" % secrets.randbelow(1000000)
+
+
+@dataclass
+class Client:
+    """一台已鉴权接入的手机。
+
+    多设备是常态（手机 + 平板 + 备用机），每台单独保存配置，
+    所以连接必须带着稳定的设备身份，不能只认「最近一条 socket」。
+    """
+    device_id: str
+    name: str
+    peer: str
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    connected_at: float = 0.0
+    # 这台设备是否要求 15Hz 回传光标位置（飞鼠开着时才要）
+    watching: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.name or self.device_id[:8]
 
 
 @dataclass
@@ -203,13 +225,14 @@ class TcpServer:
     def __init__(self, on_packet=None, port: int = DEFAULT_PORT,
                  bind_all: bool = False, on_event=None):
         self._on_packet = on_packet or (lambda p: None)
+        self._packet_arity: dict[int, int] = {}
         self._on_event = on_event or (lambda e: None)
         self._port = port
         self._bind_all = bind_all
         self._servers: list[asyncio.AbstractServer] = []
-        self._reader: Optional[asyncio.StreamReader] = None
-        self._writer: Optional[asyncio.StreamWriter] = None
-        self._connected = False
+        # device_id -> Client。允许同时接入多台设备，互不影响。
+        self._clients: dict[str, Client] = {}
+        self._last_device_id: str = ""
         self._mode = "LAN_BRUTE"  # 默认局域网暴力模式（手机端会根据网络类型决定用 Opus 还是 PCM）
         self.token = ""
         self.pair_pin = ""
@@ -219,7 +242,32 @@ class TcpServer:
 
     @property
     def connected(self) -> bool:
-        return self._connected
+        return bool(self._clients)
+
+    @property
+    def clients(self) -> list[Client]:
+        return list(self._clients.values())
+
+    @property
+    def devices(self) -> list[dict]:
+        """GUI 用的设备快照（不含 socket 句柄）。"""
+        return [
+            {"id": c.device_id, "name": c.name, "peer": c.peer}
+            for c in self._clients.values()
+        ]
+
+    @property
+    def _writer(self):
+        """兼容旧代码：返回最近接入那台设备的 writer。"""
+        c = self._clients.get(self._last_device_id)
+        if c is not None:
+            return c.writer
+        for c in self._clients.values():
+            return c.writer
+        return None
+
+    def watching_devices(self) -> list[str]:
+        return [c.device_id for c in self._clients.values() if c.watching]
 
     @property
     def bound_port(self) -> int:
@@ -280,13 +328,6 @@ class TcpServer:
                               writer: asyncio.StreamWriter):
         peer = writer.get_extra_info("peername")
         LOG.info("连入: %s", peer)
-        old = self._writer
-        if old is not None:
-            # 先彻底关掉上一条连接，避免它的读循环继续抢同一个 StreamReader
-            try:
-                old.close()
-            except Exception:
-                pass
 
         # 嗅探：浏览器会立刻发 "GET /pair"，App 客户端则静默等 b"OK"
         # 注意：不能用 wait_for 取消 read —— Windows proactor 下取消读操作会
@@ -319,7 +360,11 @@ class TcpServer:
             LOG.warning("鉴权超时 / 客户端未发 token，拒绝 %s", peer)
             self._reject(writer)
             return
-        candidate = line.decode("ascii", "ignore").strip()[:MAX_AUTH_LINE]
+        # 鉴权行格式：`token` 或 `token|deviceId|设备名`
+        # 老版本 App 只发 token，按「peer 作为设备身份」兼容。
+        raw_line = line.decode("utf-8", "ignore").strip()
+        parts = raw_line.split("|")
+        candidate = parts[0][:MAX_AUTH_LINE]
         if not self.token or not hmac.compare_digest(candidate, self.token):
             LOG.warning("token 鉴权失败，拒绝 %s", peer)
             self._on_event({"type": "tcp", "state": "auth_rejected",
@@ -327,11 +372,28 @@ class TcpServer:
             self._reject(writer)
             return
 
-        self._reader = reader
-        self._writer = writer
-        self._connected = True
-        LOG.info("token 鉴权通过: %s", peer)
-        await self._recv_loop(reader, writer)
+        device_id = (parts[1].strip()[:64] if len(parts) > 1 else "") \
+            or "peer:%s" % (peer,)
+        name = (parts[2].strip()[:32] if len(parts) > 2 else "") or "手机"
+
+        # 同一台设备重连：先踢掉旧连接，否则两个收包循环会重复处理各自的数据
+        existed = self._clients.get(device_id)
+        if existed is not None:
+            try:
+                existed.writer.close()
+            except Exception:
+                pass
+
+        client = Client(device_id=device_id, name=name, peer=str(peer),
+                        reader=reader, writer=writer,
+                        connected_at=asyncio.get_running_loop().time())
+        self._clients[device_id] = client
+        self._last_device_id = device_id
+        LOG.info("token 鉴权通过: %s (%s)", name, peer)
+        self._on_event({"type": "tcp", "state": "device_joined",
+                        "device": {"id": device_id, "name": name,
+                                   "peer": str(peer)}})
+        await self._recv_loop(client)
 
     @staticmethod
     def _reject(writer: asyncio.StreamWriter) -> None:
@@ -394,29 +456,48 @@ class TcpServer:
             try: writer.close()
             except Exception: pass
 
-    async def _recv_loop(self, reader: asyncio.StreamReader,
-                         writer: asyncio.StreamWriter):
+    def _call_packet(self, pkt: bytes, device_id: str) -> None:
+        """按回调签名决定是否传 device_id（老测试/CLI 只接受一个参数）。"""
+        fn = self._on_packet
+        arity = self._packet_arity.get(id(fn))
+        if arity is None:
+            try:
+                arity = len(inspect.signature(fn).parameters)
+            except (TypeError, ValueError):
+                arity = 1
+            self._packet_arity[id(fn)] = arity
+        if arity >= 2:
+            fn(pkt, device_id)
+        else:
+            fn(pkt)
+
+    def _is_current(self, client: Client) -> bool:
+        """这台设备是否还是自己那条连接（同 id 可能已被重连替换）。"""
+        return self._clients.get(client.device_id) is client
+
+    async def _recv_loop(self, client: Client):
         """每条连接独立跑一个收包循环。
 
-        必须只用本连接自己的 reader/writer：重连时旧循环若继续读
-        self._reader（已被替换成新连接）会和新的循环抢字节，
-        造成"包头不对"→断开→再重连的抖动。
+        必须只用本连接自己的 reader/writer：重连时旧循环若继续读新连接的
+        reader 会和新的循环抢字节，造成「包头不对」→断开→再重连的抖动。
         """
         # 统一走 protocol.StreamParser：魔数重同步、VER/LEN 校验、半包/粘包
         # 全部复用同一份实现，避免 TCP/legacy 各自解析出不同帧格式。
         parser = StreamParser()
+        reader, writer = client.reader, client.writer
         try:
-            while self._writer is writer:
+            while self._is_current(client):
                 data = await reader.read(4096)
                 if not data:
-                    if self._writer is writer:
-                        LOG.info("对端关闭")
+                    if self._is_current(client):
+                        LOG.info("对端关闭: %s", client.label)
                     return
                 for pkt in parser.feed(data):
-                    if self._writer is not writer:
+                    if not self._is_current(client):
                         return
-                    # 回调仍收完整 VX 帧，runtime / __main__ 的解析逻辑不用改
-                    self._on_packet(pack(pkt.type, pkt.seq, pkt.payload))
+                    # 回调带上设备 id：多设备时「谁在发飞鼠/谁要回传光标」必须分清
+                    self._call_packet(
+                        pack(pkt.type, pkt.seq, pkt.payload), client.device_id)
                 if parser.dropped_packets:
                     LOG.debug("丢包 %d / 脏字节 %d",
                               parser.dropped_packets, parser.dropped_bytes)
@@ -431,35 +512,52 @@ class TcpServer:
             else:
                 LOG.exception("接收异常: %s", e)
         finally:
-            # 只有"当前连接"才允许改状态，旧循环不能把新连接标记成断开
-            if self._writer is writer:
-                self._connected = False
-                self._writer = None
-                self._reader = None
+            # 只有「自己仍是当前连接」才允许移除，旧循环不能把新连接踢掉
+            if self._is_current(client):
+                self._clients.pop(client.device_id, None)
+                if self._last_device_id == client.device_id:
+                    self._last_device_id = (
+                        next(iter(self._clients), ""))
                 try:
                     writer.close()
                 except Exception:
                     pass
+                self._on_event({"type": "tcp", "state": "device_left",
+                                "device": {"id": client.device_id,
+                                           "name": client.name}})
+                LOG.info("设备离开: %s", client.label)
 
-    async def send(self, data: bytes) -> bool:
-        """给手机回一条数据（下发配置等）。没有连接时返回 False。"""
-        w = self._writer
-        if w is None:
+    async def send(self, data: bytes, device_id: str | None = None) -> bool:
+        """给手机回数据。
+
+        device_id 为 None 时广播给所有已接入设备（按键映射这类全局配置）；
+        指定时只发给那一台（飞鼠参数、光标位置）。
+        """
+        targets = ([self._clients[device_id]]
+                   if device_id and device_id in self._clients
+                   else (list(self._clients.values()) if device_id is None
+                         else []))
+        if not targets:
             return False
-        try:
-            w.write(data)
-            await w.drain()
-            return True
-        except Exception:
-            return False
+        ok = False
+        for c in targets:
+            try:
+                c.writer.write(data)
+                await c.writer.drain()
+                ok = True
+            except Exception:
+                pass
+        return ok
 
     async def stop(self):
-        self._connected = False
-        if self._writer:
+        for c in list(self._clients.values()):
             try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except Exception: pass
+                c.writer.close()
+                await c.writer.wait_closed()
+            except Exception:
+                pass
+        self._clients.clear()
+        self._last_device_id = ""
         for srv in self._servers:
             srv.close()
         for srv in self._servers:
@@ -468,5 +566,3 @@ class TcpServer:
             except Exception:
                 pass
         self._servers.clear()
-        self._reader = None
-        self._writer = None
