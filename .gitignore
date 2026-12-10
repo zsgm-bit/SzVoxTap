@@ -1,0 +1,39 @@
+# Python
+win/.venv/
+win/**/__pycache__/
+win/**/*.pyc
+win/.pytest_cache/
+win/logs/
+win/hotwords.txt
+*.egg-info/
+
+# 上游引擎：本地只读引用，不纳入版本库
+win/third_party/
+
+# Flutter / Android
+android/.dart_tool/
+android/build/
+android/.flutter-plugins
+android/.flutter-plugins-dependencies
+android/android/.gradle/
+android/android/local.properties
+android/android/app/build/
+android/android/app/.cxx/
+android/android/.cxx/
+android/.idea/
+android/*.iml
+
+# 签名密钥：绝不入库
+android/android/key.properties
+*.jks
+*.keystore
+
+# 构建 / 验证产物
+*.log
+*.apk
+*.aab
+verify_out/
+
+# 系统
+.DS_Store
+Thumbs.db

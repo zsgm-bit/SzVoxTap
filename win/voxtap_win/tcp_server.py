@@ -1,0 +1,472 @@
+"""
+szVoxTap 电脑端 TCP Server：监听端口等手机来连。
+
+手机端扫二维码（或手动输连接码） → 当 TCP Client 连电脑 → 发音频帧。
+公网/局域网通用：
+  - 局域网模式：电脑用内网 IP（192.168.x.x / 10.x.x.x）
+  - 公网模式：电脑用公网 IP + 端口映射
+
+连接码格式：szvoxtap://connect?host=<IP>&port=<PORT>&uuid=<UUID>&token=<TOKEN>&mode=lan|internet
+
+安全约定（P0-1）：
+  - 每次 start() 生成随机 token，连接码/二维码才带 token；
+  - 客户端连上后必须先发一行 token 才能发任何 VX 包；
+  - 默认只绑「主网卡 IP + 127.0.0.1」，不监听 0.0.0.0；
+  - 浏览器配对页必须带正确 token 或电脑端显示的 6 位 PIN 才展示二维码。
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import secrets
+import socket
+from dataclasses import dataclass
+from typing import Optional
+
+from .protocol import StreamParser, pack
+
+LOG = logging.getLogger("voxtap.tcp_server")
+
+DEFAULT_PORT = 5005
+DEFAULT_UUID = "szvoxtap-lan-2026"
+AUTH_TIMEOUT = 6.0
+SNIFF_TIMEOUT = 0.35          # 只用于区分浏览器 GET / App 静默连接
+MAX_AUTH_LINE = 128
+
+
+def new_token() -> str:
+    """每次启动独立的配对 token（URL-safe，不含 & / =）。"""
+    return secrets.token_urlsafe(12)
+
+
+def new_pair_pin() -> str:
+    """配对页兜底 PIN，在电脑端日志/GUI 明示。"""
+    return "%06d" % secrets.randbelow(1000000)
+
+
+@dataclass
+class ServerInfo:
+    host: str
+    port: int
+    connection_code: str  # szvoxtap:// 格式（App 内解析）
+    pair_url: str = ""    # http:// 格式（系统相机可扫，浏览器打开配对页）
+    token: str = ""
+    pair_pin: str = ""
+
+
+def get_local_ips() -> list[str]:
+    """获取本机所有 IPv4（优先 WiFi/以太网）。"""
+    ips = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # 向一个不存在的地址发个包触发路由表查询
+        s.connect(("8.8.8.8", 80))
+        ips.append(s.getsockname()[0])
+        s.close()
+    except Exception:
+        pass
+    # fallback：遍历所有网卡
+    if not ips:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None):
+                ip = info[4][0]
+                if "." in ip and not ip.startswith("127."):
+                    ips.append(ip)
+        except Exception:
+            pass
+    return list(dict.fromkeys(ips))  # 去重保序
+
+
+def make_connection_code(host: str, port: int, token: str = "",
+                         uuid: str = DEFAULT_UUID, mode: str = "lan") -> str:
+    # token 必须放在最后：手机端按 & 分段解析，顺序变化不影响兼容
+    return (f"szvoxtap://connect?host={host}&port={port}&uuid={uuid}"
+            f"&mode={mode}&token={token}")
+
+
+def make_pair_url(host: str, port: int, token: str = "",
+                  uuid: str = DEFAULT_UUID, mode: str = "lan") -> str:
+    """配对链接（参考 tranvoice）：http 格式，系统相机/微信可直接扫码打开。"""
+    return (f"http://{host}:{port}/pair?host={host}&port={port}&uuid={uuid}"
+            f"&mode={mode}&token={token}")
+
+
+# 配对页模板（参考 tranvoice pair-template.html 精简版）
+PAIR_PAGE_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>szVoxTap 配对</title>
+<style>
+body{{background:#0d0f13;color:#d5dbe5;font-family:system-ui;margin:0;padding:24px;
+     display:flex;flex-direction:column;align-items:center;min-height:100vh}}
+h1{{font-size:20px;margin:12px 0}}
+.card{{background:#15171c;border-radius:12px;padding:16px;width:100%;max-width:420px;
+       box-sizing:border-box;margin:8px 0}}
+.code{{font-size:12px;word-break:break-all;color:#00b578;background:#0d0f13;
+       border-radius:8px;padding:10px;margin:8px 0}}
+button{{width:100%;padding:12px;border:0;border-radius:8px;font-size:15px;font-weight:600;
+        margin:6px 0;background:#00b578;color:#fff}}
+button.blue{{background:#2d6bff}}
+.hint{{font-size:12px;color:#7a8290;line-height:1.6}}
+</style></head><body>
+<h1>🎙️ szVoxTap 配对</h1>
+<div class="card" style="text-align:center">
+  <div class="hint">用手机相机扫这个码</div>
+  <img src="/qr.png?token={token}" alt="配对二维码" style="width:100%;max-width:300px;background:#fff;
+       border-radius:8px;padding:8px;box-sizing:border-box;margin:8px 0">
+</div>
+<div class="card">
+  <div class="hint">✅ 已发现电脑 <b>{host}</b>（端口 {port}）</div>
+  <div class="code" id="code">{connection_code}</div>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('code').textContent);this.textContent='✅ 已复制'">📋 复制连接码</button>
+  <a href="{connection_code}"><button class="blue">🚀 打开 szVoxTap App 连接</button></a>
+  <div class="hint">步骤：复制连接码 → 打开 szVoxTap App → 设置 → IP 直连 → 粘贴 → 连接<br>
+  也可直接在 App 内点 📷 扫描此二维码</div>
+</div>
+</body></html>"""
+
+# 无 token / 无 PIN 的访问者只能看到这一页，拿不到二维码和连接码
+PAIR_GATE_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>szVoxTap 配对验证</title>
+<style>
+body{{background:#0d0f13;color:#d5dbe5;font-family:system-ui;padding:32px;max-width:420px;margin:auto}}
+.card{{background:#15171c;border-radius:12px;padding:18px}}
+input{{width:100%;box-sizing:border-box;padding:12px;font-size:18px;letter-spacing:4px;
+      border:1px solid #2a2f3a;border-radius:8px;background:#0d0f13;color:#fff;text-align:center}}
+button{{width:100%;padding:12px;margin-top:12px;border:0;border-radius:8px;
+        background:#00b578;color:#fff;font-size:15px;font-weight:600}}
+.hint{{font-size:12px;color:#7a8290;line-height:1.6}}
+</style></head><body>
+<div class="card">
+  <h2>需要配对码</h2>
+  <div class="hint">请在电脑端伴生应用窗口/终端找到 6 位配对码后输入。<br>
+  直接扫描电脑上显示的二维码无需输入。</div>
+  <form method="get" action="/pair">
+    <input name="pin" inputmode="numeric" maxlength="6" placeholder="••••••" autofocus>
+    <button type="submit">验证并继续</button>
+  </form>
+</div>
+</body></html>"""
+
+
+def render_qr_png_bytes(text: str):
+    """在内存里生成二维码 PNG 字节（不落盘），供配对页直接显示。"""
+    try:
+        import io
+        import qrcode
+        qr = qrcode.QRCode(border=2, box_size=8)
+        qr.add_data(text)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buf = io.BytesIO()
+        img.save(buf)
+        return buf.getvalue()
+    except Exception:
+        LOG.exception("生成二维码失败")
+        return None
+
+
+def render_qr_terminal(text: str, quiet: bool = True) -> str:
+    """把连接码渲染成终端可显示的 ASCII 二维码。"""
+    try:
+        import qrcode
+    except ImportError:
+        return "(安装 qrcode: pip install qrcode[pil])"
+    qr = qrcode.QRCode(border=1)
+    qr.add_data(text)
+    qr.make(fit=True)
+    lines = []
+    for row in qr.modules:
+        line = "".join("██" if cell else "  " for cell in row)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def save_qr_png(text: str, path: str) -> bool:
+    """保存二维码 PNG 到指定路径，返回是否成功。"""
+    try:
+        import qrcode
+        qr = qrcode.QRCode(border=2)
+        qr.add_data(text)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        img.save(path)
+        return True
+    except Exception:
+        return False
+
+
+class TcpServer:
+    def __init__(self, on_packet=None, port: int = DEFAULT_PORT,
+                 bind_all: bool = False, on_event=None):
+        self._on_packet = on_packet or (lambda p: None)
+        self._on_event = on_event or (lambda e: None)
+        self._port = port
+        self._bind_all = bind_all
+        self._servers: list[asyncio.AbstractServer] = []
+        self._reader: Optional[asyncio.StreamReader] = None
+        self._writer: Optional[asyncio.StreamWriter] = None
+        self._connected = False
+        self._mode = "LAN_BRUTE"  # 默认局域网暴力模式（手机端会根据网络类型决定用 Opus 还是 PCM）
+        self.token = ""
+        self.pair_pin = ""
+        self._host = "127.0.0.1"
+        self._code = ""
+        self._pair_url = ""
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @property
+    def bound_port(self) -> int:
+        """测试用：port=0 时拿到系统实际分配的端口。"""
+        for srv in self._servers:
+            for sock in srv.sockets or ():
+                return int(sock.getsockname()[1])
+        return self._port
+
+    async def start(self) -> ServerInfo:
+        """启动 TCP Server，返回带随机 token 的连接码信息。"""
+        local_ip = get_local_ips()
+        host = local_ip[0] if local_ip else "127.0.0.1"
+        self._host = host
+        self.token = new_token()
+        self.pair_pin = new_pair_pin()
+
+        # 默认只绑主网卡 + 回环（USB adb reverse 走 127.0.0.1）；
+        # 显式 --bind-all 才监听 0.0.0.0，避免 VPN/虚拟机/公网网卡暴露输入通道。
+        if self._bind_all:
+            hosts = ["0.0.0.0"]
+            LOG.warning("已显式开启 0.0.0.0 监听：仅可在可信网络使用")
+        else:
+            hosts = list(dict.fromkeys([host, "127.0.0.1"]))
+
+        for bind_host in hosts:
+            try:
+                srv = await asyncio.start_server(
+                    self._handle_client, host=bind_host, port=self._port)
+                self._servers.append(srv)
+                # port=0 时把系统分配的端口固定下来，保证多网卡绑到同一端口
+                if self._port == 0:
+                    self._port = int(srv.sockets[0].getsockname()[1])
+            except OSError as exc:
+                if bind_host == "127.0.0.1" or not self._servers:
+                    raise
+                LOG.warning("监听 %s:%d 失败（回环仍可用）: %s",
+                            bind_host, self._port, exc)
+
+        port = self.bound_port
+        code = make_connection_code(host, port, self.token)
+        self._pair_url = make_pair_url(host, port, self.token)
+        self._code = code
+        LOG.info("TCP Server 监听 %s:%d", ",".join(hosts), port)
+        LOG.info("配对链接（二维码内容，系统相机可扫）: %s", self._pair_url)
+        LOG.info("连接码: %s", code)
+        LOG.info("配对页 PIN（浏览器扫码时需输入）: %s", self.pair_pin)
+        return ServerInfo(host=host, port=port, connection_code=code,
+                          pair_url=self._pair_url, token=self.token,
+                          pair_pin=self.pair_pin)
+
+    async def run_forever(self):
+        if not self._servers:
+            return
+        await asyncio.gather(*(srv.serve_forever() for srv in self._servers))
+
+    async def _handle_client(self, reader: asyncio.StreamReader,
+                              writer: asyncio.StreamWriter):
+        peer = writer.get_extra_info("peername")
+        LOG.info("连入: %s", peer)
+        old = self._writer
+        if old is not None:
+            # 先彻底关掉上一条连接，避免它的读循环继续抢同一个 StreamReader
+            try:
+                old.close()
+            except Exception:
+                pass
+
+        # 嗅探：浏览器会立刻发 "GET /pair"，App 客户端则静默等 b"OK"
+        # 注意：不能用 wait_for 取消 read —— Windows proactor 下取消读操作会
+        # 破坏 StreamReader 状态导致后续 recv 永久挂起，只能轮询缓冲区
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SNIFF_TIMEOUT
+        is_http = False
+        while loop.time() < deadline:
+            buf = getattr(reader, "_buffer", b"")
+            if buf:
+                is_http = bytes(buf[:3]) == b"GET"
+                break
+            await asyncio.sleep(0.01)
+        if is_http:
+            await self._serve_pair_page(reader, writer)
+            return
+
+        # 握手：先告诉手机"我准备好了"，再等它回传一行随机 token
+        try:
+            writer.write(b"OK")
+            await writer.drain()
+        except Exception as e:
+            LOG.warning("发 OK 失败: %s", e)
+            return
+
+        try:
+            line = await asyncio.wait_for(reader.readuntil(b"\n"), AUTH_TIMEOUT)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError, ConnectionError):
+            LOG.warning("鉴权超时 / 客户端未发 token，拒绝 %s", peer)
+            self._reject(writer)
+            return
+        candidate = line.decode("ascii", "ignore").strip()[:MAX_AUTH_LINE]
+        if not self.token or not hmac.compare_digest(candidate, self.token):
+            LOG.warning("token 鉴权失败，拒绝 %s", peer)
+            self._on_event({"type": "tcp", "state": "auth_rejected",
+                            "peer": str(peer)})
+            self._reject(writer)
+            return
+
+        self._reader = reader
+        self._writer = writer
+        self._connected = True
+        LOG.info("token 鉴权通过: %s", peer)
+        await self._recv_loop(reader, writer)
+
+    @staticmethod
+    def _reject(writer: asyncio.StreamWriter) -> None:
+        try:
+            writer.write(b"ERR auth\n")
+        except Exception:
+            pass
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+    async def _serve_pair_page(self, reader, writer):
+        """浏览器扫码进来：验证 token/PIN 后才返回二维码与连接码。"""
+        req = b""
+        try:
+            req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=2.0)
+        except Exception:
+            pass
+        first_line = req.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+        parts = first_line.split(" ")
+        path = parts[1] if len(parts) >= 2 else "/pair"
+        query = path.split("?", 1)[1] if "?" in path else ""
+        params = {}
+        for part in query.split("&"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                params[k] = v
+        supplied = params.get("token", "") or params.get("pin", "")
+        authorized = bool(self.token) and (
+            hmac.compare_digest(supplied, self.token) or
+            hmac.compare_digest(supplied, self.pair_pin)
+        )
+        try:
+            if not authorized:
+                body = PAIR_GATE_TEMPLATE.encode("utf-8")
+                content_type = "text/html; charset=utf-8"
+            elif "/qr.png" in path:
+                # /qr.png → 内存生成二维码图片（不落盘），供配对页 <img> 直接显示
+                png = render_qr_png_bytes(self._pair_url or self._code)
+                if png is None:
+                    raise RuntimeError("qrcode 不可用")
+                body, content_type = png, "image/png"
+            else:
+                html = PAIR_PAGE_TEMPLATE.format(
+                    host=self._host, port=self.bound_port,
+                    connection_code=self._code, token=self.token)
+                body, content_type = html.encode("utf-8"), "text/html; charset=utf-8"
+                LOG.info("配对页已返回: %s", self._pair_url)
+            resp = (b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: " + content_type.encode() + b"\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                    b"Connection: close\r\n\r\n" + body)
+            writer.write(resp)
+            await writer.drain()
+        except Exception:
+            LOG.exception("配对页响应失败")
+        finally:
+            try: writer.close()
+            except Exception: pass
+
+    async def _recv_loop(self, reader: asyncio.StreamReader,
+                         writer: asyncio.StreamWriter):
+        """每条连接独立跑一个收包循环。
+
+        必须只用本连接自己的 reader/writer：重连时旧循环若继续读
+        self._reader（已被替换成新连接）会和新的循环抢字节，
+        造成"包头不对"→断开→再重连的抖动。
+        """
+        # 统一走 protocol.StreamParser：魔数重同步、VER/LEN 校验、半包/粘包
+        # 全部复用同一份实现，避免 TCP/legacy 各自解析出不同帧格式。
+        parser = StreamParser()
+        try:
+            while self._writer is writer:
+                data = await reader.read(4096)
+                if not data:
+                    if self._writer is writer:
+                        LOG.info("对端关闭")
+                    return
+                for pkt in parser.feed(data):
+                    if self._writer is not writer:
+                        return
+                    # 回调仍收完整 VX 帧，runtime / __main__ 的解析逻辑不用改
+                    self._on_packet(pack(pkt.type, pkt.seq, pkt.payload))
+                if parser.dropped_packets:
+                    LOG.debug("丢包 %d / 脏字节 %d",
+                              parser.dropped_packets, parser.dropped_bytes)
+        except asyncio.IncompleteReadError as e:
+            LOG.warning("接收中断: %s", e)
+        except Exception as e:
+            # 手机切后台 / 拔线 / 断网属于常态（Windows 报 WinError 64/10054），不打堆栈
+            if getattr(e, "winerror", None) in (64, 10054) or \
+                    isinstance(e, (ConnectionResetError, ConnectionAbortedError,
+                                   BrokenPipeError)):
+                LOG.info("连接被对端重置: %s", e)
+            else:
+                LOG.exception("接收异常: %s", e)
+        finally:
+            # 只有"当前连接"才允许改状态，旧循环不能把新连接标记成断开
+            if self._writer is writer:
+                self._connected = False
+                self._writer = None
+                self._reader = None
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+
+    async def send(self, data: bytes) -> bool:
+        """给手机回一条数据（下发配置等）。没有连接时返回 False。"""
+        w = self._writer
+        if w is None:
+            return False
+        try:
+            w.write(data)
+            await w.drain()
+            return True
+        except Exception:
+            return False
+
+    async def stop(self):
+        self._connected = False
+        if self._writer:
+            try:
+                self._writer.close()
+                await self._writer.wait_closed()
+            except Exception: pass
+        for srv in self._servers:
+            srv.close()
+        for srv in self._servers:
+            try:
+                await srv.wait_closed()
+            except Exception:
+                pass
+        self._servers.clear()
+        self._reader = None
+        self._writer = None

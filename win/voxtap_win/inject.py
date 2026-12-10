@@ -1,0 +1,296 @@
+# -*- coding: utf-8 -*-
+"""Windows 全局文字注入：优先剪贴板 + Ctrl+V，失败降级为 Unicode 逐字。
+
+只依赖 ctypes，不引入 pywin32；剪贴板只备份/恢复文本内容。
+"""
+from __future__ import annotations
+
+import ctypes
+import time
+from ctypes import wintypes
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK_CONTROL = 0x11
+VK_V = 0x56
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT),
+                ("mi", MOUSEINPUT),
+                ("padding", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+
+def _key_event(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
+    item = INPUT(type=INPUT_KEYBOARD)
+    item.u.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=None)
+    return item
+
+
+def _send(items: list[INPUT]) -> bool:
+    if not items:
+        return True
+    arr = (INPUT * len(items))(*items)
+    sent = user32.SendInput(len(items), arr, ctypes.sizeof(INPUT))
+    return sent == len(items)
+
+
+def get_clipboard() -> str | None:
+    """读剪贴板文本；没有文本或占用时返回 None。"""
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            try:
+                if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                    return None
+                handle = user32.GetClipboardData(CF_UNICODETEXT)
+                if not handle:
+                    return None
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.01)
+    return None
+
+
+def set_clipboard(text: str) -> bool:
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            try:
+                user32.EmptyClipboard()
+                data = text.encode("utf-16-le") + b"\x00\x00"
+                handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+                if not handle:
+                    return False
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    kernel32.GlobalFree(handle)
+                    return False
+                ctypes.memmove(ptr, data, len(data))
+                kernel32.GlobalUnlock(handle)
+                if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+                    kernel32.GlobalFree(handle)
+                    return False
+                return True
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.01)
+    return False
+
+
+def paste_shortcut(delay: float = 0.03) -> bool:
+    ok = _send([_key_event(vk=VK_CONTROL), _key_event(vk=VK_V)])
+    time.sleep(delay)
+    ok = _send([_key_event(vk=VK_V, flags=KEYEVENTF_KEYUP),
+                _key_event(vk=VK_CONTROL, flags=KEYEVENTF_KEYUP)]) and ok
+    return ok
+
+
+def type_unicode(text: str) -> bool:
+    items: list[INPUT] = []
+    raw = text.encode("utf-16-le")
+    for i in range(0, len(raw), 2):
+        code = int.from_bytes(raw[i:i + 2], "little")
+        items.append(_key_event(scan=code, flags=KEYEVENTF_UNICODE))
+        items.append(_key_event(scan=code, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    for i in range(0, len(items), 32):
+        if not _send(items[i:i + 32]):
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def inject_text(text: str, method: str = "auto") -> tuple[bool, str]:
+    """把 text 注入当前焦点窗口。
+
+    method: auto | paste | unicode
+    返回 (是否成功, 实际使用的方式)。
+    """
+    if not text:
+        return False, "empty"
+    hwnd_before = user32.GetForegroundWindow()
+    if method in ("auto", "paste"):
+        backup = get_clipboard()
+        if set_clipboard(text):
+            time.sleep(0.05)
+            if paste_shortcut():
+                time.sleep(0.15)
+                if user32.GetForegroundWindow() == hwnd_before:
+                    if backup is not None:
+                        set_clipboard(backup)
+                    return True, "paste"
+    if method == "paste":
+        return False, "paste"
+    if type_unicode(text):
+        return True, "unicode"
+    return False, "unicode"
+
+
+# ---------------------------------------------------------------- 指针兜底
+# HID 未就绪时，由电脑端直接注入鼠标与宏按键（--pointer=gatt）
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_WHEEL = 0x0800
+
+VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
+VK_BACK = 0x08
+VK_TAB = 0x09
+VK_SHIFT = 0x10
+VK_UP = 0x26
+VK_DOWN = 0x28
+VK_LEFT = 0x25
+VK_RIGHT = 0x27
+VK_HOME = 0x24
+
+MACRO_KEYS = {
+    "approve": (VK_RETURN,),
+    "enter": (VK_RETURN,),
+    "esc": (VK_ESCAPE,),
+    "escape": (VK_ESCAPE,),
+    "delete": (VK_BACK,),
+    "backspace": (VK_BACK,),
+    "tab": (VK_TAB,),
+    "space": (0x20,),
+    "up": (VK_UP,),
+    "down": (VK_DOWN,),
+    "left": (VK_LEFT,),
+    "right": (VK_RIGHT,),
+    "home": (VK_HOME,),
+    "newline": (VK_SHIFT, VK_RETURN),
+    "submit": (VK_CONTROL, VK_RETURN),
+    # Fn + 方向键：多媒体
+    "volumeup": (0xAF,),
+    "volumedown": (0xAE,),
+    "mediaback": (0xB1,),
+    "mediaforward": (0xB0,),
+    "mediaplay": (0xB3,),
+    "mediastop": (0xB2,),
+}
+
+
+def _mouse_event(flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> INPUT:
+    item = INPUT(type=0)  # INPUT_MOUSE
+    item.u.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=data & 0xFFFFFFFF,
+                           dwFlags=flags, time=0, dwExtraInfo=None)
+    return item
+
+
+def move_cursor(dx: int, dy: int) -> bool:
+    return _send([_mouse_event(MOUSEEVENTF_MOVE, dx, dy)])
+
+
+def scroll_wheel(delta: int) -> bool:
+    return _send([_mouse_event(MOUSEEVENTF_WHEEL, data=delta)])
+
+
+def mouse_button(name: str, down: bool) -> bool:
+    if name == "right":
+        return _send([_mouse_event(MOUSEEVENTF_RIGHTDOWN if down else MOUSEEVENTF_RIGHTUP)])
+    return _send([_mouse_event(MOUSEEVENTF_LEFTDOWN if down else MOUSEEVENTF_LEFTUP)])
+
+
+def send_macro(name: str) -> bool:
+    """语义宏 → 组合键；未知宏返回 False。"""
+    keys = MACRO_KEYS.get((name or "").strip().lower())
+    if not keys:
+        return False
+    items = [_key_event(vk=vk) for vk in keys]
+    items += [_key_event(vk=vk, flags=KEYEVENTF_KEYUP) for vk in reversed(keys)]
+    return _send(items)
+
+
+def send_vk_sequence(vks: list[int]) -> bool:
+    """按顺序按下再逆序抬起一串虚拟键码（用于自定义按键映射）。"""
+    if not vks:
+        return False
+    items = [_key_event(vk=vk) for vk in vks]
+    items += [_key_event(vk=vk, flags=KEYEVENTF_KEYUP) for vk in reversed(vks)]
+    return _send(items)
+
+
+# ---------------------------------------------------------------- 键名显示
+_VK_NAMES = {
+    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x10: "Shift", 0x11: "Ctrl",
+    0x12: "Alt", 0x13: "Pause", 0x14: "CapsLock", 0x1B: "Esc", 0x20: "Space",
+    0x21: "PageUp", 0x22: "PageDown", 0x23: "End", 0x24: "Home",
+    0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓",
+    0x2C: "PrintScreen", 0x2D: "Insert", 0x2E: "Delete",
+    0xAE: "音量 −", 0xAF: "音量 +", 0xB0: "下一曲", 0xB1: "上一曲",
+    0xB2: "停止", 0xB3: "播放/暂停",
+    0x5B: "Win", 0x5C: "Win", 0x5D: "Menu",
+    0x90: "NumLock", 0x91: "ScrollLock",
+    0xA0: "LShift", 0xA1: "RShift", 0xA2: "LCtrl", 0xA3: "RCtrl",
+    0xA4: "LAlt", 0xA5: "RAlt",
+    **{0x30 + i: chr(0x30 + i) for i in range(10)},   # 0-9
+    **{0x41 + i: chr(0x41 + i) for i in range(26)},   # A-Z
+    **{0x60 + i: "Num%d" % i for i in range(10)},
+    **{0x70 + i: "F%d" % (i + 1) for i in range(12)},
+}
+
+
+def vk_display(vk: int) -> str:
+    """虚拟键码 → 可读名字（未知的显示 VK_0xNN）。"""
+    if vk in _VK_NAMES:
+        return _VK_NAMES[vk]
+    return "VK_0x%02X" % vk

@@ -1,0 +1,213 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import 'app_settings.dart';
+import 'hid_service.dart';
+import 'native_bridge.dart';
+
+/// 统一传输层：BLE GATT 或 TCP/IP（局域网暴力 / 互联网）。
+enum Transport { ble, tcp }
+
+class TransportService extends ChangeNotifier {
+  TransportService._() {
+    // 原生事件在 Activity 重建 / EventSink 未注册时会丢，
+    // 这里再以 700ms 轮询原生真实状态兜底，主页状态灯不会滞留。
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+      unawaited(_pollStatus());
+    });
+  }
+  static final TransportService instance = TransportService._();
+
+  Transport _transport = Transport.ble;
+  bool _tcpListening = false;
+  String? _tcpAddress;
+  String? _tcpMode;
+  int _tcpPort = 5005;
+  String? _tcpError;
+  Timer? _pollTimer;
+  bool _polling = false;
+
+  Transport get transport => _transport;
+  bool get tcpListening => _tcpListening;
+  /// 与电脑的 TCP 链路是否就绪（IP 直连 / USB 网络）
+  bool get tcpConnected => _tcpListening;
+  String? get tcpAddress => _tcpAddress;
+  String? get tcpMode => _tcpMode;
+  int get tcpPort => _tcpPort;
+  String? get tcpError => _tcpError;
+
+  Future<void> _pollStatus() async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      final connected =
+          await NativeBridge.instance.invoke<bool>('tcp.connected') ?? false;
+      if (connected != _tcpListening) {
+        _tcpListening = connected;
+        if (!connected) {
+          _tcpAddress = null;
+          _tcpMode = null;
+        }
+        _tcpError = null;
+        notifyListeners();
+      }
+      await HidService.instance.refreshChannel();
+    } catch (_) {
+      // 原生未就绪（热重载/模拟器）时保持上次状态，不误报断开
+    } finally {
+      _polling = false;
+    }
+  }
+
+  /// 设置监听端口（下次启动生效）
+  void setTcpPort(int port) {
+    if (port >= 1024 && port <= 65535) {
+      _tcpPort = port;
+      notifyListeners();
+    }
+  }
+
+  Future<Result> select(Transport t) async {
+    _transport = t;
+    notifyListeners();
+    await NativeBridge.instance.invoke<void>(
+        'transport.select', {'transport': t.name});
+    // TCP 模式：电脑是 Server，手机是 Client——不在此处自动启动监听
+    // 用户在设置页手动贴连接码后点"连接"按钮会调 tcp.connectCode
+    return Result.ok();
+  }
+
+  Future<void> stopTcp() async {
+    await NativeBridge.instance.invoke<void>('tcp.stop');
+    _tcpListening = false;
+    _tcpAddress = null;
+    _tcpMode = null;
+    _tcpError = null;
+    notifyListeners();
+    await HidService.instance.refreshChannel();
+  }
+
+  /// 用连接码连接电脑，并等待真正连上（默认最多 6s）。
+  /// 返回 false 表示连接码无效或超时没连上。
+  Future<bool> connectAndWait(String code,
+      {Duration timeout = const Duration(seconds: 10)}) async {
+    if (_tcpListening) return true;
+
+    _tcpError = null;
+    final started = await NativeBridge.instance
+        .invoke<bool>('tcp.connectCode', {'code': code});
+    if (started != true) return false;
+
+    final completer = Completer<bool>();
+    void listener() {
+      if (_tcpListening && !completer.isCompleted) completer.complete(true);
+      if (_tcpError != null && !completer.isCompleted) {
+        completer.complete(false);
+      }
+    }
+
+    addListener(listener);
+    try {
+      return await completer.future.timeout(timeout, onTimeout: () => false);
+    } finally {
+      removeListener(listener);
+    }
+  }
+
+  /// 启动后自动连回上次成功连接的电脑（无记录则什么都不做）。
+  Future<void> autoReconnect() async {
+    if (_tcpListening) return;
+    final code =
+        await NativeBridge.instance.invoke<String>('tcp.lastCode') ?? '';
+    if (code.isEmpty) return;
+    final started = await NativeBridge.instance
+        .invoke<bool>('tcp.connectCode', {'code': code});
+    if (started == true) {
+      // 连接结果由 tcp 事件回调更新，这里不阻塞
+      debugPrint('tcp: auto reconnect -> $code');
+    }
+  }
+
+  Future<void> _onCtrl(String raw) async {
+    try {
+      final obj = jsonDecode(raw);
+      if (obj is! Map) return;
+      if (obj['cmd'] == 'keymap' && obj['double'] is List) {
+        await AppSettings.instance.setDoubleKeys(
+            (obj['double'] as List).whereType<String>().toList());
+        return;
+      }
+      if (obj['cmd'] == 'airmouse' && obj['cfg'] is Map) {
+        final c = obj['cfg'] as Map;
+        final st = AppSettings.instance;
+        final sens = c['sensitivity'];
+        final smooth = c['smoothing'];
+        final inv = c['invertY'];
+        final color = c['arrowColor'];
+        final size = c['arrowSize'];
+        if (sens is num) await st.setAirSensitivity(sens.toDouble());
+        if (smooth is num) await st.setAirSmoothing(smooth.toDouble());
+        if (inv is bool) await st.setAirInvertY(inv);
+        if (color is num) {
+          await st.setAirArrow(
+            color.toInt(),
+            size is num ? size.toDouble() : st.airArrowSize,
+          );
+        }
+      }
+    } catch (_) {
+      // 陌生指令直接忽略
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    super.dispose();
+  }
+
+  void onTcpEvent(Map<String, dynamic> evt) {
+    // 电脑端下发的控制指令（目前用：飞鼠参数）
+    final ctrl = evt['ctrl'];
+    if (ctrl is String && ctrl.isNotEmpty) {
+      unawaited(_onCtrl(ctrl));
+      return;
+    }
+    final state = evt['state'] as String?;
+    if (state == null) return;
+    if (state == 'listening' || state == 'connected') {
+      _tcpListening = true;
+      _tcpAddress = evt['address'] as String?;
+      _tcpMode = evt['mode'] as String?;
+      _tcpError = null;
+      final p = evt['port'];
+      if (p is int) _tcpPort = p;
+      notifyListeners();
+    } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
+      _tcpListening = false;
+      _tcpAddress = null;
+      _tcpMode = null;
+      final msg = evt['message']?.toString();
+      _tcpError = (state == 'error' && msg != null && msg.isNotEmpty)
+          ? msg
+          : (state == 'error' ? 'TCP 连接出错' : null);
+      if (_tcpError != null && _tcpError!.contains('配对码')) {
+        // 电脑端每次启动都换 token，旧连接码必须忘掉，避免下次启动又自动重试
+        unawaited(NativeBridge.instance.invoke<void>('tcp.forgetCode'));
+      }
+      notifyListeners();
+    }
+    // TCP 链路变化会影响输入通道（蓝牙 HID / IP 直连 / USB 网络）
+    unawaited(HidService.instance.refreshChannel());
+  }
+}
+
+class Result {
+  final bool ok;
+  final String? error;
+  Result.ok() : ok = true, error = null;
+  Result.fail(this.error) : ok = false;
+}
