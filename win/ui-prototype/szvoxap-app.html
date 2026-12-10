@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>szVoxTap · App 端（重构原型）</title>
+<style>
+/* ============================================================
+   按 App 现网主页（图1）还原：深色底 + 绿色品牌，卡片 1px 细描边
+   ============================================================ */
+:root{
+  --bg:#0D0F13; --card:#15171C; --card-2:#1A1F27; --card-3:#131720;
+  --line:#232833; --line-2:#2C323D;
+  --ink:#E4E9F2; --ink-2:#9AA6B8; --ink-3:#6E7686; --ink-4:#4E5665;
+  --green:#26B36B; --green-2:#00B578; --green-text:#3CE09B; --green-soft:#0E2A1F;
+  --field:#161A21; --field-line:#262B36; --track:#232833;
+  --warn:#E4B363;
+}
+*,*::before,*::after{box-sizing:border-box}
+body{
+  margin:0;background:#EBEDF0;color:#1B1F27;
+  font-family:"Segoe UI Variable Text","Segoe UI",-apple-system,"PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+  font-size:12.5px;line-height:1.55;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,p{margin:0}
+.mono{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+
+.show{max-width:1500px;margin:0 auto;padding:30px 22px 56px}
+.show-head{margin-bottom:24px}
+.show-head h1{font-size:19px;font-weight:600;letter-spacing:-.012em}
+.show-head p{margin-top:6px;font-size:11.5px;color:#4B5563;line-height:1.7;max-width:1080px}
+.grid{display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start}
+.col{display:flex;flex-direction:column;gap:9px;width:390px}
+.col-label{display:flex;align-items:baseline;gap:9px;padding:0 3px}
+.col-label .no{font-size:11px;font-weight:700;color:#1B1F27;font-family:Consolas,monospace}
+.col-label .nm{font-size:13px;font-weight:600}
+.col-label .ds{font-size:10.5px;color:#6B7280}
+
+/* 手机框 */
+.phone{width:390px;height:844px;background:var(--bg);color:var(--ink);border:1px solid #1E232D;border-radius:28px;overflow:hidden;
+  display:flex;flex-direction:column;box-shadow:0 1px 2px rgba(15,23,35,.05),0 26px 50px -30px rgba(15,23,35,.4)}
+.status{height:32px;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;padding:0 18px;
+  color:#D5DBE5;font-size:11px}
+.status .right{display:flex;gap:8px;align-items:center}
+.screen{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+
+/* 顶栏 */
+.pad-top{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:8px 16px 10px}
+.brand{font-size:17px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.pad-top .sp{flex:1}
+.pill{height:27px;padding:0 11px;border-radius:14px;border:1px solid var(--line-2);background:transparent;
+  display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;color:var(--ink-2);white-space:nowrap}
+.pill svg{width:13px;height:13px;opacity:.8}
+.pill.on{color:var(--green-text);border-color:rgba(60,224,155,.4);background:var(--green-soft)}
+.icon-btn{width:34px;height:34px;border:none;background:transparent;color:var(--ink-2);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.icon-btn svg{width:19px;height:19px}
+
+/* 触控板卡 */
+.tp{margin:0 14px;flex:1;min-height:0;border:1px solid var(--line);border-radius:16px;background:var(--card);
+  display:flex;flex-direction:column;overflow:hidden}
+.tp-hd{flex-shrink:0;display:flex;align-items:center;gap:7px;padding:13px 15px 0;font-size:11px;color:var(--green)}
+.tp-hd i{width:7px;height:7px;border-radius:50%;background:var(--green);flex-shrink:0}
+.tp-hd i.off{background:var(--ink-4)}
+.tp-mid{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;color:#2A2F38}
+.tp-mid svg{width:42px;height:42px}
+.mouse-bar{display:flex;gap:7px;padding:0 12px 12px;flex-shrink:0}
+.mkey{flex:1;height:38px;border-radius:19px;background:transparent;border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:center;gap:6px;color:var(--ink-2);font-size:12px;font-weight:500}
+.mkey svg{width:14px;height:14px;opacity:.8}
+
+/* 手柄 + 方向区 */
+.handle{width:46px;height:4px;border-radius:2px;background:var(--line-2);margin:11px auto 6px;flex-shrink:0}
+.cluster{flex-shrink:0;display:flex;gap:14px;padding:10px 16px 4px;align-items:center;justify-content:center}
+.side{display:flex;flex-direction:column;gap:8px;width:74px}
+.skey{height:46px;border-radius:15px;background:var(--card-2);border:1px solid var(--line-2);
+  display:flex;align-items:center;justify-content:center;color:var(--ink-2);font-size:11px;font-weight:600;
+  letter-spacing:.02em}
+.skey:active{background:#222834}
+.dpad{position:relative;width:206px;height:206px;border-radius:50%;background:#10131A;
+  border:1.5px solid var(--line-2);flex-shrink:0}
+.dpad .a{position:absolute;width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--ink-2)}
+.dpad .a svg{width:24px;height:24px}
+.dpad .up{top:2px;left:72px}.dpad .left{left:2px;top:72px}
+.dpad .right{right:2px;top:72px}.dpad .down{bottom:2px;left:72px}
+.dpad .ok{position:absolute;left:63px;top:63px;width:78px;height:78px;border-radius:50%;background:#1F2530;
+  border:1px solid #39404D;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;color:var(--ink-2)}
+
+/* 底部输入栏 */
+.input-bar{flex-shrink:0;display:flex;gap:8px;padding:12px 16px 6px;align-items:center}
+.input-box{flex:1;height:46px;border-radius:23px;background:var(--card-2);border:1px solid var(--field-line);
+  display:flex;align-items:center;padding:0 16px;color:var(--ink-4);font-size:12.5px}
+.circle{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  border:1px solid var(--field-line);background:var(--card-2);color:var(--ink-2);flex-shrink:0}
+.circle svg{width:20px;height:20px}
+.circle.send{background:var(--green-2);border-color:var(--green-2);color:#fff}
+.foot{flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 16px 14px;
+  font-size:10.5px;color:var(--ink-3)}
+.foot > span.mode{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.foot .link{display:inline-flex;align-items:center;gap:5px;flex-shrink:0}
+
+/* 设置页通用 */
+.head-row{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:6px 12px 8px}
+.head-row .title{font-size:16px;font-weight:600}
+.head-row .sp{flex:1}
+.scroll{flex:1;min-height:0;overflow-y:auto;padding:0 14px 24px}
+.scroll::-webkit-scrollbar{width:0}
+.sec{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-3);margin:16px 3px 8px}
+.sec svg{width:13px;height:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.kv{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 0;font-size:11.5px}
+.kv + .kv{border-top:1px solid var(--line)}
+.kv .k{color:var(--ink-2)}
+.kv .v{color:var(--ink);font-weight:500;text-align:right}
+.note{font-size:10.5px;color:var(--ink-3);line-height:1.65}
+.dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.dot.on{background:var(--green);box-shadow:0 0 8px rgba(38,179,107,.5)}
+.dot.off{background:#4E5665}
+.btn{height:32px;padding:0 13px;border-radius:9px;border:1px solid var(--field-line);background:var(--card-2);
+  color:var(--ink);font-size:11.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn-primary{background:var(--green-2);border-color:var(--green-2);color:#fff}
+.btn-sm{height:28px;padding:0 10px;font-size:11px;border-radius:8px}
+.row{display:flex;gap:9px}
+.row > .btn{flex:1}
+.switch{position:relative;width:38px;height:21px;border-radius:11px;background:var(--track);border:none;flex-shrink:0}
+.switch::after{content:"";position:absolute;top:2.5px;left:2.5px;width:16px;height:16px;border-radius:50%;background:#fff}
+.switch.on{background:var(--green)}
+.switch.on::after{transform:translateX(17px)}
+.slider{padding:7px 0}
+.slider .top{display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:6px}
+.slider .top .k{color:var(--ink-2)}
+.slider .top .v{color:var(--ink-3);font-family:Consolas,monospace}
+.track{height:4px;background:var(--track);border-radius:2px;position:relative}
+.track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--green)}
+.track b{position:absolute;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;border:1px solid var(--green);transform:translate(-50%,-50%)}
+.radio{display:flex;gap:10px;padding:9px 0;align-items:flex-start}
+.radio + .radio{border-top:1px solid var(--line)}
+.radio .rd{width:18px;height:18px;border-radius:50%;border:1.6px solid var(--field-line);margin-top:1px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center}
+.radio.on .rd{border-color:var(--green)}
+.radio.on .rd::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--green)}
+.radio .t{font-size:12px;font-weight:600;color:var(--ink)}
+.radio .a{font-size:10.5px;color:var(--ink-3);margin-top:1px}
+.radio.off{opacity:.45}
+.chips{display:flex;gap:6px}
+.chip{height:27px;padding:0 10px;border-radius:8px;border:1px solid var(--field-line);background:var(--field);
+  color:var(--ink-2);font-size:11px;display:inline-flex;align-items:center}
+.chip.on{background:var(--green-soft);border-color:var(--green);color:var(--green-text);font-weight:600}
+.tc-row{display:flex;gap:9px}
+.tc-card{flex:1;border:1px solid var(--field-line);border-radius:12px;padding:11px;background:var(--card-2)}
+.tc-card.on{border-color:var(--green);background:var(--green-soft)}
+.tc-card .ic{width:26px;height:26px;border-radius:8px;background:#0F1319;display:flex;align-items:center;justify-content:center;
+  color:var(--ink-2);margin-bottom:7px}
+.tc-card .ic svg{width:15px;height:15px}
+.tc-card .t{font-size:12px;font-weight:600;color:var(--ink)}
+.tc-card .s{font-size:9.5px;color:var(--ink-3);margin-top:1px}
+.tcp{margin-top:10px;background:#11151B;border:1px solid var(--line);border-radius:11px;padding:11px}
+.field{height:32px;border-radius:8px;border:1px solid var(--field-line);background:var(--card-2);color:var(--ink);
+  padding:0 9px;font-size:11.5px;display:flex;align-items:center}
+.field.mono{font-family:Consolas,monospace}
+.addr{display:flex;align-items:center;width:100%;font-size:10px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.addr{padding:0 9px}
+
+/* 帮助页 */
+.help-item{padding:10px 0;border-bottom:1px solid var(--line)}
+.help-item:last-child{border-bottom:0}
+.help-item .q{font-size:12px;font-weight:600;color:var(--ink)}
+.help-item .a{font-size:10.5px;color:var(--ink-2);margin-top:4px;line-height:1.7}
+
+/* 扫码页 */
+.scan{flex:1;position:relative;background:#05070A;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.scan-frame{width:212px;height:212px;border-radius:20px;position:relative}
+.corner{position:absolute;width:26px;height:26px;border:3px solid var(--green)}
+.corner.tl{top:0;left:0;border-right:0;border-bottom:0;border-radius:9px 0 0 0}
+.corner.tr{top:0;right:0;border-left:0;border-bottom:0;border-radius:0 9px 0 0}
+.corner.bl{bottom:0;left:0;border-right:0;border-top:0;border-radius:0 0 0 9px}
+.corner.br{bottom:0;right:0;border-left:0;border-top:0;border-radius:0 0 9px 0}
+.scan-qr{width:148px;height:148px;margin:32px auto;background:#fff;border-radius:12px;display:flex;align-items:center;justify-content:center}
+.scan-tip{margin-top:20px;color:var(--ink-2);font-size:11.5px}
+.scan-ft{display:flex;gap:18px;padding:20px 0}
+.scan-ft .circle{width:52px;height:52px}
+
+/* 启动页 */
+.splash{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px}
+.logo{width:104px;height:104px;border-radius:24px;overflow:hidden;box-shadow:0 12px 28px -14px rgba(0,0,0,.8)}
+.logo img{width:100%;height:100%;object-fit:cover;display:block}
+.splash .nm{font-size:15px;font-weight:600;letter-spacing:1.5px;color:var(--ink-3)}
+</style>
+</head>
+<body>
+<div class="show">
+  <div class="show-head">
+    <h1>szVoxTap · App 端重构原型</h1>
+    <p>按 App 现网主页（图1）还原：深色底 + 绿色品牌，纯图标/文字按键，触控板与方向区比例照旧；按键区由 6 键扩为 8 键（左 Home·Cus1·Fn·Space，右 Esc/Del·Cus2·P/P·Tab），全部默认文字显示并重排间距。映射在电脑端维护，App 连接后拉取。</p>
+  </div>
+
+  <div class="grid">
+    <!-- 01 启动页 -->
+    <div class="col">
+      <div class="col-label"><span class="no">01</span><span class="nm">启动页</span><span class="ds">Splash</span></div>
+      <div class="phone">
+        <div class="status"><span>14:13</span><span class="right"><span>0.4K/s</span><span>100%</span></span></div>
+        <div class="screen">
+          <div class="splash">
+            <div class="logo"><img src="assets/ic_launcher.png" alt="szVoxTap"></div>
+            <div class="nm">szVoxTap</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 02 主控页 -->
+    <div class="col">
+      <div class="col-label"><span class="no">02</span><span class="nm">主控页</span><span class="ds">触控板 · 8 键 · 输入栏</span></div>
+      <div class="phone">
+        <div class="status"><span>14:13</span><span class="right"><span>0.4K/s</span><span>100%</span></span></div>
+        <div class="screen">
+          <div class="pad-top">
+            <div class="brand">szVoxTap</div>
+            <div class="sp"></div>
+            <span class="pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>
+              HID 待连
+            </span>
+            <span class="pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="18" rx="4"/><path d="M12 3v5"/><path d="M4 12H2M20 12h-2"/></svg>
+              飞鼠
+            </span>
+            <button class="icon-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.26.61.87 1.03 1.56 1.03H21a2 2 0 1 1 0 4h-.09c-.69 0-1.3.42-1.56 1.03Z"/></svg>
+            </button>
+          </div>
+
+          <div class="tp">
+            <div class="tp-hd"><i class="off"></i>触控板 · 未连接</div>
+            <div class="tp-mid">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11.5V6a1.5 1.5 0 0 1 3 0v5m0-2a1.5 1.5 0 0 1 3 0v2m0-1a1.5 1.5 0 0 1 3 .75V13a6 6 0 0 1-6 6h-.8a5 5 0 0 1-4.1-2.1L5 13.4a1.5 1.5 0 0 1 2.3-1.9L9 13"/></svg>
+            </div>
+            <div class="mouse-bar">
+              <div class="mkey"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v7"/><path d="M7 10V8.5A5 5 0 0 1 12 3.5V10z" fill="currentColor" opacity=".28" stroke="none"/></svg>左键</div>
+              <div class="mkey"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="5"/><rect x="11" y="5" width="2" height="5" rx="1" fill="currentColor" stroke="none"/></svg>中键</div>
+              <div class="mkey"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v7"/><path d="M17 10V8.5A5 5 0 0 0 12 3.5V10z" fill="currentColor" opacity=".28" stroke="none"/></svg>右键</div>
+            </div>
+          </div>
+
+          <div class="handle"></div>
+
+          <div class="cluster">
+            <div class="side">
+              <div class="skey">Home</div>
+              <div class="skey">Cus1</div>
+              <div class="skey">Fn</div>
+              <div class="skey">Space</div>
+            </div>
+            <div class="dpad">
+              <div class="a up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+              <div class="a left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></div>
+              <div class="ok">OK</div>
+              <div class="a right"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg></div>
+              <div class="a down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg></div>
+            </div>
+            <div class="side">
+              <div class="skey">Esc/Del</div>
+              <div class="skey">Cus2</div>
+              <div class="skey">P/P</div>
+              <div class="skey">Tab</div>
+            </div>
+          </div>
+
+          <div class="input-bar">
+            <div class="input-box">输入文字，发送到电脑…</div>
+            <div class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+            <div class="circle send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+          </div>
+          <div class="foot">
+            <span class="link">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>
+              未连接
+            </span>
+            <span class="mode">模式 3 · 音频流直传 · 20ms · 延迟 --</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 03 设置页 -->
+    <div class="col">
+      <div class="col-label"><span class="no">03</span><span class="nm">设置页</span><span class="ds">连接 · 同步 · 语音 · 手势</span></div>
+      <div class="phone">
+        <div class="status"><span>14:13</span><span class="right"><span>0.4K/s</span><span>100%</span></span></div>
+        <div class="screen">
+          <div class="head-row">
+            <button class="icon-btn" style="width:30px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <div class="title">设置</div>
+            <div class="sp"></div>
+            <button class="icon-btn" style="width:30px" title="扫码连接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><path d="M14 14h2.5v2.5H14zM19.5 14H21M14 19.5V21M18 19.5h3M19.5 18v3"/></svg></button>
+            <button class="icon-btn" style="width:30px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.8.4-.9 1-.9 1.8"/><circle cx="12" cy="16.5" r=".5" fill="currentColor"/></svg></button>
+          </div>
+          <div class="scroll">
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>连接状态</div>
+            <div class="card">
+              <div style="display:flex;align-items:center;gap:8px"><span class="dot off"></span><span style="font-size:12.5px;font-weight:600">当前未连接电脑</span></div>
+              <div class="note" style="margin-top:6px">状态每 0.7 秒从原生层同步，扫码 / 重连后即时刷新。</div>
+              <div class="kv" style="margin-top:6px"><span class="k">通道</span><span class="v">无</span></div>
+              <div class="kv"><span class="k">输入</span><span class="v">未连接</span></div>
+              <div class="kv"><span class="k">BLE</span><span class="v">未开启</span></div>
+              <div class="row" style="margin-top:11px">
+                <button class="btn">系统蓝牙</button>
+                <button class="btn">注册 HID</button>
+              </div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>连接方式</div>
+            <div class="card">
+              <div class="tc-row">
+                <div class="tc-card">
+                  <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg></div>
+                  <div class="t">蓝牙 BLE</div><div class="s">HID + BLE GATT</div>
+                </div>
+                <div class="tc-card on">
+                  <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6 4"/></svg></div>
+                  <div class="t">IP 直连</div><div class="s">Wi-Fi / USB / 公网</div>
+                </div>
+              </div>
+              <div class="tcp">
+                <div style="display:flex;align-items:center;gap:7px"><span class="dot off"></span><span style="font-size:11.5px">TCP 未连接</span></div>
+                <div class="row" style="margin-top:9px;align-items:center">
+                  <span class="k" style="font-size:11px;color:var(--ink-3)">端口</span>
+                  <div class="field mono" style="width:72px;flex:none">5005</div>
+                  <div style="flex:1"></div>
+                  <button class="btn btn-primary" style="flex:none;width:78px">连接</button>
+                </div>
+                <div class="field mono addr" style="margin-top:8px">szvoxtap://connect?lan=172.16.0.66:5005…</div>
+                <div class="note" style="margin-top:8px">电脑端只显示一条通用连接码，扫码或粘贴后自动选通道；PIN 仅浏览器扫码时需输入。</div>
+              </div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h11M4 12h11M4 17h11"/><path d="m18 5 3 2-3 2M18 15l3 2-3 2"/></svg>配置同步</div>
+            <div class="card">
+              <div class="kv"><span class="k">按键映射</span><span class="v">保存在电脑端</span></div>
+              <div class="kv"><span class="k">拉取</span><span class="v">连接后自动</span></div>
+              <div class="kv"><span class="k">最近的同步</span><span class="v mono">--</span></div>
+              <div class="note" style="margin-top:8px">两端不一致时会弹窗：保留电脑端 / 保留手机端，以所选那侧覆盖另一侧。</div>
+              <div class="row" style="margin-top:11px">
+                <button class="btn">从电脑端拉取</button>
+                <button class="btn">查看冲突</button>
+              </div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>语音输入</div>
+            <div class="card">
+              <div class="radio off"><div class="rd"></div><div><div class="t">模式 1 · 系统输入法文字</div><div class="a">接无障碍 / 系统识别，发送 TEXT 包（即将支持）</div></div></div>
+              <div class="radio off"><div class="rd"></div><div><div class="t">模式 2 · 手机本地识别</div><div class="a">本地 ASR 转文字后发送（即将支持）</div></div></div>
+              <div class="radio on"><div class="rd"></div><div><div class="t">模式 3 · 音频流直传</div><div class="a">手机只采集编码，电脑端识别（一期默认）</div></div></div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 11.5V6a1.5 1.5 0 0 1 3 0v5m0-2a1.5 1.5 0 0 1 3 0v2m0-1a1.5 1.5 0 0 1 3 .75V13a6 6 0 0 1-6 6h-.8a5 5 0 0 1-4.1-2.1L5 13.4a1.5 1.5 0 0 1 2.3-1.9L9 13"/></svg>手势与指针</div>
+            <div class="card">
+              <div class="slider"><div class="top"><span class="k">指针速度</span><span class="v">2.5x</span></div><div class="track"><i style="width:68%"></i><b style="left:68%"></b></div></div>
+              <div class="slider"><div class="top"><span class="k">长按右键</span><span class="v">500ms</span></div><div class="track"><i style="width:25%"></i><b style="left:25%"></b></div></div>
+              <div class="kv"><span class="k">长按动作</span><div class="chips"><span class="chip on">右键</span><span class="chip">中键</span><span class="chip">关闭</span></div></div>
+              <div class="kv"><span class="k">双指轻点</span><div class="chips"><span class="chip on">关闭</span><span class="chip">中键</span><span class="chip">右键</span></div></div>
+              <div class="kv" style="border-bottom:0"><span class="k">三指轻点</span><div class="chips"><span class="chip on">关闭</span><span class="chip">中键</span></div></div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 17h18M6 17l3-9 3 5 3-7 3 11"/></svg>飞鼠</div>
+            <div class="card">
+              <div class="kv" style="border-top:0"><span class="k">状态</span><span class="v">未开启</span></div>
+              <div class="kv"><span class="k">光标</span><span class="v">需 USB / Wi-Fi</span></div>
+              <div class="kv"><span class="k">开启飞鼠</span><button class="switch"></button></div>
+              <div class="slider"><div class="top"><span class="k">灵敏度</span><span class="v">2.6x</span></div><div class="track"><i style="width:52%"></i><b style="left:52%"></b></div></div>
+              <div class="slider"><div class="top"><span class="k">平滑</span><span class="v">0.55</span></div><div class="track"><i style="width:55%"></i><b style="left:55%"></b></div></div>
+              <div class="slider"><div class="top"><span class="k">箭头大小</span><span class="v">26</span></div><div class="track"><i style="width:34%"></i><b style="left:34%"></b></div></div>
+              <div class="kv"><span class="k">上下反向</span><button class="switch"></button></div>
+              <div class="kv"><span class="k">箭头颜色</span><span class="v" style="display:inline-flex;align-items:center;gap:7px"><b style="width:15px;height:15px;border-radius:5px;background:#16326C;border:1px solid #262B36;display:inline-block"></b>#16326C</span></div>
+              <div class="row" style="margin-top:11px">
+                <button class="btn">重定位</button>
+                <button class="btn">一键回中</button>
+              </div>
+            </div>
+
+            <div class="sec"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v4"/></svg>关于</div>
+            <div class="card">
+              <div class="kv" style="border-top:0"><span class="k">产品</span><span class="v">szVoxTap</span></div>
+              <div class="kv"><span class="k">版本</span><span class="v mono">0.5.0</span></div>
+              <div class="kv"><span class="k">协议</span><span class="v mono">VX v1</span></div>
+              <div class="kv"><span class="k">电脑端</span><span class="v">voxtap-win</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 04 帮助页 -->
+    <div class="col">
+      <div class="col-label"><span class="no">04</span><span class="nm">帮助页</span><span class="ds">分组 FAQ</span></div>
+      <div class="phone">
+        <div class="status"><span>14:13</span><span class="right"><span>100%</span></span></div>
+        <div class="screen">
+          <div class="head-row">
+            <button class="icon-btn" style="width:30px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <div class="title">帮助</div>
+          </div>
+          <div class="scroll">
+            <div class="sec" style="margin-top:8px">连接</div>
+            <div class="help-item">
+              <div class="q">USB、Wi-Fi、蓝牙三种连法有什么区别？</div>
+              <div class="a">USB 与 Wi-Fi 都走 TCP：手机主动连电脑 5005 端口。USB 靠 adb reverse 把 127.0.0.1:5005 映射到手机；Wi-Fi 走同一局域网。两种通道双向，可做光标回传、一键回中、边缘判定。蓝牙 HID 单向，免驱不依赖网络，但拿不到坐标，也不能传语音。</div>
+            </div>
+            <div class="help-item">
+              <div class="q">连接码和配对 PIN 分别用在哪？</div>
+              <div class="a">电脑端只给一条通用连接码，里面同时带局域网与 USB 两个地址；扫码或粘贴后 App 自动选通道。PIN 只在浏览器扫码打开配对页时需要输入；App 内扫码不需要。</div>
+            </div>
+            <div class="help-item">
+              <div class="q">断线后会自动重连吗？</div>
+              <div class="a">会。App 回到前台（含息屏唤醒）时若链路已断，会用上次成功的连接码重连。电脑端每次启动换新 token，重启后旧码失效，需重新扫一次。</div>
+            </div>
+
+            <div class="sec">触控板与快捷键</div>
+            <div class="help-item">
+              <div class="q">触控板手势分别对应什么？</div>
+              <div class="a">单指轻点 = 左键；单指按住不动 = 长按动作（默认右键，可改中键或关闭）；单指滑动 = 移动光标；双指滑动 = 滚轮。双 / 三指轻点默认关闭，避免与系统识屏、截屏冲突。</div>
+            </div>
+            <div class="help-item">
+              <div class="q">两侧 8 个快捷键怎么定？</div>
+              <div class="a">左排 Home · Cus1 · Fn · Space，右排 Esc/Del · Cus2 · P/P · Tab。Cus1 / Cus2 是自定义位，单击、双击、长按的动作在电脑端「按键映射」里设置，改完 App 连接后自动拉取。</div>
+            </div>
+            <div class="help-item">
+              <div class="q">Fn 是做什么的？</div>
+              <div class="a">点亮后四个方向变成多媒体键：上 / 下是音量加减，左 / 右是上一首 / 下一首；再点一次回到方向键。</div>
+            </div>
+
+            <div class="sec">语音输入</div>
+            <div class="help-item">
+              <div class="q">模式 3 音频流直传是什么意思？</div>
+              <div class="a">手机只负责采集与 Opus 编码，识别、整理与注入全部在电脑端完成；效果取决于电脑端所选引擎。</div>
+            </div>
+
+            <div class="sec">飞鼠</div>
+            <div class="help-item">
+              <div class="q">灵敏度和平滑怎么调？</div>
+              <div class="a">灵敏度 1.0–5.0（默认 2.6）：转手腕太费劲就调大，微操飘就调小。平滑 0.0–0.8（默认 0.55）：调大更顺但略滞后，调小更跟手但抖。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 05 扫码页 -->
+    <div class="col">
+      <div class="col-label"><span class="no">05</span><span class="nm">扫码连接</span><span class="ds">QrScan</span></div>
+      <div class="phone">
+        <div class="status"><span>14:13</span><span class="right"><span>100%</span></span></div>
+        <div class="screen">
+          <div class="scan">
+            <div class="scan-frame">
+              <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+              <div class="scan-qr"><svg id="qr-svg" width="118" height="118" viewBox="0 0 21 21"></svg></div>
+            </div>
+            <div class="scan-tip">将电脑端二维码放入框内，自动识别连接</div>
+            <div class="scan-ft">
+              <div class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.7 1 1.5 1 2.5h6c0-1 .2-1.8 1-2.5A6 6 0 0 0 12 3Z"/></svg></div>
+              <div class="circle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// 二维码示意点阵（与电脑端原型同一套确定性算法）
+function hashStr(s){ var h = 2166136261; for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+(function(){
+  var svg = document.getElementById("qr-svg"); if (!svg) return;
+  var N = 21, rnd = mulberry32(hashStr("szvoxtap://connect?host=172.16.0.66&port=5005&mode=lan"));
+  var rects = "", y, x;
+  var inFinder = function(px, py){ return (px < 7 && py < 7) || (px >= N - 7 && py < 7) || (px < 7 && py >= N - 7); };
+  for (y = 0; y < N; y++) for (x = 0; x < N; x++){
+    if (inFinder(x, y)) continue;
+    if (rnd() > 0.52) rects += '<rect x="' + x + '" y="' + y + '" width="1" height="1" fill="#0F1723"/>';
+  }
+  var finder = function(fx, fy){
+    return '<g fill="#0F1723"><rect x="' + fx + '" y="' + fy + '" width="7" height="7"/><rect x="' + (fx + 1) + '" y="' + (fy + 1) + '" width="5" height="5" fill="#fff"/><rect x="' + (fx + 2) + '" y="' + (fy + 2) + '" width="3" height="3"/></g>';
+  };
+  svg.innerHTML = finder(0, 0) + finder(N - 7, 0) + finder(0, N - 7) + rects;
+})();
+
+// 开关 / chip 视觉切换（原型交互）
+document.querySelectorAll(".switch").forEach(function(s){ s.addEventListener("click", function(){ s.classList.toggle("on"); }); });
+document.querySelectorAll(".chips").forEach(function(group){
+  group.querySelectorAll(".chip").forEach(function(c){
+    c.addEventListener("click", function(){
+      group.querySelectorAll(".chip").forEach(function(x){ x.classList.remove("on"); });
+      c.classList.add("on");
+    });
+  });
+});
+</script>
+</body>
+</html>

@@ -33,6 +33,10 @@ def _selftest() -> int:
     print("icon exists:", icon.is_file(), icon, file=sys.stderr)
     ok &= icon.is_file()
 
+    shot = paths.package_asset("app-page.png")
+    print("banner shot:", shot.is_file(), shot, file=sys.stderr)
+    ok &= shot.is_file()
+
     print("upstream app:", paths.UPSTREAM_APP.is_dir(), paths.UPSTREAM_APP,
           file=sys.stderr)
     ok &= paths.UPSTREAM_APP.is_dir()

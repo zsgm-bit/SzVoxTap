@@ -41,3 +41,6 @@ Thumbs.db
 # PyInstaller 产物
 win/build/
 win/dist/
+
+# 本地备份与界面自检截图
+win/backup/
