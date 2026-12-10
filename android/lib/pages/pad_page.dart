@@ -9,7 +9,6 @@ import '../services/ble_service.dart';
 import '../services/hid_service.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
-import '../widgets/mouse_buttons.dart';
 import '../widgets/touchpad.dart';
 import '../services/transport_service.dart';
 import 'settings_page.dart';
@@ -55,11 +54,7 @@ class _PadPageState extends State<PadPage> {
         backgroundColor: const Color(0xFF0D0F13),
         elevation: 0,
         titleSpacing: 12,
-        title: const Text('szVoxTap',
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.fade,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        title: const _LogoText(),
         actions: [
           // HID 开关（默认开）
           _HidToggle(),
@@ -90,9 +85,7 @@ class _PadPageState extends State<PadPage> {
                   ],
                 ),
               ),
-              // 鼠标三键条：左/中/右走实体按钮，避开系统多指手势
-              const SizedBox(height: 8),
-              const MouseButtonBar(),
+              const SizedBox(height: 6),
               _SplitHandle(
                 onDrag: (dy) => setState(() {
                   _topFlex = (_topFlex + dy * 2).round().clamp(20, 460);
@@ -108,6 +101,41 @@ class _PadPageState extends State<PadPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 顶栏品牌字：sz + Vox(品牌绿) + Tap
+class _LogoText extends StatelessWidget {
+  const _LogoText();
+
+  @override
+  Widget build(BuildContext context) {
+    const base = TextStyle(
+      fontSize: 16,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0.2,
+      color: Color(0xFFE4E9F2),
+    );
+    return const Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: 'sz', style: base),
+          TextSpan(
+            text: 'Vox',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.2,
+              color: Color(0xFF26B36B),
+            ),
+          ),
+          TextSpan(text: 'Tap', style: base),
+        ],
+      ),
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.fade,
     );
   }
 }
@@ -151,13 +179,13 @@ class _HidToggle extends StatelessWidget {
       builder: (context, _) {
         final on = hid.enabled;
         final color = on ? const Color(0xFF26B36B) : const Color(0xFF5E6675);
-        // 鼠标图标并入胶囊内：整块读作「鼠标 + HID」，点一下就是开关
+        // 鼠标图标已在胶囊内，文字只留 HID：整块读作「鼠标 + HID」，点一下就是开关
         final label = !on
             ? 'HID 关'
             : hid.channel == 'bt'
                 ? 'HID 蓝牙'
                 : hid.channel == 'tcp'
-                    ? '鼠标+HID'
+                    ? 'HID'
                     : 'HID 待连';
         return GestureDetector(
           onTap: () => hid.setEnabled(!on),

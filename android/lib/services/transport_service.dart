@@ -28,6 +28,9 @@ class TransportService extends ChangeNotifier {
   String? _tcpError;
   Timer? _pollTimer;
   bool _polling = false;
+  bool _keepAliveOn = false;
+  Timer? _kaOnTimer;
+  Timer? _kaOffTimer;
 
   Transport get transport => _transport;
   bool get tcpListening => _tcpListening;
@@ -37,6 +40,71 @@ class TransportService extends ChangeNotifier {
   String? get tcpMode => _tcpMode;
   int get tcpPort => _tcpPort;
   String? get tcpError => _tcpError;
+
+  /// 连接期间挂前台服务保活（connectedDevice），断开就撤掉。
+  ///
+  /// 必须做去抖 + 二次确认，原因有两个：
+  ///  1) 连接状态由「事件回调」和「700ms 轮询」两路更新，短时间会互相打架；
+  ///  2) Android 对 startForegroundService 有 5s 期限——服务刚起来就被
+  ///     stopService，AMS 会判定「等前台超时」并抛 RemoteServiceException
+  ///     直接把进程带崩。
+  /// 所以：起之前确认真的连着，停之前确认真的断了，且停止至少延后 4s。
+  void _scheduleKeepAlive(bool wanted) {
+    if (wanted) {
+      _kaOffTimer?.cancel();
+      _kaOffTimer = null;
+      if (_keepAliveOn || _kaOnTimer != null) return;
+      _kaOnTimer = Timer(const Duration(milliseconds: 250), () async {
+        _kaOnTimer = null;
+        if (!await _tcpReallyConnected()) return;
+        await _applyKeepAlive(true);
+      });
+    } else {
+      if (!_keepAliveOn) return;
+      _kaOffTimer?.cancel();
+      _kaOffTimer = Timer(const Duration(seconds: 4), () async {
+        _kaOffTimer = null;
+        if (await _tcpReallyConnected()) return;
+        await _applyKeepAlive(false);
+      });
+    }
+  }
+
+  Future<bool> _tcpReallyConnected() async {
+    try {
+      return await NativeBridge.instance.invoke<bool>('tcp.connected') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _applyKeepAlive(bool wanted) async {
+    if (wanted == _keepAliveOn) return;
+    _keepAliveOn = wanted;
+    try {
+      final ok = await NativeBridge.instance
+          .invoke<bool>(wanted ? 'keepalive.start' : 'keepalive.stop');
+      if (wanted && ok == false) _keepAliveOn = false; // 没起来就允许重试
+    } catch (_) {
+      _keepAliveOn = !wanted;
+    }
+  }
+
+  /// 从后台回到前台时调用：链路还在就只刷状态，断了就自动重连。
+  Future<void> ensureConnected() async {
+    await refreshStatus();
+    if (_tcpListening) {
+      _scheduleKeepAlive(true);
+      return;
+    }
+    await autoReconnect();
+  }
+
+  /// 主动拉一次原生状态（息屏唤醒、回到前台时用）
+  Future<void> refreshStatus() async {
+    await _pollStatus();
+    await HidService.instance.refreshChannel();
+  }
 
   Future<void> _pollStatus() async {
     if (_polling) return;
@@ -51,6 +119,7 @@ class TransportService extends ChangeNotifier {
           _tcpMode = null;
         }
         _tcpError = null;
+        _scheduleKeepAlive(connected);
         notifyListeners();
       }
       await HidService.instance.refreshChannel();
@@ -81,6 +150,7 @@ class TransportService extends ChangeNotifier {
 
   Future<void> stopTcp() async {
     await NativeBridge.instance.invoke<void>('tcp.stop');
+    _scheduleKeepAlive(false);
     _tcpListening = false;
     _tcpAddress = null;
     _tcpMode = null;
@@ -166,6 +236,10 @@ class TransportService extends ChangeNotifier {
   void dispose() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _kaOnTimer?.cancel();
+    _kaOnTimer = null;
+    _kaOffTimer?.cancel();
+    _kaOffTimer = null;
     super.dispose();
   }
 
@@ -185,6 +259,7 @@ class TransportService extends ChangeNotifier {
       _tcpError = null;
       final p = evt['port'];
       if (p is int) _tcpPort = p;
+      _scheduleKeepAlive(true);
       notifyListeners();
     } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
       _tcpListening = false;
@@ -198,6 +273,7 @@ class TransportService extends ChangeNotifier {
         // 电脑端每次启动都换 token，旧连接码必须忘掉，避免下次启动又自动重试
         unawaited(NativeBridge.instance.invoke<void>('tcp.forgetCode'));
       }
+      _scheduleKeepAlive(false);
       notifyListeners();
     }
     // TCP 链路变化会影响输入通道（蓝牙 HID / IP 直连 / USB 网络）

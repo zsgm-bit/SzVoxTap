@@ -29,6 +29,31 @@ class AirMouse extends ChangeNotifier {
   bool _active = false;
   bool get active => _active;
 
+  // ---------------------------------------------------------------- 诊断
+  /// 启动后收到的陀螺仪采样数（0 表示传感器没吐数据）
+  int _samples = 0;
+  int get samples => _samples;
+
+  /// 最近 1 秒发出的光标像素（粗略反映「有没有真的在动」）
+  double _pxPerSec = 0;
+  double get pxPerSec => _pxPerSec;
+
+  /// 传感器错误信息（null 表示正常）
+  String? _lastError;
+  String? get lastError => _lastError;
+
+  /// 一句话状态，直接显示在设置页
+  String get statusText {
+    if (!_active) return '未开启';
+    if (_lastError != null) return _lastError!;
+    if (_samples == 0) return '等待陀螺仪数据…';
+    return '运行中 · 采样 $_samples · ${_pxPerSec.toStringAsFixed(0)} px/s';
+  }
+
+  Timer? _watchdog;
+  double _pxWindow = 0;
+  Timer? _rateTimer;
+
   /// HID 报告节流：10ms ≈ 100Hz，略高于蓝牙 HID 的 11.25ms 通道周期
   static const _sendIntervalMs = 10.0;
 
@@ -43,22 +68,57 @@ class AirMouse extends ChangeNotifier {
   void start() {
     if (_active) return;
     _active = true;
+    _samples = 0;
+    _pxPerSec = 0;
+    _pxWindow = 0;
+    _lastError = null;
     _resetMotion();
     notifyListeners();
     try {
+      // 20ms（50Hz）：光标够顺滑，且低于 Android 12+ 的 200Hz 高采样率门槛
+      // （超过 200Hz 需要 HIGH_SAMPLING_RATE_SENSORS 权限，否则静默无数据）
       _sub = gyroscopeEventStream(
-        samplingPeriod: SensorInterval.fastestInterval,
-      ).listen(_onGyro, onError: (_) {});
-    } catch (_) {
+        samplingPeriod: SensorInterval.gameInterval,
+      ).listen(
+        _onGyro,
+        onError: (Object e) {
+          _lastError = '陀螺仪不可用：$e';
+          _active = false;
+          notifyListeners();
+        },
+        cancelOnError: false,
+      );
+    } catch (e) {
       _active = false;
+      _lastError = '陀螺仪不可用：$e';
       notifyListeners();
+      return;
     }
+    // 1.5s 内一个采样都没收到 → 传感器被系统限制或设备无陀螺仪
+    _watchdog = Timer(const Duration(milliseconds: 1500), () {
+      if (!_active || _samples > 0) return;
+      _lastError = '陀螺仪无数据（设备无陀螺仪，或被系统限制采样）';
+      notifyListeners();
+    });
+    // 每秒刷新一次速率显示
+    _rateTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _pxPerSec = _pxWindow;
+      _pxWindow = 0;
+      notifyListeners();
+    });
   }
 
   void stop() {
+    _watchdog?.cancel();
+    _watchdog = null;
+    _rateTimer?.cancel();
+    _rateTimer = null;
     _sub?.cancel();
     _sub = null;
-    if (!_active) return;
+    if (!_active) {
+      notifyListeners();
+      return;
+    }
     _active = false;
     _resetMotion();
     notifyListeners();
@@ -73,6 +133,7 @@ class AirMouse extends ChangeNotifier {
 
   void _onGyro(GyroscopeEvent e) {
     if (!_active) return;
+    _samples++;
     final now = e.timestamp;
     final last = _lastTs;
     _lastTs = now;
@@ -110,6 +171,7 @@ class AirMouse extends ChangeNotifier {
     final (ix, iy) = _filter.take();
     if (ix == 0 && iy == 0) return;
     _lastSend = now;
+    _pxWindow += (ix.abs() + iy.abs()).toDouble();
     unawaited(HidService.instance.moveRaw(ix, iy));
   }
 

@@ -16,8 +16,8 @@ class AppSettings extends ChangeNotifier {
   static const _kAirArrowColor = 'air.arrowColor';
   static const _kAirArrowSize = 'air.arrowSize';
 
-  /// 单指按住不动多久触发「长按动作」（毫秒）
-  int _longPressMs = 700;
+  /// 单指按住不动多久触发「长按动作」（毫秒）。默认 500ms，范围 100~2000，步进 100。
+  int _longPressMs = 500;
   int get longPressMs => _longPressMs;
 
   // ------------------------------------------------------------ 触控板手势
@@ -80,7 +80,7 @@ class AppSettings extends ChangeNotifier {
   Future<void> load() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      _longPressMs = sp.getInt(_kLongPressMs) ?? 700;
+      _longPressMs = sp.getInt(_kLongPressMs) ?? 500;
       _twoFingerClick = sp.getString(_kTwoFinger) ?? 'off';
       _threeFingerClick = sp.getString(_kThreeFinger) ?? 'off';
       _longPressAction = sp.getString(_kLongPressAction) ?? 'right';
@@ -93,7 +93,7 @@ class AppSettings extends ChangeNotifier {
     } catch (_) {
       // 读取失败就用默认值，不影响功能
     }
-    _longPressMs = _longPressMs.clamp(500, 5000);
+    _longPressMs = _longPressMs.clamp(100, 2000);
     _loaded = true;
     notifyListeners();
   }
@@ -129,7 +129,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> setLongPressMs(int ms) async {
-    final v = ms.clamp(500, 5000);
+    final v = ms.clamp(100, 2000);
     if (v == _longPressMs) return;
     _longPressMs = v;
     notifyListeners();

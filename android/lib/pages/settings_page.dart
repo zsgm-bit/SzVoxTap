@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../services/air_mouse.dart';
 import '../services/app_settings.dart';
 import '../services/audio_service.dart';
 import '../services/ble_service.dart';
@@ -22,6 +23,9 @@ class _SettingsPageState extends State<SettingsPage> {
   final _settings = AppSettings.instance;
   final _portController = TextEditingController();
   final _codeController = TextEditingController();
+
+  /// USB / Wi-Fi 都走 TCP，这里记住用户点的是哪一个（否则两张卡片会同时高亮）
+  String _tcpPick = 'usb';
 
   @override
   void initState() {
@@ -106,18 +110,37 @@ class _SettingsPageState extends State<SettingsPage> {
             child: AnimatedBuilder(
               animation: Listenable.merge([_transport, hid, ble]),
               builder: (context, _) {
+                // 真实链路优先级：TCP（USB/Wi-Fi）> 蓝牙 HID > BLE
+                final tcpOn = _transport.tcpConnected;
+                final usb = tcpOn && (_transport.tcpMode ?? '') == 'usb';
+                final btOn = hid.channel == 'bt' || ble.connected;
+                final connected = tcpOn || btOn;
                 final error = _transport.tcpError;
-                final connected = _transport.tcpConnected ||
-                    ble.connected || hid.hostConnected;
                 final color = error != null
                     ? const Color(0xFFE85D5D)
-                    : (connected ? const Color(0xFF00B578) : const Color(0xFF6E7686));
+                    : (connected
+                        ? const Color(0xFF00B578)
+                        : const Color(0xFF6E7686));
                 final title = error ??
                     (!connected
                         ? '当前未连接电脑'
-                        : _transport.tcpAddress != null
-                            ? '${_transport.tcpMode ?? 'TCP'} · ${_transport.tcpAddress}'
-                            : (hid.hostConnected ? '蓝牙 HID 已连接' : 'BLE 已连接'));
+                        : usb
+                            ? 'USB 直连 · ${_transport.tcpAddress ?? ''}'
+                            : tcpOn
+                                ? 'Wi-Fi 直连 · ${_transport.tcpAddress ?? ''}'
+                                : hid.channel == 'bt'
+                                    ? '蓝牙 HID 已连接'
+                                    : '蓝牙 BLE 已连接');
+                // 通道/链路明细：合并了原「设备状态」的信息
+                final channelText = usb
+                    ? 'USB（adb reverse / USB 网络）'
+                    : tcpOn
+                        ? 'Wi-Fi（同一局域网）'
+                        : hid.channel == 'bt'
+                            ? '蓝牙 HID'
+                            : btOn
+                                ? '蓝牙 BLE'
+                                : '无';
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -149,7 +172,41 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
-                    const _Hint('状态每 0.7 秒从原生层同步，扫码/重连后即时刷新。'),
+                    const SizedBox(height: 10),
+                    _InfoRow(label: '通道', value: channelText),
+                    _InfoRow(
+                      label: '输入',
+                      value: hid.ready
+                          ? '${hid.message}（${hid.channel}）'
+                          : '未就绪 · ${hid.message}',
+                    ),
+                    _InfoRow(label: 'BLE', value: ble.message),
+                    if (_transport.tcpAddress != null)
+                      _InfoRow(label: '远端', value: _transport.tcpAddress!),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => NativeBridge.instance
+                                .invoke<void>('system.bluetooth')
+                                .catchError((_) {}),
+                            child: const Text('系统蓝牙'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => NativeBridge.instance
+                                .hidRegister()
+                                .catchError((_) => false),
+                            child: const Text('注册 HID'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const _Hint('状态每 0.7 秒从原生层同步。首次用蓝牙：先在系统蓝牙里与电脑配对一次'
+                        '（电脑出现「输入设备」即成功），再回来点「注册 HID」。'),
                   ],
                 );
               },
@@ -158,45 +215,89 @@ class _SettingsPageState extends State<SettingsPage> {
           const _SectionTitle('连接方式', icon: Icons.wifi_rounded),
           _Card(
             child: AnimatedBuilder(
-              animation: Listenable.merge([ble, _transport]),
-              builder: (context, _) => Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _TransportCard(
-                          active: _transport.transport == Transport.ble,
-                          icon: Icons.bluetooth,
-                          title: '蓝牙 BLE',
-                          subtitle: 'HID + BLE GATT',
-                          accent: const Color(0xFF2D6BFF),
-                          onTap: () async {
-                            await _transport.select(Transport.ble);
-                            setState(() {});
-                          },
+              animation: Listenable.merge([ble, hid, _transport]),
+              builder: (context, _) {
+                final tcpOn = _transport.tcpConnected;
+                final usbLive = tcpOn && (_transport.tcpMode ?? '') == 'usb';
+                final wifiLive = tcpOn && !usbLive;
+                final btLive = ble.connected || hid.channel == 'bt';
+                // 已连上时以真实链路为准，未连上时用用户最近点选的那个
+                final pick = tcpOn ? (usbLive ? 'usb' : 'wifi') : _tcpPick;
+                // 高亮优先级：真实连接 > 用户选择。否则会出现「明明连着 USB，
+                // 却因为 transport 默认是 ble 而把蓝牙卡片点亮」的错位。
+                final btActive = btLive ||
+                    (!tcpOn && _transport.transport == Transport.ble);
+                final usbActive = usbLive ||
+                    (!tcpOn && !btLive &&
+                        _transport.transport == Transport.tcp &&
+                        pick == 'usb');
+                final wifiActive = wifiLive ||
+                    (!tcpOn && !btLive &&
+                        _transport.transport == Transport.tcp &&
+                        pick == 'wifi');
+                return Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _TransportCard(
+                            active: btActive,
+                            live: btLive,
+                            icon: Icons.bluetooth,
+                            title: '蓝牙',
+                            subtitle: 'HID + BLE',
+                            accent: const Color(0xFF2D6BFF),
+                            onTap: () async {
+                              await _transport.select(Transport.ble);
+                              setState(() {});
+                            },
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _TransportCard(
-                          active: _transport.transport == Transport.tcp,
-                          icon: Icons.wifi_tethering,
-                          title: 'IP 直连',
-                          subtitle: 'WiFi / USB / 公网',
-                          accent: const Color(0xFF00B578),
-                          onTap: () async {
-                            await _transport.select(Transport.tcp);
-                            await Future.delayed(
-                                const Duration(milliseconds: 300));
-                            if (mounted) setState(() {});
-                          },
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _TransportCard(
+                            active: usbActive,
+                            live: usbLive,
+                            icon: Icons.usb,
+                            title: 'USB',
+                            subtitle: '数据线',
+                            accent: const Color(0xFF00B578),
+                            onTap: () async {
+                              _tcpPick = 'usb';
+                              await _transport.select(Transport.tcp);
+                              await Future.delayed(
+                                  const Duration(milliseconds: 300));
+                              if (mounted) setState(() {});
+                            },
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (_transport.transport == Transport.tcp) _tcpPanel(),
-                ],
-              ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _TransportCard(
+                            active: wifiActive,
+                            live: wifiLive,
+                            icon: Icons.wifi_tethering,
+                            title: 'Wi-Fi',
+                            subtitle: '同一局域网',
+                            accent: const Color(0xFFB98CFF),
+                            onTap: () async {
+                              _tcpPick = 'wifi';
+                              await _transport.select(Transport.tcp);
+                              await Future.delayed(
+                                  const Duration(milliseconds: 300));
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const _Hint('上方卡片显示的是「当前选中的方式」，绿点表示这条链路真的连着。'
+                        'USB 与 Wi-Fi 都走连接码：USB 用电脑端的「USB 连接码」，'
+                        'Wi-Fi 用「局域网连接码」。'),
+                    if (_transport.transport == Transport.tcp) _tcpPanel(),
+                  ],
+                );
+              },
             ),
           ),
 
@@ -239,12 +340,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   _SliderRow(
                     label: '长按右键',
-                    value: _settings.longPressMs / 1000.0,
-                    min: 0.5,
-                    max: 5.0,
-                    display: '${(_settings.longPressMs / 1000.0).toStringAsFixed(1)}s',
-                    onChanged: (v) =>
-                        _settings.setLongPressMs((v * 1000).round()),
+                    value: _settings.longPressMs.toDouble(),
+                    min: 100,
+                    max: 2000,
+                    display: '${_settings.longPressMs}ms',
+                    // 每 100ms 一档，避免拖动时数值乱跳
+                    onChanged: (v) => _settings
+                        .setLongPressMs((v / 100).round() * 100),
                   ),
                   _ChoiceRow(
                     label: '长按动作',
@@ -289,78 +391,57 @@ class _SettingsPageState extends State<SettingsPage> {
           const _SectionTitle('飞鼠', icon: Icons.air_rounded),
           _Card(
             child: AnimatedBuilder(
-              animation: _settings,
-              builder: (context, _) => Column(
-                children: [
-                  _SliderRow(
-                    label: '灵敏度',
-                    value: _settings.airSensitivity,
-                    min: 1.0, max: 6.0,
-                    display: '${_settings.airSensitivity.toStringAsFixed(1)}x',
-                    onChanged: _settings.setAirSensitivity,
-                  ),
-                  _SliderRow(
-                    label: '平滑',
-                    value: _settings.airSmoothing,
-                    min: 0.0, max: 0.9,
-                    display: _settings.airSmoothing.toStringAsFixed(2),
-                    onChanged: _settings.setAirSmoothing,
-                  ),
-                  _SwitchRow(
-                    label: '上下反向',
-                    value: _settings.airInvertY,
-                    onChanged: _settings.setAirInvertY,
-                  ),
-                  _ColorRow(
-                    label: '箭头颜色',
-                    color: Color(_settings.airArrowColor),
-                    onPick: (c) => _settings.setAirArrow(
-                      c.toARGB32(), _settings.airArrowSize),
-                  ),
-                  const _Hint('参考 GitHub Siddz-17/AirMouse：动态零偏 + 连续死区 + '
-                      '自适应平滑 + 弹道曲线，转手腕即可在全屏范围移动光标。'),
-                ],
-              ),
+              animation: Listenable.merge([_settings, AirMouse.instance]),
+              builder: (context, _) {
+                final air = AirMouse.instance;
+                return Column(
+                  children: [
+                    _InfoRow(label: '状态', value: air.statusText),
+                    _SwitchRow(
+                      label: '开启飞鼠',
+                      value: air.active,
+                      onChanged: (v) => v ? air.start() : air.stop(),
+                    ),
+                    _SliderRow(
+                      label: '灵敏度',
+                      value: _settings.airSensitivity,
+                      min: 1.0, max: 6.0,
+                      display: '${_settings.airSensitivity.toStringAsFixed(1)}x',
+                      onChanged: _settings.setAirSensitivity,
+                    ),
+                    _SliderRow(
+                      label: '平滑',
+                      value: _settings.airSmoothing,
+                      min: 0.0, max: 0.9,
+                      display: _settings.airSmoothing.toStringAsFixed(2),
+                      onChanged: _settings.setAirSmoothing,
+                    ),
+                    _SliderRow(
+                      label: '箭头大小',
+                      value: _settings.airArrowSize,
+                      min: 12, max: 56,
+                      display: _settings.airArrowSize.toStringAsFixed(0),
+                      onChanged: (v) => _settings.setAirArrow(
+                          _settings.airArrowColor, v),
+                    ),
+                    _SwitchRow(
+                      label: '上下反向',
+                      value: _settings.airInvertY,
+                      onChanged: _settings.setAirInvertY,
+                    ),
+                    _ColorRow(
+                      label: '箭头颜色',
+                      color: Color(_settings.airArrowColor),
+                      onPick: (c) => _settings.setAirArrow(
+                        c.toARGB32(), _settings.airArrowSize),
+                    ),
+                    const _Hint('箭头颜色/大小会实时作用到触控板右上角的指示箭头。'
+                        '灵敏度不够就调大；觉得飘就把「平滑」调大。'),
+                  ],
+                );
+              },
             ),
           ),
-          const _SectionTitle('设备状态', icon: Icons.memory_rounded),
-          _Card(
-            child: AnimatedBuilder(
-              animation: Listenable.merge([ble, hid]),
-              builder: (context, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _InfoRow(label: 'BLE', value: ble.message),
-                  _InfoRow(label: 'HID', value: hid.message),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => NativeBridge.instance
-                              .invoke<void>('system.bluetooth')
-                              .catchError((_) {}),
-                          child: const Text('打开系统蓝牙'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => NativeBridge.instance
-                              .hidRegister()
-                              .catchError((_) => false),
-                          child: const Text('注册 HID'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const _Hint('首次使用：先在系统蓝牙里与电脑配对一次'
-                      '（电脑出现「输入设备」即成功），再回到 App 注册 HID。'),
-                ],
-              ),
-            ),
-          ),
-
           const _SectionTitle('关于', icon: Icons.info_outline_rounded),
           _Card(
             child: Column(
@@ -485,22 +566,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const _Hint('电脑端启动 voxtap-win 后，终端/窗口里会显示连接码或二维码；'
               '扫码即可直连。USB 直连请用「USB 连接码」那一条。'),
-          if (_transport.tcpAddress != null) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const _FieldLabel('远端'),
-                const SizedBox(width: 6),
-                SelectableText(
-                  _transport.tcpAddress!,
-                  style: const TextStyle(
-                      fontSize: 13,
-                      color: Color(0xFF00B578),
-                      fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-          ],
         ],
       ),
     );
@@ -833,9 +898,15 @@ class _TransportCard extends StatelessWidget {
     required this.subtitle,
     required this.accent,
     required this.onTap,
+    this.live = false,
   });
 
+  /// 用户当前选中的传输方式
   final bool active;
+
+  /// 这条链路此刻是否真的连着（由真实连接状态驱动，不由用户选择决定）
+  final bool live;
+
   final IconData icon;
   final String title;
   final String subtitle;
@@ -848,30 +919,56 @@ class _TransportCard extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
         decoration: BoxDecoration(
           color: active
               ? accent.withValues(alpha: 0.15)
               : const Color(0xFF0D0F13),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: active ? accent : const Color(0xFF23272F),
-            width: active ? 2 : 1,
+            color: live
+                ? const Color(0xFF00B578)
+                : (active ? accent : const Color(0xFF23272F)),
+            width: (live || active) ? 2 : 1,
           ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 20, color: active ? accent : const Color(0xFF7A8290)),
+            Row(
+              children: [
+                Icon(icon, size: 18, color: active ? accent : const Color(0xFF7A8290)),
+                const Spacer(),
+                // 实时连接指示：绿点 = 这条链路真的连着
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: live
+                        ? const Color(0xFF00B578)
+                        : const Color(0xFF2A2F3A),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             Text(title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: active ? const Color(0xFFE4E9F2) : const Color(0xFFB9C1CE))),
             const SizedBox(height: 2),
-            Text(subtitle,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF6E7686))),
+            Text(live ? '已连接' : subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 10,
+                    color: live
+                        ? const Color(0xFF00B578)
+                        : const Color(0xFF6E7686))),
           ],
         ),
       ),

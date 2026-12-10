@@ -276,6 +276,16 @@ class VoxTapChannel(
                 result.success(null)
             }
 
+            // 保活：连接期间挂前台服务 + 部分唤醒锁，避免息屏后链路被系统掐掉
+            "keepalive.start" -> {
+                result.success(KeepAliveService.start(activity))
+            }
+
+            "keepalive.stop" -> {
+                KeepAliveService.stop(activity)
+                result.success(true)
+            }
+
             else -> result.notImplemented()
         }
     }
