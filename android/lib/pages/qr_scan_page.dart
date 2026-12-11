@@ -24,7 +24,6 @@ class _QrScanPageState extends State<QrScanPage> {
 
   bool _handled = false;
   bool _torchOn = false;
-  bool _started = false;
 
   @override
   void initState() {
@@ -37,7 +36,6 @@ class _QrScanPageState extends State<QrScanPage> {
     if (!mounted) return;
     try {
       await _controller.start();
-      _started = true;
       debugPrint('scan: camera started');
       if (mounted) setState(() {});
     } catch (e) {
@@ -46,8 +44,7 @@ class _QrScanPageState extends State<QrScanPage> {
       if (!mounted) return;
       try {
         await _controller.start();
-        _started = true;
-        if (mounted) setState(() {});
+          if (mounted) setState(() {});
       } catch (e2) {
         debugPrint('scan: camera retry failed -> $e2');
       }
@@ -136,70 +133,62 @@ class _QrScanPageState extends State<QrScanPage> {
             ),
           ),
 
-          // 顶部：关闭 / 补光
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded,
-                          color: Colors.white, size: 26),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: Icon(
-                        _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                      onPressed: () async {
-                        if (!_controller.value.isInitialized) return;
-                        try {
-                          await _controller.toggleTorch();
-                          if (mounted) setState(() => _torchOn = !_torchOn);
-                        } catch (_) {}
-                      },
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.cameraswitch_rounded,
-                          color: Colors.white, size: 24),
-                      onPressed: () async {
-                        if (!_controller.value.isInitialized) return;
-                        try {
-                          await _controller.switchCamera();
-                        } catch (_) {}
-                      },
-                    ),
-                  ],
+          // 中央：四角绿色扫码框 + 提示（原型 05 的结构）
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 180,
+                  height: 180,
+                  child: Stack(
+                    children: [
+                      _corner(Alignment.topLeft, true, true),
+                      _corner(Alignment.topRight, true, false),
+                      _corner(Alignment.bottomLeft, false, true),
+                      _corner(Alignment.bottomRight, false, false),
+                    ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 20),
+                const Text(
+                  '将电脑端二维码放入框内，自动识别连接',
+                  style: TextStyle(color: Color(0xFF8A93A3), fontSize: 11.5),
+                ),
+              ],
             ),
           ),
 
-          // 底部提示
+          // 底部：补光 / 关闭（长按补光切换摄像头）
           Positioned(
             bottom: 36,
             left: 0,
             right: 0,
-            child: Center(
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(20),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _RoundAction(
+                  icon: _torchOn ? Icons.flash_on_rounded : Icons.tips_and_updates_outlined,
+                  onTap: () async {
+                    if (!_controller.value.isInitialized) return;
+                    try {
+                      await _controller.toggleTorch();
+                      if (mounted) setState(() => _torchOn = !_torchOn);
+                    } catch (_) {}
+                  },
+                  onLongPress: () async {
+                    if (!_controller.value.isInitialized) return;
+                    try {
+                      await _controller.switchCamera();
+                    } catch (_) {}
+                  },
                 ),
-                child: const Text(
-                  '对准电脑屏幕上的二维码，自动连接',
-                  style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                const SizedBox(width: 24),
+                _RoundAction(
+                  icon: Icons.close_rounded,
+                  onTap: () => Navigator.of(context).pop(),
                 ),
-              ),
+              ],
             ),
           ),
 
@@ -219,6 +208,50 @@ class _QrScanPageState extends State<QrScanPage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+Widget _corner(Alignment alignment, bool top, bool left) {
+  return Align(
+    alignment: alignment,
+    child: Container(
+      width: 30,
+      height: 30,
+      decoration: BoxDecoration(
+        border: Border(
+          top: top ? const BorderSide(color: Color(0xFF26B36B), width: 2) : BorderSide.none,
+          bottom: !top ? const BorderSide(color: Color(0xFF26B36B), width: 2) : BorderSide.none,
+          left: left ? const BorderSide(color: Color(0xFF26B36B), width: 2) : BorderSide.none,
+          right: !left ? const BorderSide(color: Color(0xFF26B36B), width: 2) : BorderSide.none,
+        ),
+      ),
+    ),
+  );
+}
+
+class _RoundAction extends StatelessWidget {
+  const _RoundAction({required this.icon, required this.onTap, this.onLongPress});
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Container(
+        width: 46,
+        height: 46,
+        decoration: BoxDecoration(
+          color: const Color(0xFF171B22),
+          shape: BoxShape.circle,
+          border: Border.all(color: const Color(0xFF2A2F3A)),
+        ),
+        child: Icon(icon, size: 20, color: const Color(0xFF9AA3B2)),
       ),
     );
   }

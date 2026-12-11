@@ -17,6 +17,7 @@ class ChatInputBar extends StatefulWidget {
 class _ChatInputBarState extends State<ChatInputBar> {
   final _controller = TextEditingController();
   bool _sending = false;
+  bool _textMode = false;
 
   @override
   void dispose() {
@@ -49,19 +50,37 @@ class _ChatInputBarState extends State<ChatInputBar> {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Expanded(
+        GestureDetector(
+          onTap: () => setState(() => _textMode = !_textMode),
           child: Container(
+            width: 46,
             height: 46,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
               color: const Color(0xFF1A1F27),
-              borderRadius: BorderRadius.circular(23),
+              shape: BoxShape.circle,
               border: Border.all(color: const Color(0xFF2C323D)),
             ),
-            child: Center(
+            child: Icon(
+              _textMode ? Icons.mic_none_rounded : Icons.keyboard_outlined,
+              size: 20,
+              color: const Color(0xFF9AA3B2),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (_textMode)
+          Expanded(
+            child: Container(
+              height: 46,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1A1F27),
+                borderRadius: BorderRadius.circular(3),
+                border: Border.all(color: const Color(0xFF2C323D)),
+              ),
               child: TextField(
                 controller: _controller,
-                style: const TextStyle(fontSize: 14, color: Color(0xFFD5DBE5)),
+                style: const TextStyle(fontSize: 13, color: Color(0xFFD5DBE5)),
                 textAlignVertical: TextAlignVertical.center,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => _send(),
@@ -69,16 +88,17 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   isDense: true,
                   border: InputBorder.none,
                   hintText: '输入文字，发送到电脑…',
-                  hintStyle: TextStyle(fontSize: 14, color: Color(0xFF5E6675)),
+                  hintStyle: TextStyle(fontSize: 13, color: Color(0xFF5E6675)),
                 ),
               ),
             ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        const _MicButton(),
-        const SizedBox(width: 8),
-        _SendButton(busy: _sending, onTap: _send),
+          )
+        else
+          const Expanded(child: _MicButton()),
+        if (_textMode) ...[
+          const SizedBox(width: 8),
+          _SendButton(busy: _sending, onTap: _send),
+        ],
       ],
     );
   }
@@ -205,25 +225,31 @@ class _MicButtonState extends State<_MicButton> {
         final border = locked
             ? const Color(0xFFFF9AA0)
             : (recording ? const Color(0xFF7BE0AE) : const Color(0xFF2C323D));
+        final label = locked
+            ? '锁定中 · 点一下结束'
+            : (recording ? '松手发送…' : '按住 说话');
         return GestureDetector(
           onTapDown: (_) => _down(),
           onTapUp: (_) => _up(),
           onTapCancel: _cancel,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
-            width: 46,
+            width: double.infinity,
             height: 46,
             decoration: BoxDecoration(
               color: bg,
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(3),
               border: Border.all(color: border),
             ),
-            child: Icon(
-              locked
-                  ? Icons.mic
-                  : (recording ? Icons.stop_rounded : Icons.mic_none_rounded),
-              color: active ? Colors.white : const Color(0xFF9AA3B2),
-              size: 22,
+            child: Center(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? Colors.white : const Color(0xFF6E7686),
+                ),
+              ),
             ),
           ),
         );

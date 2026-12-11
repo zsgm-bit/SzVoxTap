@@ -41,11 +41,9 @@ class _ControlClusterState extends State<ControlCluster> {
       final dpad = (w * 0.55).clamp(180.0, 300.0);
       // 侧键列宽：吃掉剩余宽度平分，下限 64、上限 120
       final sideW = ((w - dpad - gap * 2) / 2).clamp(64.0, 120.0);
-      // 侧键是横向长方形（宽:高 ≈ 1.6:1）——原来按圆盘高度三等分成高瘦方块，
-      // 手指按上去像在点竖条，视觉上也和圆盘不协调。
-      final keyH = sideW / 1.6;
-      // 三键 + 两个间隙 = 整列高度，整列在圆盘高度里居中
-      final colH = keyH * 3 + gap * 2;
+      // 每侧 4 个文字键，高度按圆盘均分：4*46 + 3*8 ≈ 208，与 206 圆盘齐平。
+      final keyH = ((dpad - gap * 3) / 4).clamp(36.0, 52.0);
+      final colH = keyH * 4 + gap * 3;
 
       Widget sideCol(List<Widget> keys) => SizedBox(
             width: sideW,
@@ -60,50 +58,21 @@ class _ControlClusterState extends State<ControlCluster> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          // 左列：主页 / Fn / 空格
+          // 左列：Home / Cus1 / Fn / Space
           sideCol([
-            _SideKey(
-              macroId: 'home',
-              icon: Icons.home_outlined,
-              width: sideW,
-              height: keyH,
-            ),
-            _SideKey(
-              label: 'Fn',
-              active: _fn,
-              onTap: _toggleFn,
-              width: sideW,
-              height: keyH,
-            ),
-            _SideKey(
-              macroId: 'space',
-              icon: Icons.space_bar_rounded,
-              width: sideW,
-              height: keyH,
-            ),
+            _SideKey(label: 'Home', macroId: 'home', width: sideW, height: keyH),
+            _SideKey(label: 'Cus1', macroId: 'custom1', width: sideW, height: keyH),
+            _SideKey(label: 'Fn', active: _fn, onTap: _toggleFn, width: sideW, height: keyH),
+            _SideKey(label: 'Space', macroId: 'space', width: sideW, height: keyH),
           ]),
           // 中间：圆形方向键
           MacDpad(fnActive: _fn, size: dpad),
-          // 右列：退出 / 自定义 3 / 自定义 2
+          // 右列：Esc/Del / Cus2 / P/P / Tab
           sideCol([
-            _SideKey(
-              macroId: 'esc',
-              icon: Icons.exit_to_app_rounded,
-              width: sideW,
-              height: keyH,
-            ),
-            _SideKey(
-              macroId: 'custom3',
-              icon: Icons.bolt_rounded,
-              width: sideW,
-              height: keyH,
-            ),
-            _SideKey(
-              macroId: 'custom2',
-              icon: Icons.star_border_rounded,
-              width: sideW,
-              height: keyH,
-            ),
+            _SideKey(label: 'Esc/Del', macroId: 'esc', width: sideW, height: keyH),
+            _SideKey(label: 'Cus2', macroId: 'custom2', width: sideW, height: keyH),
+            _SideKey(label: 'P/P', macroId: 'custom3', width: sideW, height: keyH),
+            _SideKey(label: 'Tab', macroId: 'tab', width: sideW, height: keyH),
           ]),
         ],
       );
@@ -114,7 +83,6 @@ class _ControlClusterState extends State<ControlCluster> {
 class _SideKey extends StatefulWidget {
   const _SideKey({
     this.macroId,
-    this.icon,
     this.label,
     this.active = false,
     this.onTap,
@@ -124,8 +92,6 @@ class _SideKey extends StatefulWidget {
 
   /// 发给电脑的宏名（Fn 这种纯本地键传 null）
   final String? macroId;
-  final IconData? icon;
-
   /// 有 label 时不显示图标（Fn 这类需要文字标识的键）
   final String? label;
   final bool active;
@@ -149,9 +115,8 @@ class _SideKeyState extends State<_SideKey> {
     final color = _down
         ? Colors.white
         : (widget.active ? _accent : const Color(0xFF9AA3B2));
-    // 字号/图标随按键高度缩放
-    final iconSize = (widget.height * 0.46).clamp(22.0, 34.0);
-    final fontSize = (widget.height * 0.34).clamp(16.0, 24.0);
+    // 文字键字号随按键高度缩放
+    final fontSize = (widget.height * 0.24).clamp(11.0, 13.0);
     return AnimatedContainer(
       duration: const Duration(milliseconds: 90),
       width: widget.width,
@@ -162,7 +127,7 @@ class _SideKeyState extends State<_SideKey> {
             : (widget.active
                 ? _accent.withValues(alpha: 0.18)
                 : const Color(0xFF1A1F27)),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(15),
         border: Border.all(
           color: _down || widget.active ? _accent : const Color(0xFF2A2F3A),
           width: _down ? 2 : (widget.active ? 1.6 : 1),
@@ -172,17 +137,15 @@ class _SideKeyState extends State<_SideKey> {
             : null,
       ),
       child: Center(
-        child: widget.label != null
-            ? Text(
-                widget.label!,
-                style: TextStyle(
-                  fontSize: fontSize,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                  color: color,
-                ),
-              )
-            : Icon(widget.icon, size: iconSize, color: color),
+        child: Text(
+          widget.label ?? '',
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.2,
+            color: color,
+          ),
+        ),
       ),
     );
   }

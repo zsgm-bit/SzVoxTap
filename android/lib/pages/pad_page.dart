@@ -58,7 +58,7 @@ class _PadPageState extends State<PadPage> {
         title: const _LogoText(),
         actions: [
           // HID 开关（默认开）
-          _HidToggle(),
+          const _ModeToggle(),
           const _AirMouseToggle(),
           IconButton(
             tooltip: '设置',
@@ -176,60 +176,41 @@ class _SplitHandle extends StatelessWidget {
   }
 }
 
-class _HidToggle extends StatelessWidget {
-  const _HidToggle();
+class _ModeToggle extends StatelessWidget {
+  const _ModeToggle();
 
   @override
   Widget build(BuildContext context) {
+    final air = AirMouse.instance;
     final hid = HidService.instance;
     return AnimatedBuilder(
-      animation: hid,
+      animation: Listenable.merge([air, hid]),
       builder: (context, _) {
-        final on = hid.enabled;
-        // 胶囊只表示「现在能不能用」：用户开着 HID 但链路没通时必须显示灰色，
-        // 否则断连后绿点还在亮，看上去像还连着。
-        final live = hid.channel != 'none';
-        final color = on && live
+        // 原型顶栏是「模式切换」：触控 / 飞鼠，而不是 HID 开关。
+        // 点一下回到触控（关飞鼠）；长按才切 HID 总开关，避免占一个胶囊。
+        final on = !air.active;
+        final color = on
             ? const Color(0xFF26B36B)
-            : const Color(0xFF5E6675);
-        // 鼠标图标已在胶囊内，文字只留 HID：整块读作「鼠标 + HID」，点一下就是开关
-        final label = !on
-            ? 'HID 关'
-            : hid.channel == 'bt'
-                ? 'HID 蓝牙'
-                : hid.channel == 'tcp'
-                    ? 'HID'
-                    : 'HID 待连';
+            : const Color(0xFF6E7686);
+        final label = hid.enabled ? '触控' : '触控关';
         return GestureDetector(
-          onTap: () => hid.setEnabled(!on),
+          onTap: () {
+            if (air.active) air.stop();
+          },
+          onLongPress: () => hid.setEnabled(!hid.enabled),
           child: Container(
             margin: const EdgeInsets.only(right: 2),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
             decoration: BoxDecoration(
-              color: on && live
-                  ? const Color(0xFF26B36B).withValues(alpha: 0.18)
+              color: on
+                  ? const Color(0xFF26B36B).withValues(alpha: 0.12)
                   : const Color(0xFF171B22),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: on && live
-                    ? const Color(0xFF26B36B)
-                    : const Color(0xFF2A2F3A),
-              ),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: on ? color : const Color(0xFF2A2F3A)),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.mouse_outlined, size: 12, color: color),
-                const SizedBox(width: 3),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: color,
-                  ),
-                ),
-              ],
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
             ),
           ),
         );
@@ -497,8 +478,7 @@ class _ModeHint extends StatelessWidget {
         final lat = tcp.latencyMs;
         final latText = lat == null ? '延迟 --' : '延迟 $lat ms';
         return Text(
-          '${audio.mode.title} · ${audio.opusSupported ? "Opus 20ms" : "PCM 兜底"}'
-          ' · $latText',
+          '模式 3 · 音频流直传 · 20ms · $latText',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 11, color: Color(0xFF5E6675)),

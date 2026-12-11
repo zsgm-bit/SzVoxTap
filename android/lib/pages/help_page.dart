@@ -22,8 +22,8 @@ class HelpPage extends StatelessWidget {
         ),
         _Item(
           q: '连接码和配对 PIN 分别用在哪？',
-          a: '电脑端启动后会显示两种连接码：USB 连接码和局域网连接码，扫码或粘贴即可直连。\n\n'
-              'PIN 只在用浏览器扫码打开电脑端配对页时才需要输入；App 内扫码不需要。',
+          a: '电脑端只给一条通用连接码，里面同时带局域网与 USB 两个地址；扫码或粘贴后 App 自动选通道。\n\n'
+              'PIN 只在浏览器扫码打开配对页时需要输入；App 内扫码不需要。',
         ),
         _Item(
           q: 'HID 注册被拒绝怎么办？',
@@ -60,6 +60,12 @@ class HelpPage extends StatelessWidget {
               '设置 → 特色功能 → 关闭「传送门/识屏」。关掉之后在设置页打开对应开关即可。',
         ),
         _Item(
+          q: '两侧 8 个快捷键怎么定？',
+          a: '左排 Home · Cus1 · Fn · Space，右排 Esc/Del · Cus2 · P/P · Tab。'
+              'Cus1 / Cus2 是自定义位，单击、双击、长按的动作在电脑端「按键映射」里设置，'
+              '改完 App 连接后自动拉取。',
+        ),
+        _Item(
           q: '方向键中间的 Fn 是做什么的？',
           a: '点亮后四个方向变成多媒体键：上/下是音量加减，左/右是上一首/下一首。'
               '再点一次回到方向键。',
@@ -92,6 +98,11 @@ class HelpPage extends StatelessWidget {
       title: '飞鼠',
       icon: Icons.air_rounded,
       items: [
+        _Item(
+          q: '飞鼠怎么操控？',
+          a: '按住飞鼠操控区后晃动 / 倾斜手机移动光标，松手立即锁定；'
+              '三键条的点按仍然有效。',
+        ),
         _Item(
           q: '光标为什么会自己飘？',
           a: '陀螺仪静止时仍有 0.005~0.02 rad/s 的零偏，而光标位置是角速度的累加，'

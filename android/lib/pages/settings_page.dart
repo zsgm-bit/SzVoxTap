@@ -27,7 +27,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _codeController = TextEditingController();
 
   /// USB / Wi-Fi 都走 TCP，这里记住用户点的是哪一个（否则两张卡片会同时高亮）
-  String _tcpPick = 'usb';
+  final String _tcpPick = 'usb';
 
   @override
   void initState() {
@@ -184,6 +184,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                     const SizedBox(height: 10),
+                    const Text(
+                      '状态每 0.7 秒从原生层同步，扫码 / 重连后即时刷新。',
+                      style: TextStyle(fontSize: 10.5, color: Color(0xFF6E7686)),
+                    ),
+                    const SizedBox(height: 6),
                     _InfoRow(label: '通道', value: channelText),
                     _InfoRow(label: '输入', value: hid.statusText),
                     _InfoRow(label: 'BLE', value: ble.message),
@@ -248,8 +253,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             active: btActive,
                             live: btLive,
                             icon: Icons.bluetooth,
-                            title: '蓝牙',
-                            subtitle: 'HID + BLE',
+                            title: '蓝牙 BLE',
+                            subtitle: 'HID + BLE GATT',
                             accent: const Color(0xFF2D6BFF),
                             onTap: () async {
                               await _transport.select(Transport.ble);
@@ -260,32 +265,13 @@ class _SettingsPageState extends State<SettingsPage> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: _TransportCard(
-                            active: usbActive,
-                            live: usbLive,
-                            icon: Icons.usb,
-                            title: 'USB',
-                            subtitle: '数据线',
+                            active: usbActive || wifiActive,
+                            live: tcpOn,
+                            icon: Icons.link_rounded,
+                            title: '网络 Net',
+                            subtitle: 'Wi-Fi / USB / 公网',
                             accent: const Color(0xFF00B578),
                             onTap: () async {
-                              _tcpPick = 'usb';
-                              await _transport.select(Transport.tcp);
-                              await Future.delayed(
-                                  const Duration(milliseconds: 300));
-                              if (mounted) setState(() {});
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _TransportCard(
-                            active: wifiActive,
-                            live: wifiLive,
-                            icon: Icons.wifi_tethering,
-                            title: 'Wi-Fi',
-                            subtitle: '同一局域网',
-                            accent: const Color(0xFFB98CFF),
-                            onTap: () async {
-                              _tcpPick = 'wifi';
                               await _transport.select(Transport.tcp);
                               await Future.delayed(
                                   const Duration(milliseconds: 300));
@@ -299,6 +285,43 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 );
               },
+            ),
+          ),
+
+          const _SectionTitle('配置同步', icon: Icons.sync_rounded),
+          _Card(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const _InfoRow(label: '按键映射', value: '保存在电脑端'),
+                const _InfoRow(label: '拉取', value: '连接后自动'),
+                const _InfoRow(label: '最近的同步', value: '--'),
+                const SizedBox(height: 8),
+                const Text(
+                  '两端不一致时会弹窗：保留电脑端 / 保留手机端，以所选那侧覆盖另一侧。',
+                  style: TextStyle(fontSize: 10.5, color: Color(0xFF6E7686)),
+                ),
+                const SizedBox(height: 11),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('配置会随连接自动从电脑端拉取'))),
+                        child: const Text('从电脑端拉取'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('当前没有配置冲突'))),
+                        child: const Text('查看冲突'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
 

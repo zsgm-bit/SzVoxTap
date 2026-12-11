@@ -104,7 +104,7 @@ class _TouchpadState extends State<Touchpad> {
         return Container(
           decoration: BoxDecoration(
             color: const Color(0xFF15171C),
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: AirMouse.instance.active
                   ? const Color(0xFF2D6BFF).withValues(alpha: 0.4)
@@ -115,7 +115,7 @@ class _TouchpadState extends State<Touchpad> {
             ),
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(16),
             // 三键条放在卡片内部底部：手指落在按钮上时不会再被触控板的
             // Listener 当成「拖动/点按」，否则一次点击会同时产生左键和拖拽。
             child: Column(
@@ -233,12 +233,12 @@ class _TouchpadState extends State<Touchpad> {
                                         ? '飞鼠 · 操控中（松手锁定）'
                                         : '飞鼠操控区 · 按住移动')
                                     : !hid.enabled
-                                        ? '触控板 · 已关闭'
+                                        ? '触控 · 已关闭'
                                         : hid.channel == 'bt'
-                                            ? '触控板 · 蓝牙'
+                                            ? '触控 · 蓝牙'
                                             : hid.channel == 'tcp'
-                                                ? '触控板 · HID'
-                                                : '触控板 · 未连接',
+                                                ? '触控 · HID'
+                                                : '触控 · 未连接',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: hid.ready
@@ -263,7 +263,7 @@ class _TouchpadState extends State<Touchpad> {
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
-                                      '按住这里移动光标\n松手立即锁定',
+                                      '按住后晃动 / 倾斜手机\n移动光标，点按为点击',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         fontSize: 13,
