@@ -114,18 +114,29 @@ class _TouchpadState extends State<Touchpad> {
     return AnimatedBuilder(
       animation: Listenable.merge([hid, AirMouse.instance]),
       builder: (context, _) {
-        return Container(
+        // 飞鼠按住 = 整块触控板就是一颗大按钮：蓝色实底高亮 + 发光边框，
+        // 松手立刻回常态，给足「按住了 / 松开了」的强反馈。
+        final held = AirMouse.instance.armed;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
           decoration: BoxDecoration(
-            color: const Color(0xFF15171C),
+            color: held
+                ? const Color(0xFF1C3A6E)
+                : const Color(0xFF15171C),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: AirMouse.instance.active
-                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.4)
-                  : hid.ready
-                      ? const Color(0xFF26B36B).withValues(alpha: 0.4)
-                      : const Color(0xFF2A2F3A),
-              width: hid.ready || AirMouse.instance.active ? 1.5 : 1,
+              color: held
+                  ? const Color(0xFF7FA6FF)
+                  : AirMouse.instance.active
+                      ? const Color(0xFF2D6BFF).withValues(alpha: 0.4)
+                      : hid.ready
+                          ? const Color(0xFF26B36B).withValues(alpha: 0.4)
+                          : const Color(0xFF2A2F3A),
+              width: held || hid.ready || AirMouse.instance.active ? 2 : 1,
             ),
+            boxShadow: held
+                ? [const BoxShadow(color: Color(0x802D6BFF), blurRadius: 22)]
+                : null,
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(16),
@@ -302,8 +313,10 @@ class _TouchpadState extends State<Touchpad> {
                                     Icon(
                                       Icons.air_rounded,
                                       size: 44,
-                                      color: const Color(0xFF2D6BFF)
-                                          .withValues(alpha: 0.45),
+                                      color: held
+                                          ? Colors.white
+                                          : const Color(0xFF2D6BFF)
+                                              .withValues(alpha: 0.45),
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
@@ -312,8 +325,10 @@ class _TouchpadState extends State<Touchpad> {
                                       style: TextStyle(
                                         fontSize: 13,
                                         height: 1.5,
-                                        color: const Color(0xFF2D6BFF)
-                                            .withValues(alpha: 0.75),
+                                        color: held
+                                            ? Colors.white
+                                            : const Color(0xFF2D6BFF)
+                                                .withValues(alpha: 0.75),
                                       ),
                                     ),
                                   ],

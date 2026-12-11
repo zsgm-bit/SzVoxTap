@@ -258,19 +258,11 @@ class _StatusChips extends StatelessWidget {
                       ? color.withValues(alpha: 0.18)
                       : const Color(0xFF171B22),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: color),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
+                    Icon(Icons.computer, size: 12, color: color),
                     const SizedBox(width: 5),
                     Text(
                       label,
@@ -328,11 +320,6 @@ class _AirMouseToggle extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.air_rounded,
-                    size: 14,
-                    color:
-                        on ? const Color(0xFF7FA6FF) : const Color(0xFF6E7686)),
-                const SizedBox(width: 4),
                 Text(
                   '飞鼠',
                   style: TextStyle(

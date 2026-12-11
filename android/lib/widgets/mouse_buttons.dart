@@ -106,14 +106,20 @@ class _MouseButtonState extends State<_MouseButton> {
   Widget build(BuildContext context) {
     // 常态凸起：底色 #20252F + 顶部内高光 + 底部投影。
     // 按下凹陷：底色加深、整体下移 1px、阴影转内凹。
+    // 按下：高对比绿色实底 + 外发光，手指一眼能看到按中了哪个键
     final decoration = _down
         ? const BoxDecoration(
-            color: Color(0xFF171C24),
+            color: Color(0xFF26B36B),
             boxShadow: [
+              BoxShadow(
+                color: Color(0x8026B36B),
+                offset: Offset(0, 0),
+                blurRadius: 14,
+              ),
               BoxShadow(
                 color: Color(0x66000000),
                 offset: Offset(0, 2),
-                blurRadius: 5,
+                blurRadius: 4,
               ),
             ],
           )
