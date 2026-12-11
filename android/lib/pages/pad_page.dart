@@ -96,13 +96,15 @@ class _PadPageState extends State<PadPage> {
               const SizedBox(height: 40),
               const ChatInputBar(),
               const SizedBox(height: 6),
-              // 底栏：模式/编解码/延迟 + 电脑连接状态（原顶栏的 USB 胶囊挪到这里）
+              // 底栏（原型顺序）：未连接胶囊 | HID | 模式 3 · ...
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Flexible(child: _ModeHint()),
-                  const SizedBox(width: 10),
                   const _StatusChips(),
+                  SizedBox(width: 8),
+                  const _HidChip(),
+                  const SizedBox(width: 8),
+                  Flexible(child: _ModeHint()),
                 ],
               ),
             ],
@@ -261,7 +263,14 @@ class _StatusChips extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.computer, size: 12, color: color),
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
                     const SizedBox(width: 5),
                     Text(
                       label,
@@ -458,6 +467,30 @@ class _AirHint extends StatelessWidget {
                 style: const TextStyle(fontSize: 11, color: Color(0xFFE8C88A)),
               ),
             ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 底栏 HID 标签：原型里它是独立一段，不参与连接状态胶囊。
+class _HidChip extends StatelessWidget {
+  const _HidChip();
+
+  @override
+  Widget build(BuildContext context) {
+    final hid = HidService.instance;
+    return AnimatedBuilder(
+      animation: hid,
+      builder: (context, _) {
+        final on = hid.enabled;
+        return Text(
+          'HID',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: on ? const Color(0xFF8B94A3) : const Color(0xFF5E6675),
           ),
         );
       },

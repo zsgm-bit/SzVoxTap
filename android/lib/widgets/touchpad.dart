@@ -220,35 +220,64 @@ class _TouchpadState extends State<Touchpad> {
                                 width: 6,
                                 height: 6,
                                 decoration: BoxDecoration(
-                                  color: hid.ready
+                                  color: hid.enabled
                                       ? const Color(0xFF26B36B)
                                       : const Color(0xFF5E6675),
                                   shape: BoxShape.circle,
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                AirMouse.instance.active
-                                    ? (AirMouse.instance.armed
-                                        ? '飞鼠 · 操控中（松手锁定）'
-                                        : '飞鼠操控区 · 按住移动')
-                                    : !hid.enabled
-                                        ? '触控 · 已关闭'
-                                        : hid.channel == 'bt'
-                                            ? '触控 · 蓝牙'
-                                            : hid.channel == 'tcp'
-                                                ? '触控 · HID'
-                                                : '触控 · 未连接',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: hid.ready
-                                      ? const Color(0xFF6BE3A2)
-                                      : const Color(0xFF6E7686),
+                              RichText(
+                                text: TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: AirMouse.instance.active ? '飞鼠' : '触控',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: hid.enabled
+                                            ? const Color(0xFF6BE3A2)
+                                            : const Color(0xFF6E7686),
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: AirMouse.instance.active
+                                          ? (AirMouse.instance.armed
+                                              ? ' · 操控中（松手锁定）'
+                                              : ' · 按住移动')
+                                          : !hid.enabled
+                                              ? ' · 已关闭'
+                                              : hid.channel == 'bt'
+                                                  ? ' · 蓝牙'
+                                                  : hid.channel == 'tcp'
+                                                      ? ' · HID'
+                                                      : ' · 未连接',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF8B94A3),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
                         ),
+                        // 原型触控卡右上角的绿色光标点：触控态常驻，
+                        // 飞鼠态由 _CursorMap 接管真实光标位置。
+                        if (!AirMouse.instance.active)
+                          Positioned(
+                            right: 72,
+                            top: 48,
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFF26B36B),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
                         // 中心淡图标：飞鼠模式换成操控提示
                         Center(
                           child: AirMouse.instance.active

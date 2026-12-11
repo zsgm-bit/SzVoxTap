@@ -198,7 +198,7 @@ class _MacDpadState extends State<MacDpad> {
   double get _size => widget.size;
   // 单个方向键命中区 / 图标 / OK 字号，按圆盘直径等比缩放（基准 168）
   double get _hit => _size * 0.31;
-  double get _arrowIcon => _size * 0.18;
+  double get _arrowIcon => _size * 0.15;
   double get _okFont => _size * 0.10;
 
   /// 方向 → 实际发给电脑的宏名
@@ -221,13 +221,13 @@ class _MacDpadState extends State<MacDpad> {
     if (!widget.fnActive) {
       switch (dir) {
         case 'up':
-          return Icons.keyboard_arrow_up;
+          return Icons.arrow_upward_rounded;
         case 'down':
-          return Icons.keyboard_arrow_down;
+          return Icons.arrow_downward_rounded;
         case 'left':
-          return Icons.keyboard_arrow_left;
+          return Icons.arrow_back_rounded;
         default:
-          return Icons.keyboard_arrow_right;
+          return Icons.arrow_forward_rounded;
       }
     }
     switch (dir) {

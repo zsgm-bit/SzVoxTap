@@ -23,16 +23,23 @@ class MouseButtonBar extends StatelessWidget {
       animation: hid,
       builder: (context, _) {
         final enabled = hid.ready;
+        // 原型：三键条是卡片底部一整条浅色带，三项之间只有细分割线，
+        // 不是三颗独立胶囊按钮。
         return Opacity(
           opacity: enabled ? 1 : 0.45,
-          child: SizedBox(
-            height: 46,
+          child: Container(
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFF1C2028),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: const Color(0xFF2A2F3A)),
+            ),
             child: Row(
               children: [
                 Expanded(child: _MouseButton(name: 'left', label: '左键', icon: Icons.mouse)),
-                const SizedBox(width: 8),
+                const SizedBox(width: 1, height: 18, child: ColoredBox(color: Color(0xFF2A2F3A))),
                 Expanded(child: _MouseButton(name: 'middle', label: '中键', icon: Icons.ads_click)),
-                const SizedBox(width: 8),
+                const SizedBox(width: 1, height: 18, child: ColoredBox(color: Color(0xFF2A2F3A))),
                 Expanded(child: _MouseButton(name: 'right', label: '右键', icon: Icons.mouse_outlined)),
               ],
             ),
@@ -85,32 +92,23 @@ class _MouseButtonState extends State<_MouseButton> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 80),
         decoration: BoxDecoration(
-          color: _down
-              ? _accent.withValues(alpha: 0.32)
-              : const Color(0xFF1A1F27),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: _down ? _accent : const Color(0xFF2A2F3A),
-            width: _down ? 1.8 : 1,
-          ),
-          boxShadow: _down
-              ? [BoxShadow(color: _accent.withValues(alpha: 0.30), blurRadius: 12)]
-              : null,
+          color: _down ? _accent.withValues(alpha: 0.22) : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
               widget.icon,
-              size: 16,
+              size: 14,
               color: _down ? Colors.white : const Color(0xFF8B94A3),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Text(
               widget.label,
               style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
                 color: _down ? Colors.white : const Color(0xFF9AA3B2),
               ),
             ),
