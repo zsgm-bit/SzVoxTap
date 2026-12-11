@@ -42,6 +42,19 @@ class _TouchpadState extends State<Touchpad> {
   bool _claimed = false; // 长按已消费本次手势
   bool _airDown = false; // 本次按下落在飞鼠操控区（按下那一刻的模式）
 
+  // 移动轨迹：24ms 节流采样，绿点 0.6s 渐隐缩小后自动移除
+  final List<_Trail> _trails = <_Trail>[];
+  int _trailSeq = 0;
+  DateTime _lastTrailAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _addTrail(Offset pos) {
+    final now = DateTime.now();
+    if (now.difference(_lastTrailAt).inMilliseconds < 24) return;
+    _lastTrailAt = now;
+    final id = ++_trailSeq;
+    setState(() => _trails.add(_Trail(id: id, pos: pos)));
+  }
+
   static const _slop = 8.0;   // 超过这个位移就不算「点」
   static const _tapMs = 320;  // 点按最长时长
 
@@ -156,6 +169,8 @@ class _TouchpadState extends State<Touchpad> {
                       if (AirMouse.instance.active || AirMouse.instance.armed || _airDown) {
                         return;
                       }
+                      // 触控态滑动：记录绿色轨迹点（飞鼠/滚轮不画）
+                      if (_pos.length == 1) _addTrail(evt.localPosition);
                       final d = evt.localPosition - prev;
 
                       if (_pos.length >= 2) {
@@ -309,15 +324,50 @@ class _TouchpadState extends State<Touchpad> {
                                   color: Color(0xFF2C313A),
                                 ),
                         ),
+                        // 轨迹层：不参与命中测试，点按/拖拽照常落到 Listener
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: Stack(
+                              children: [
+                                for (final t in _trails)
+                                  Positioned(
+                                    key: ValueKey(t.id),
+                                    left: t.pos.dx - 5,
+                                    top: t.pos.dy - 5,
+                                    child: TweenAnimationBuilder<double>(
+                                      tween: Tween<double>(begin: 1, end: 0),
+                                      duration: const Duration(milliseconds: 600),
+                                      onEnd: () => setState(() => _trails
+                                          .removeWhere((x) => x.id == t.id)),
+                                      builder: (context, v, child) => Opacity(
+                                        opacity: 0.8 * v,
+                                        child: Transform.scale(
+                                          scale: 1 - 0.6 * v,
+                                          child: child,
+                                        ),
+                                      ),
+                                      child: const SizedBox(
+                                        width: 10,
+                                        height: 10,
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: Color(0xFF26B36B),
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
-                // 鼠标三键条（左/中/右）：在卡片内部，避开系统多指手势
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(10, 0, 10, 10),
-                  child: MouseButtonBar(),
-                ),
+                // 鼠标三键条：贴着卡片底边铺满，无内缩（原型一体成型）
+                const MouseButtonBar(),
               ],
             ),
           ),
@@ -325,4 +375,11 @@ class _TouchpadState extends State<Touchpad> {
       },
     );
   }
+}
+
+class _Trail {
+  const _Trail({required this.id, required this.pos});
+
+  final int id;
+  final Offset pos;
 }
