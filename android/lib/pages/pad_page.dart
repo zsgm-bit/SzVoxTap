@@ -80,7 +80,9 @@ class _PadPageState extends State<PadPage> {
                 child: Stack(
                   children: const [
                     Positioned.fill(child: Touchpad()),
-                    Positioned(right: 10, top: 10, child: _CursorMap()),
+                    // 光标预览窗落在操控区内部（标题行以下），
+                    // 避免按住时把蓝色反馈层的顶边切出一个缺口。
+                    Positioned(right: 10, top: 44, child: _CursorMap()),
                     Positioned(left: 10, top: 10, child: _AirHint()),
                   ],
                 ),
@@ -115,37 +117,23 @@ class _PadPageState extends State<PadPage> {
   }
 }
 
-/// 顶栏品牌字：sz + Vox(品牌绿) + Tap
+/// 顶栏品牌字：恢复默认文字色（原型 .brand = --ink）
 class _LogoText extends StatelessWidget {
   const _LogoText();
 
   @override
   Widget build(BuildContext context) {
-    const base = TextStyle(
-      fontSize: 16,
-      fontWeight: FontWeight.w700,
-      letterSpacing: 0.2,
-      color: Color(0xFFE4E9F2),
-    );
-    return const Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(text: 'sz', style: base),
-          TextSpan(
-            text: 'Vox',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.2,
-              color: Color(0xFF26B36B),
-            ),
-          ),
-          TextSpan(text: 'Tap', style: base),
-        ],
-      ),
+    return const Text(
+      'szVoxTap',
       maxLines: 1,
       softWrap: false,
       overflow: TextOverflow.fade,
+      style: TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.02,
+        color: Color(0xFFE4E9F2),
+      ),
     );
   }
 }
@@ -375,7 +363,10 @@ class _CursorMap extends StatelessWidget {
           width: _w,
           height: _h,
           decoration: BoxDecoration(
-            color: const Color(0xFF0B0D11).withValues(alpha: 0.78),
+            // 按住时融进蓝色操控区，避免深色方块压在蓝底上显得突兀
+            color: air.armed
+                ? const Color(0xFF16305C).withValues(alpha: 0.92)
+                : const Color(0xFF0B0D11).withValues(alpha: 0.78),
             borderRadius: BorderRadius.circular(9),
             border: Border.all(color: tint, width: edge ? 1.4 : 1),
           ),

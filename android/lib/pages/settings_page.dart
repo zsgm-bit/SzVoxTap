@@ -64,12 +64,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (code == null || !mounted) return;
     _codeController.text = code;
     setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('已连接电脑'),
-        backgroundColor: Color(0xFF00B578),
-      ),
-    );
+    // 扫码即连接：沿用粘贴连接码的同一条路径，避免只填框却提示“已连接”。
+    await _connectByCode();
   }
 
   Future<void> _connectByCode() async {
@@ -104,6 +100,11 @@ class _SettingsPageState extends State<SettingsPage> {
         elevation: 0,
         title: const Text('设置', style: TextStyle(fontSize: 17)),
         actions: [
+          IconButton(
+            tooltip: '扫码连接',
+            icon: const Icon(Icons.qr_code_scanner),
+            onPressed: _scan,
+          ),
           IconButton(
             tooltip: '帮助',
             icon: const Icon(Icons.help_outline_rounded),
@@ -399,6 +400,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     ],
                     onChanged: _settings.setThreeFingerClick,
                   ),
+                  _ChoiceRow(
+                    label: '面板反馈',
+                    value: _settings.panelFeedback,
+                    options: const [
+                      ('inset', '内缩圆角'),
+                      ('full', '铺满'),
+                    ],
+                    onChanged: _settings.setPanelFeedback,
+                  ),
                 ],
               ),
             ),
@@ -498,7 +508,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 _InfoRow(label: '产品', value: 'szVoxTap'),
                 _InfoRow(label: '版本', value: appVersion),
                 _InfoRow(label: '协议', value: 'VX v1'),
-                _InfoRow(label: '电脑端', value: 'voxtap-win（CLI / PyQt）'),
+                _InfoRow(label: '电脑端', value: 'voxtap-win'),
               ],
             ),
           ),
@@ -562,39 +572,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
               ),
-              const SizedBox(width: 8),
-              const Text('1024-65535',
-                  style: TextStyle(fontSize: 10, color: Color(0xFF5E6675))),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const _FieldLabel('连接码'),
-              const SizedBox(width: 6),
-              Expanded(
-                child: SizedBox(
-                  height: 34,
-                  child: TextField(
-                    controller: _codeController,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFD5DBE5)),
-                    decoration: _inputDeco(hint: 'szvoxtap://connect?host=...'),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              SizedBox(
-                height: 34,
-                width: 36,
-                child: IconButton(
-                  padding: EdgeInsets.zero,
-                  tooltip: '扫码连接',
-                  icon: const Icon(Icons.qr_code_scanner,
-                      size: 20, color: Color(0xFF00B578)),
-                  onPressed: _scan,
-                ),
-              ),
-              const SizedBox(width: 4),
+              const Spacer(),
               SizedBox(
                 height: 34,
                 child: ElevatedButton(
@@ -612,6 +590,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 34,
+            child: TextField(
+              controller: _codeController,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFD5DBE5)),
+              decoration: _inputDeco(hint: 'szvoxtap://connect?host=...'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '电脑端只显示一条通用连接码，扫码或粘贴后自动选通道；PIN 仅浏览器扫码时需输入。',
+            style: TextStyle(fontSize: 10.5, color: Color(0xFF6E7686)),
           ),
         ],
       ),
@@ -731,7 +723,7 @@ class _InfoRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 48,
+            width: 64,
             child: Text(label,
                 style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
           ),

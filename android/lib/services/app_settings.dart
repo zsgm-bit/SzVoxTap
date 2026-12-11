@@ -15,6 +15,7 @@ class AppSettings extends ChangeNotifier {
   static const _kAirInvertY = 'air.invertY';
   static const _kAirArrowColor = 'air.arrowColor';
   static const _kAirArrowSize = 'air.arrowSize';
+  static const _kPanelFeedback = 'ui.panelFeedback';
 
   /// 单指按住不动多久触发「长按动作」（毫秒）。默认 500ms，范围 100~2000，步进 100。
   int _longPressMs = 500;
@@ -54,6 +55,24 @@ class AppSettings extends ChangeNotifier {
   double _airArrowSize = 26;
   double get airArrowSize => _airArrowSize;
 
+  // ---------------------------------------------------------------- 界面
+  /// 触控 / 飞鼠面板按下时的蓝色反馈样式：
+  /// - `inset`：内缩圆角块 + 淡蓝描边（默认，留白更像一张卡片）
+  /// - `full` ：无边框、无留白，铺满整个操控区
+  String _panelFeedback = 'inset';
+  String get panelFeedback => _panelFeedback;
+
+  Future<void> setPanelFeedback(String v) async {
+    if (v != 'inset' && v != 'full') return;
+    if (v == _panelFeedback) return;
+    _panelFeedback = v;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kPanelFeedback, v);
+    } catch (_) {}
+  }
+
   // ---------------------------------------------------------------- 双击
   static const _kDoubleKeys = 'keymap.doubleKeys';
 
@@ -89,6 +108,8 @@ class AppSettings extends ChangeNotifier {
       _airInvertY = sp.getBool(_kAirInvertY) ?? false;
       _airArrowColor = sp.getInt(_kAirArrowColor) ?? 0xFF26B36B;
       _airArrowSize = sp.getDouble(_kAirArrowSize) ?? 26;
+      final fb = sp.getString(_kPanelFeedback) ?? 'inset';
+      _panelFeedback = (fb == 'full') ? 'full' : 'inset';
       _doubleKeys = (sp.getStringList(_kDoubleKeys) ?? const []).toSet();
     } catch (_) {
       // 读取失败就用默认值，不影响功能

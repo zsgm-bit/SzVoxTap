@@ -105,21 +105,15 @@ class _MouseButtonState extends State<_MouseButton> {
   @override
   Widget build(BuildContext context) {
     // 常态凸起：底色 #20252F + 顶部内高光 + 底部投影。
-    // 按下凹陷：底色加深、整体下移 1px、阴影转内凹。
-    // 按下：高对比绿色实底 + 外发光，手指一眼能看到按中了哪个键
+    // 按下：纯白高亮 + 深字/深图标（反色），整体下移 1px，不再用绿色。
     final decoration = _down
         ? const BoxDecoration(
-            color: Color(0xFF26B36B),
+            color: Color(0xFFFFFFFF),
             boxShadow: [
               BoxShadow(
-                color: Color(0x8026B36B),
-                offset: Offset(0, 0),
-                blurRadius: 14,
-              ),
-              BoxShadow(
                 color: Color(0x66000000),
-                offset: Offset(0, 2),
-                blurRadius: 4,
+                offset: Offset(0, 1),
+                blurRadius: 3,
               ),
             ],
           )
@@ -139,7 +133,7 @@ class _MouseButtonState extends State<_MouseButton> {
             ],
           );
     final iconColor =
-        _down ? Colors.white : const Color(0xFF8B94A3);
+        _down ? const Color(0xFF0D0F13) : const Color(0xFF8B94A3);
     return Listener(
       onPointerDown: (_) => _press(true),
       onPointerUp: (_) => _press(false),
@@ -160,7 +154,9 @@ class _MouseButtonState extends State<_MouseButton> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
-                  color: _down ? Colors.white : const Color(0xFF9AA3B2),
+                  color: _down
+                      ? const Color(0xFF0D0F13)
+                      : const Color(0xFF9AA3B2),
                 ),
               ),
             ],

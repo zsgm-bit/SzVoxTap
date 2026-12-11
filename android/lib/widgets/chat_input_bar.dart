@@ -57,7 +57,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
             height: 46,
             decoration: BoxDecoration(
               color: const Color(0xFF1A1F27),
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFF2C323D)),
             ),
             child: Icon(
@@ -75,7 +75,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: BoxDecoration(
                 color: const Color(0xFF1A1F27),
-                borderRadius: BorderRadius.circular(3),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: const Color(0xFF2C323D)),
               ),
               child: TextField(
@@ -238,7 +238,7 @@ class _MicButtonState extends State<_MicButton> {
             height: 46,
             decoration: BoxDecoration(
               color: bg,
-              borderRadius: BorderRadius.circular(3),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: border),
             ),
             child: Center(

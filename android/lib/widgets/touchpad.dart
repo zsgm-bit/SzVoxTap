@@ -41,8 +41,14 @@ class _TouchpadState extends State<Touchpad> {
   bool _scrolled = false;
   bool _claimed = false; // 长按已消费本次手势
   bool _airDown = false; // 本次按下落在飞鼠操控区（按下那一刻的模式）
+  bool _pressing = false; // 面板正在被触摸/按住（驱动淡蓝阴影线）
 
-  // 移动轨迹：24ms 节流采样，绿点 0.6s 渐隐缩小后自动移除
+  void _setPressing(bool value) {
+    if (_pressing == value) return;
+    setState(() => _pressing = value);
+  }
+
+  // 移动轨迹：24ms 节流采样，淡蓝点由大变小、渐隐后自动移除
   final List<_Trail> _trails = <_Trail>[];
   int _trailSeq = 0;
   DateTime _lastTrailAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -112,31 +118,23 @@ class _TouchpadState extends State<Touchpad> {
   Widget build(BuildContext context) {
     final hid = HidService.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge([hid, AirMouse.instance]),
+      animation: Listenable.merge(
+          [hid, AirMouse.instance, AppSettings.instance]),
       builder: (context, _) {
-        // 飞鼠按住 = 整块触控板就是一颗大按钮：蓝色实底高亮 + 发光边框，
-        // 松手立刻回常态，给足「按住了 / 松开了」的强反馈。
+        // 卡片外壳永远保持常态深色细边：蓝色反馈只铺在中间的操控区
+        // （标题行下方 ~ 三键条上方），不会把标题、三键条乃至整页染蓝。
+        // 两种样式由设置页「面板反馈」切换：
+        //   inset = 内缩圆角块 + 淡蓝描边；full = 无边框无留白铺满。
+        final full = AppSettings.instance.panelFeedback == 'full';
         final held = AirMouse.instance.armed;
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 100),
+        final interacting = _pressing || held;
+        final hintColor =
+            held ? Colors.white : const Color(0xFF6E7686);
+        return Container(
           decoration: BoxDecoration(
-            color: held
-                ? const Color(0xFF1C3A6E)
-                : const Color(0xFF15171C),
+            color: const Color(0xFF15171C),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: held
-                  ? const Color(0xFF7FA6FF)
-                  : AirMouse.instance.active
-                      ? const Color(0xFF2D6BFF).withValues(alpha: 0.4)
-                      : hid.ready
-                          ? const Color(0xFF26B36B).withValues(alpha: 0.4)
-                          : const Color(0xFF2A2F3A),
-              width: held || hid.ready || AirMouse.instance.active ? 2 : 1,
-            ),
-            boxShadow: held
-                ? [const BoxShadow(color: Color(0x802D6BFF), blurRadius: 22)]
-                : null,
+            border: Border.all(color: const Color(0xFF1D2129)),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(16),
@@ -155,12 +153,14 @@ class _TouchpadState extends State<Touchpad> {
                         if (_pos.isEmpty) {
                           _pos[evt.pointer] = evt.localPosition;
                           _airDown = true;
+                          _setPressing(true);
                           HapticFeedback.selectionClick();
                           AirMouse.instance.arm();
                         }
                         return;
                       }
                       _pos[evt.pointer] = evt.localPosition;
+                      _setPressing(true);
                       if (_pos.length == 1) {
                         _resetGesture();
                         _downAt = DateTime.now();
@@ -180,7 +180,7 @@ class _TouchpadState extends State<Touchpad> {
                       if (AirMouse.instance.active || AirMouse.instance.armed || _airDown) {
                         return;
                       }
-                      // 触控态滑动：记录绿色轨迹点（飞鼠/滚轮不画）
+                      // 触控态滑动：记录淡蓝轨迹点（飞鼠/滚轮不画）
                       if (_pos.length == 1) _addTrail(evt.localPosition);
                       final d = evt.localPosition - prev;
 
@@ -202,6 +202,7 @@ class _TouchpadState extends State<Touchpad> {
                     },
                     onPointerUp: (evt) {
                       _pos.remove(evt.pointer);
+                      if (_pos.isEmpty) _setPressing(false);
                       if (_airDown) {
                         AirMouse.instance.disarm();
                         _airDown = false;
@@ -225,6 +226,7 @@ class _TouchpadState extends State<Touchpad> {
                     },
                     onPointerCancel: (evt) {
                       _pos.remove(evt.pointer);
+                      if (_pos.isEmpty) _setPressing(false);
                       if (_airDown) {
                         AirMouse.instance.disarm();
                         _airDown = false;
@@ -236,6 +238,35 @@ class _TouchpadState extends State<Touchpad> {
                     },
                     child: Stack(
                       children: [
+                        // 蓝色反馈层：只铺在操控区（标题行以下 ~ 三键条上方）。
+                        // inset：左右/底部各留 5px，圆角 12，带淡蓝描边；
+                        // full ：left/right/bottom = 0，无圆角无边框，直接铺满。
+                        Positioned(
+                          left: full ? 0 : 5,
+                          right: full ? 0 : 5,
+                          top: 36,
+                          bottom: full ? 0 : 5,
+                          child: IgnorePointer(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 100),
+                              decoration: BoxDecoration(
+                                color: interacting
+                                    ? const Color(0xFF1C3A6E)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(
+                                    full ? 0 : 12),
+                                border: full
+                                    ? null
+                                    : Border.all(
+                                        color: interacting
+                                            ? const Color(0xFF7FA6FF)
+                                            : Colors.transparent,
+                                        width: 1.5,
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ),
                         // 顶部状态点
                         Positioned(
                           left: 16,
@@ -278,9 +309,9 @@ class _TouchpadState extends State<Touchpad> {
                                                   : hid.channel == 'tcp'
                                                       ? ' · HID'
                                                       : ' · 未连接',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 12,
-                                        color: Color(0xFF8B94A3),
+                                        color: held ? Colors.white : hintColor,
                                       ),
                                     ),
                                   ],
@@ -313,10 +344,7 @@ class _TouchpadState extends State<Touchpad> {
                                     Icon(
                                       Icons.air_rounded,
                                       size: 44,
-                                      color: held
-                                          ? Colors.white
-                                          : const Color(0xFF2D6BFF)
-                                              .withValues(alpha: 0.45),
+                                      color: hintColor,
                                     ),
                                     const SizedBox(height: 8),
                                     Text(
@@ -325,10 +353,7 @@ class _TouchpadState extends State<Touchpad> {
                                       style: TextStyle(
                                         fontSize: 13,
                                         height: 1.5,
-                                        color: held
-                                            ? Colors.white
-                                            : const Color(0xFF2D6BFF)
-                                                .withValues(alpha: 0.75),
+                                        color: hintColor,
                                       ),
                                     ),
                                   ],
@@ -347,26 +372,27 @@ class _TouchpadState extends State<Touchpad> {
                                 for (final t in _trails)
                                   Positioned(
                                     key: ValueKey(t.id),
-                                    left: t.pos.dx - 5,
-                                    top: t.pos.dy - 5,
+                                    left: t.pos.dx - 6,
+                                    top: t.pos.dy - 6,
                                     child: TweenAnimationBuilder<double>(
                                       tween: Tween<double>(begin: 1, end: 0),
-                                      duration: const Duration(milliseconds: 600),
+                                      duration: const Duration(milliseconds: 700),
                                       onEnd: () => setState(() => _trails
                                           .removeWhere((x) => x.id == t.id)),
                                       builder: (context, v, child) => Opacity(
                                         opacity: 0.8 * v,
                                         child: Transform.scale(
-                                          scale: 1 - 0.6 * v,
+                                          // v: 1→0，对应「落点大 → 移开后小 → 渐隐」
+                                          scale: 0.35 + 0.65 * v,
                                           child: child,
                                         ),
                                       ),
                                       child: const SizedBox(
-                                        width: 10,
-                                        height: 10,
+                                        width: 12,
+                                        height: 12,
                                         child: DecoratedBox(
                                           decoration: BoxDecoration(
-                                            color: Color(0xFF26B36B),
+                                            color: Color(0xFF9DBBFF),
                                             shape: BoxShape.circle,
                                           ),
                                         ),
