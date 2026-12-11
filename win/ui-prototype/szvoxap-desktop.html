@@ -1,4 +1,4 @@
-<!doctype html>
+!doctype html>
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
@@ -62,7 +62,8 @@ h1,h2,h3,p{margin:0}
   width:980px;height:690px;min-width:760px;min-height:560px;
   border-radius:14px;overflow:hidden;background:var(--canvas);
   border:1px solid var(--line);box-shadow:var(--sh-win);
-  display:flex;flex-direction:column;resize:both
+  display:flex;flex-direction:column;resize:both;
+  container-type:inline-size;container-name:win
 }
 .doc-note{margin-top:14px;font-size:11px;color:#6B7280;line-height:1.7;max-width:980px}
 
@@ -92,9 +93,6 @@ h1,h2,h3,p{margin:0}
 .nav-btn:hover{background:var(--surface-2);color:var(--nav-ink)}
 .nav-btn.on{background:var(--nav-on);color:var(--nav-ink);font-weight:600}
 .nav-spacer{flex:1}
-.nav-status{display:flex;align-items:center;gap:8px;padding:10px 8px 0;border-top:1px solid var(--line-soft);margin-top:8px}
-.nav-dot{width:8px;height:8px;border-radius:50%;background:var(--ink-4)}
-.nav-tip{font-size:10.5px;color:var(--nav-ink-2)}
 
 .main{flex:1;min-width:0;overflow-y:auto;background:var(--canvas);padding:18px 20px 26px}
 .main::-webkit-scrollbar{width:9px}
@@ -136,7 +134,7 @@ h1,h2,h3,p{margin:0}
 
 /* ===== 面板 ===== */
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-sm)}
-.panel + .panel{margin-top:12px}
+.panel + .panel,.grid3 + .panel{margin-top:12px}
 .panel-hd{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px 16px 9px}
 .panel-title{font-size:12.5px;font-weight:600;letter-spacing:-.005em}
 .panel-bd{padding:0 16px 16px}
@@ -149,22 +147,26 @@ h1,h2,h3,p{margin:0}
 
 /* ===== 当前设备横幅（深色） ===== */
 .banner{background:#1A1D23;border:1px solid #262B33;border-radius:16px;padding:13px 18px;
-  display:flex;align-items:center;gap:16px}
+  display:flex;align-items:center;gap:50px}
 [data-theme="dark"] .banner{background:#12151C;border-color:#232833}
-.banner-shot{height:96px;width:auto;padding:3px;border-radius:9px;overflow:hidden;flex-shrink:0;background:#0F1117;
+.banner-shot{height:96px;width:auto;margin-left:30px;padding:3px;border-radius:9px;overflow:hidden;flex-shrink:0;background:#0F1117;
   border:1px solid #3C434F;box-shadow:0 6px 16px rgba(0,0,0,.4),inset 0 0 0 1px rgba(255,255,255,.05)}
 .banner-shot img{height:100%;width:auto;display:block;border-radius:6px;filter:brightness(1.14) saturate(1.04)}
-.banner-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.banner-meta{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
+.banner-bottom{display:flex;flex-direction:column;gap:6px}
 .banner-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.banner-eyebrow{font-size:11px;color:#8A95A5;letter-spacing:.04em}
+.banner-eyebrow{font-size:14px;color:#939DAC;letter-spacing:.04em}
 .badge{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:6px;font-size:10.5px;font-weight:500;letter-spacing:.03em}
 .badge::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.9}
+/* 横幅内的状态胶囊整体减半 */
+.banner-row .badge{height:13px;padding:0 5px;border-radius:4px;font-size:6px;gap:3px;font-weight:500;letter-spacing:.02em}
+.banner-row .badge::before{width:3px;height:3px}
 .t-green{color:var(--ok-text);background:var(--ok-bg)}
 .t-gray{color:var(--gray);background:var(--gray-bg)}
 .t-navy{color:var(--brand);background:var(--brand-soft)}
-.banner-title{font-size:18px;font-weight:700;color:#fff;letter-spacing:.015em;margin-top:1px}
+.banner-title{font-size:29px;font-weight:700;color:#fff;letter-spacing:.015em;margin-top:1px}
 .banner-hint{font-size:11.5px;color:#7C8798;margin-top:1px;letter-spacing:.02em}
-.banner-actions{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0;margin-left:auto;align-self:flex-end}
+.banner-actions{display:flex;flex-direction:column;align-items:flex-end;gap:30px;flex-shrink:0;margin-left:auto;align-self:flex-end}
 .banner-actions-top{display:flex;align-items:center;gap:4px}
 .banner-actions .link{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 9px;border-radius:7px;
   border:none;background:transparent;color:#C9D2DE;font-size:11.5px;letter-spacing:.03em;cursor:pointer}
@@ -176,57 +178,96 @@ h1,h2,h3,p{margin:0}
 
 /* ===== 三张快速卡 ===== */
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(212px,1fr));gap:12px;margin-top:12px}
-.qcard{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:13px 15px;box-shadow:var(--sh-sm);
-  display:flex;flex-direction:column;min-width:0}
-.qcard-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
-.qcard-ic{width:34px;height:34px;border-radius:9px;background:var(--gray-bg);display:flex;align-items:center;justify-content:center;color:var(--ink-2);flex-shrink:0}
-.qcard-ic svg{width:17px;height:17px}
-.qcard-act{display:flex;align-items:center;gap:7px;flex-shrink:0}
-.qcard-act .link{border:none;background:transparent;color:var(--ink-2);font-size:11.5px;cursor:pointer;padding:2px 0;white-space:nowrap}
-.qcard-act .link:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
-.qcard-title{font-size:13.5px;font-weight:600;color:var(--ink);letter-spacing:-.005em}
-.qcard-desc{font-size:11px;color:var(--ink-3);line-height:1.6;margin-top:1px}
+.qcard{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:12px 16px;box-shadow:var(--sh-sm);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;transition:border-color .2s,box-shadow .2s}
+.qcard:hover{border-color:var(--ink-3);box-shadow:0 2px 8px rgba(15,23,35,.04)}
+.qcard-left{display:flex;align-items:center;gap:11px;min-width:0}
+.qcard-ic{width:16px;height:16px;flex-shrink:0;color:var(--ink-3)}
+.qcard-ic svg{width:16px;height:16px;display:block}
+.qcard:hover .qcard-ic{color:var(--ink-2)}
+.qcard-title{font-size:13px;font-weight:500;color:var(--ink);white-space:nowrap}
+.qcard-right{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.qcard-status{display:flex;align-items:center;gap:6px}
+.qcard-status .dot{width:6px;height:6px;border-radius:50%}
+.qcard-status .st{font-size:11px;color:var(--ink-3)}
+.qcard-ver{font-size:11px;color:var(--ink-3);font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+.qcard-act{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.qcard-act .link{border:none;background:transparent;color:var(--ink-3);font-size:12px;font-weight:500;cursor:pointer;padding:0;white-space:nowrap}
+.qcard-act .link:hover{color:var(--ink)}
+.qcard-act .link.strong{color:var(--ink)}
 
-/* ===== 连接卡片 ===== */
-.conn-body{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
-.conn-qr{display:flex;flex-direction:column;align-items:center;gap:8px;width:206px;flex-shrink:0}
-.seg{display:flex;gap:2px;padding:3px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px}
-.seg button{padding:0 11px;height:25px;display:inline-flex;align-items:center;border:none;background:transparent;
-  border-radius:6px;font-size:11px;color:var(--ink-2);cursor:pointer;transition:all .15s}
-.seg button:hover{color:var(--ink)}
-.seg button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(15,23,35,.08)}
-.qr-box{width:176px;height:176px;border:1px solid var(--line);border-radius:12px;background:#fff;
-  display:flex;align-items:center;justify-content:center}
-.qr-cap{font-size:10.5px;color:var(--ink-3);text-align:center;line-height:1.5}
-.backup-toggle{display:flex;margin:7px 0 2px}
-.backup-toggle .btn{height:26px;padding:0 9px;font-size:11px;color:var(--ink-3)}
-.backup-toggle .btn:hover{color:var(--ink)}
-.conn-info{flex:1;min-width:280px;display:flex;flex-direction:column;gap:9px}
-.conn-line{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-.conn-line .k{font-size:11.5px;color:var(--ink-2)}
+/* ===== 窄窗口（780 宽）：三张快速卡保持一行，隐藏卡片内说明 ===== */
+@container win (max-width: 820px){
+  .grid3{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .qcard{padding:10px 12px;gap:8px}
+  .qcard-ic{width:15px;height:15px}
+  .qcard-ic svg{width:15px;height:15px}
+  .qcard-act .link{font-size:11px}
+  .qcard-title{font-size:12.5px}
+  .qcard-status .st,.qcard-ver{display:none}
+  .conn-body{gap:20px;padding:15px}
+  .conn-qr{width:176px;height:176px;flex-basis:176px}
+  .conn-ft{gap:22px}
+  .banner{padding:11px 14px;gap:26px}
+  .banner-shot{height:76px;margin-left:6px}
+  .banner-title{font-size:26px;white-space:nowrap}
+  .banner-eyebrow{font-size:12px}
+}
+
+/* ===== 连接卡片（连体 Tab + 底部状态栏） ===== */
+.conn-hd{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line-soft)}
+.conn-hd .panel-title{font-size:13px}
+.conn-body{display:flex;gap:28px;align-items:center;padding:18px}
+.conn-qr{width:212px;height:212px;flex:0 0 212px;display:flex;align-items:center;justify-content:center}
+.qr-box{width:100%;height:100%;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.qr-box svg{width:100%;height:100%;display:block}
+.conn-panel{flex:1;min-width:0;display:flex;flex-direction:column;gap:14px;justify-content:center}
+.conn-tabs{display:inline-flex;align-self:flex-start;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.conn-tabs button{height:31px;padding:0 16px;border:0;border-left:1px solid var(--line);background:transparent;
+  color:var(--ink-2);font-size:11.5px;font-weight:500;cursor:pointer;transition:background .15s,color .15s;white-space:nowrap}
+.conn-tabs button:first-child{border-left:0}
+.conn-tabs button:hover{background:var(--surface-2);color:var(--ink)}
+.conn-tabs button.on{background:#1B1F27;color:#fff}
+[data-theme="dark"] .conn-tabs button.on{background:#E5E9F0;color:#1B1F27}
+.conn-pane{display:flex;flex-direction:column;gap:14px;min-width:0}
+.conn-rows{display:flex;flex-direction:column;width:100%;max-width:430px;min-width:0}
+.conn-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-bottom:8px;margin-bottom:8px;
+  border-bottom:1px solid var(--line-soft);font-size:12px}
+.conn-row:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+.conn-row .k{color:var(--ink-3);white-space:nowrap;font-size:11.5px}
+.conn-row .v{display:flex;align-items:center;gap:7px;min-width:0;font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;
+  font-weight:500;color:var(--ink);font-size:11.5px}
+.conn-row .v .tail{font-family:inherit;font-size:10.5px;color:var(--ink-4);font-weight:400}
+.conn-row .link{border:none;background:transparent;color:var(--ink-4);cursor:pointer;display:inline-flex;align-items:center;padding:0}
+.conn-row .link:hover{color:var(--ink)}
+.conn-row .link svg{width:13px;height:13px}
+.addr-row{display:flex;gap:8px;align-items:center;width:100%;max-width:430px;min-width:0}
+.addr-row .field{flex:1;min-width:0;height:34px;font-size:11px;font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;
+  color:var(--ink-2);background:var(--field-bg);border:1px solid var(--field-line);border-radius:8px;padding:0 10px;outline:none}
+.addr-row .btn{flex-shrink:0;height:34px;font-size:11.5px}
+.addr-row .btn[disabled]{flex:1;width:auto;cursor:not-allowed}
+.conn-note{max-width:430px;font-size:10.5px;color:var(--ink-3);line-height:1.6}
+.conn-ft{display:flex;align-items:center;gap:34px;padding:11px 18px;border-top:1px solid var(--line-soft);
+  background:var(--surface-2);flex-wrap:wrap}
+.conn-ft .st{display:flex;align-items:center;gap:7px}
+.conn-ft .st .k{font-size:11px;color:var(--ink-4)}
+.conn-ft .st .v{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;font-size:12.5px;font-weight:600;color:var(--ink)}
+.conn-ft .st .v small{font-size:10px;font-weight:400;color:var(--ink-3)}
+.conn-ft .st .v small{font-size:10px;font-weight:400;color:var(--ink-3)}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
 .dot.on{background:var(--ok)}
 .dot.off{background:var(--ink-4)}
-.code-row{display:flex;gap:7px;align-items:flex-start}
-.code-row .copy{flex-shrink:0;height:31px}
-.code-area{flex:1;min-width:0;min-height:58px;height:58px;padding:6px 8px;border-radius:7px;border:1px solid var(--field-line);
-  background:var(--field-bg);color:var(--ink-2);font-family:Consolas,"Cascadia Mono",monospace;font-size:10.5px;line-height:1.6;
-  resize:none;outline:none;white-space:pre-wrap;word-break:break-all;overflow:hidden}
-.code-area:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-ring)}
-/* 连接码弹窗 */
-.cd-row{display:flex;gap:8px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line-soft)}
-.cd-row:last-child{border-bottom:0}
-.cd-lbl{width:118px;flex-shrink:0;font-size:11.5px;color:var(--ink-2);padding-top:7px}
-.cd-lbl b{display:block;color:var(--ink);font-weight:600;font-size:12px}
-.cd-lbl span{font-size:10.5px;color:var(--ink-3)}
-.cd-val{flex:1;min-width:0;padding:6px 8px;border-radius:7px;border:1px solid var(--field-line);background:var(--field-bg);
-  font-family:Consolas,"Cascadia Mono",monospace;font-size:10.5px;line-height:1.6;color:var(--ink-2);word-break:break-all}
+.backup-toggle{display:flex;margin:7px 0 2px}
+.backup-toggle .btn{height:26px;padding:0 9px;font-size:11px;color:var(--ink-3)}
+.backup-toggle .btn:hover{color:var(--ink)}
+/* 小窗口（780 宽）：三张快速卡保持一行，去掉卡片内说明 */
 
 /* ===== 通用设置（两列，带分隔线） ===== */
-.set-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-sm);overflow:hidden}
-.set-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.set-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-sm);overflow:hidden;margin-top:12px}
+.set-card .panel-hd{border-bottom:1px solid var(--line-soft)}
+.set-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1px;background:var(--line-soft)}
 .set-cell{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;
-  border-bottom:1px solid var(--line-soft);min-width:0}
+  background:var(--surface);min-width:0}
 .set-cell:last-child{border-bottom:0}
 .set-cell .txt{min-width:0}
 .set-cell .t{font-size:12.5px;font-weight:600;color:var(--ink);display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap}
@@ -308,7 +349,7 @@ h1,h2,h3,p{margin:0}
   <div class="doc-head">
     <div>
       <h1>szVoxTap · 电脑端重构原型</h1>
-      <p>默认窗口 980 × 690；可拖右下角放大，三张快速卡与通用设置随宽度自动换列。</p>
+      <p>默认窗口 980 × 690；可拖右下角放大。780 宽时三张快速卡仍保持一行并收起状态文字与版本号，通用设置随宽度自动换列。</p>
     </div>
     <div class="size-bar">
       <span>窗口尺寸</span>
@@ -347,24 +388,20 @@ h1,h2,h3,p{margin:0}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           <span>语音</span>
         </button>
-        <button class="nav-btn" data-view="log" title="运行日志">
+        <button class="nav-btn" data-view="log" title="日志">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
-          <span>运行日志</span>
+          <span>日志</span>
         </button>
         <div class="nav-spacer"></div>
         <button class="nav-btn" id="btn-help" title="帮助">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4"/><circle cx="12" cy="18" r=".5"/></svg>
           <span>帮助</span>
         </button>
-        <div class="nav-status">
-          <span class="nav-dot" id="nav-dot"></span>
-          <span class="nav-tip" id="nav-tip">未连接</span>
-        </div>
       </aside>
 
       <main class="main">
         <header class="topbar">
-          <div class="h1" id="view-title">设备 <span class="crumb" id="view-sub">遥控器、服务与启动行为</span></div>
+          <div class="h1" id="view-title">设备</div>
         </header>
 
         <!-- ============ 视图：设备 ============ -->
@@ -374,86 +411,162 @@ h1,h2,h3,p{margin:0}
             <div class="banner-meta">
               <div class="banner-row">
                 <span class="banner-eyebrow">当前设备</span>
-                <span class="badge t-gray" id="dev-badge">未连接</span>
-              </div>
-              <div class="banner-title">szVoxTap 手机端</div>
-              <div class="banner-hint" id="dev-hint">等待手机通过二维码或连接码接入</div>
-            </div>
-            <div class="banner-actions">
-              <div class="banner-actions-top">
+                <span class="badge t-green" id="dev-badge">未连接</span>
                 <button class="btn btn-icon" title="刷新设备状态">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>
                 </button>
-                <button class="link">蓝牙设置
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/></svg>
-                </button>
               </div>
+              <div class="banner-bottom">
+                <div class="banner-title">szVoxTap 手机端</div>
+                <div class="banner-hint" id="dev-hint">等待手机通过二维码或连接码接入</div>
+              </div>
+            </div>
+            <div class="banner-actions">
+              <button class="link">蓝牙设置
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/></svg>
+              </button>
               <button class="solid">选择设备</button>
             </div>
           </div>
 
           <div class="grid3">
             <div class="qcard">
-              <div class="qcard-hd">
-                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></div>
-                <div class="qcard-act"><button class="link">快速配置</button></div>
+              <div class="qcard-left">
+                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></div>
+                <span class="qcard-title">按键接收</span>
               </div>
-              <div class="qcard-title">按键接收</div>
-              <div class="qcard-desc">让手机按键在电脑上生效 · 未监听</div>
+              <div class="qcard-right">
+                <div class="qcard-status"><span class="dot off"></span><span class="st">未监听</span></div>
+                <div class="qcard-act"><button class="link">配置</button></div>
+              </div>
             </div>
             <div class="qcard">
-              <div class="qcard-hd">
-                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></div>
-                <div class="qcard-act"><button class="link">关闭服务</button></div>
+              <div class="qcard-left">
+                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></div>
+                <span class="qcard-title">遥控器服务</span>
               </div>
-              <div class="qcard-title">遥控器服务</div>
-              <div class="qcard-desc">连接手机，接收按键与语音 · 已停止</div>
+              <div class="qcard-right">
+                <div class="qcard-status"><span class="dot" style="background:#F87171"></span><span class="st">已停止</span></div>
+                <div class="qcard-act"><button class="link strong">启动</button></div>
+              </div>
             </div>
             <div class="qcard">
-              <div class="qcard-hd">
-                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg></div>
+              <div class="qcard-left">
+                <div class="qcard-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1.03 6.55 2.7L21 8"/><path d="M21 3v5h-5"/></svg></div>
+                <span class="qcard-title">检查更新</span>
+              </div>
+              <div class="qcard-right">
+                <span class="qcard-ver">v0.5.0</span>
                 <div class="qcard-act">
                   <button class="link">关于</button>
-                  <button class="btn btn-sm">检查更新</button>
+                  <button class="link">检查</button>
                 </div>
               </div>
-              <div class="qcard-title">检查更新</div>
-              <div class="qcard-desc">有新版本时在这里提示 · 当前 0.5.0</div>
             </div>
           </div>
 
-          <div class="sect"><span>连接</span><i></i></div>
           <div class="panel">
-            <div class="panel-bd" style="padding-top:16px">
-              <div class="conn-body">
-                <div class="conn-qr">
-                  <div class="qr-box"><svg id="qr-svg" width="168" height="168" viewBox="0 0 21 21"></svg></div>
-                </div>
-                <div class="conn-info">
-                  <div class="conn-line">
-                    <span class="k">端口</span>
-                    <input class="field mono" style="width:78px" value="5005" readonly>
-                    <span class="dot off" id="run-dot"></span>
-                    <span id="run-state" style="font-size:11.5px;color:var(--ink-3)">未启动</span>
-                    <div style="flex:1"></div>
-                    <button class="btn btn-primary" id="btn-toggle">启动服务</button>
-                  </div>
-                  <div class="conn-line" style="gap:16px;font-size:11.5px;color:var(--ink-3)">
-                    <span id="peer">等待手机</span><span id="rate">0 包 / 0.0 KB/s</span>
-                  </div>
-                  <div class="note">配对页 PIN：<span class="mono" style="color:var(--ink-2)">676036</span>（浏览器扫码时需输入；App 扫码无需）</div>
-                  <div class="code-row">
-                    <textarea class="code-area" id="code-auto" readonly rows="3">szvoxtap://connect?lan=172.16.0.66:5005&amp;usb=127.0.0.1:5005&amp;port=5005&amp;mode=auto&amp;token=0vZJqG9oySA7</textarea>
-                    <button class="btn btn-sm" id="btn-copy">复制</button>
-                  </div>
-                  <div class="note" id="qr-hint">扫码后 App 先试局域网，连不上再回落 USB；USB 需先用数据线连接并开启 USB 调试（adb reverse）。</div>
-                </div>
+            <div class="conn-hd">
+              <span class="panel-title">连接</span>
+              <span class="badge t-gray"><span class="dot off" id="run-dot"></span><span id="run-state">未启动</span></span>
+              <div style="flex:1"></div>
+              <button class="btn btn-primary" id="btn-toggle">启动服务</button>
+            </div>
+            <div class="conn-body">
+              <div class="conn-qr">
+                <div class="qr-box"><svg id="qr-svg" width="336" height="336" viewBox="0 0 21 21"></svg></div>
               </div>
+              <div class="conn-panel">
+                <div class="conn-tabs" id="conn-tabs">
+                  <button class="on" data-tab="lan">网络直连</button>
+                  <button data-tab="usb">线缆连接</button>
+                  <button data-tab="bt">蓝牙连接</button>
+                </div>
+
+                <div class="conn-pane" data-pane="lan">
+                  <div class="conn-rows">
+                    <div class="conn-row">
+                      <span class="k">IP 地址</span>
+                      <span class="v">
+                        <select class="select mono" id="ip-select" style="width:150px;height:26px;font-size:11.5px">
+                          <option selected>172.16.0.66</option>
+                          <option>172.16.1.20</option>
+                          <option>192.168.1.30</option>
+                        </select>
+                        <button class="link" id="ip-refresh" title="刷新网卡列表">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>
+                        </button>
+                      </span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">端口</span>
+                      <span class="v">5005</span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">配对 PIN</span>
+                      <span class="v">676036 <span class="tail">（浏览器需输入）</span></span>
+                    </div>
+                  </div>
+                  <div class="addr-row">
+                    <input class="field" id="addr-lan" readonly value="http://172.16.0.66:5005">
+                    <button class="btn btn-sm" data-copy="addr-lan">复制</button>
+                  </div>
+                </div>
+
+                <div class="conn-pane hidden" data-pane="usb">
+                  <div class="conn-rows">
+                    <div class="conn-row">
+                      <span class="k">连接状态</span>
+                      <span class="v" style="color:var(--ok-text)"><span class="dot off"></span>未检测到数据线</span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">映射地址</span>
+                      <span class="v">127.0.0.1:5005</span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">前置条件</span>
+                      <span class="v"><span class="tail">adb reverse 端口转发</span></span>
+                    </div>
+                  </div>
+                  <div class="addr-row">
+                    <input class="field" id="addr-usb" readonly value="szvoxtap://connect?host=127.0.0.1&port=5005&mode=usb&token=0vZJqG9oySA7">
+                    <button class="btn btn-sm" data-copy="addr-usb">复制</button>
+                  </div>
+                </div>
+
+                <div class="conn-pane hidden" data-pane="bt">
+                  <div class="conn-rows">
+                    <div class="conn-row">
+                      <span class="k">蓝牙状态</span>
+                      <span class="v" style="color:var(--ink-3)"><span class="dot off"></span>等待设备靠近</span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">设备 MAC</span>
+                      <span class="v">—</span>
+                    </div>
+                    <div class="conn-row">
+                      <span class="k">传输方向</span>
+                      <span class="v"><span class="tail">仅 HID 单向，无光标与语音</span></span>
+                    </div>
+                  </div>
+                  <div class="addr-row">
+                    <button class="btn btn-sm" disabled style="width:100%;color:var(--ink-4);background:var(--surface-2)">暂未搜索到蓝牙设备</button>
+                  </div>
+                </div>
+
+                <div class="conn-note" id="qr-hint">ⓘ 先试局域网，失败回落 USB；USB 需数据线 + USB 调试（adb reverse）</div>
+              </div>
+            </div>
+            <div class="conn-ft">
+              <div class="st"><span class="k">设备</span><span class="v" id="stat-dev">—</span></div>
+              <div class="st"><span class="k">传输速率</span><span class="v" id="stat-rate">0.0 <small>KB/s</small></span></div>
+              <div class="st"><span class="k">已收包</span><span class="v" id="stat-pkt">0</span></div>
+              <div class="st"><span class="k">运行时长</span><span class="v" id="stat-time">00:00</span></div>
             </div>
           </div>
 
-          <div class="sect"><span>通用设置</span><i></i></div>
           <div class="set-card">
+            <div class="panel-hd"><div class="panel-title">通用设置</div></div>
             <div class="set-grid">
               <div class="set-cell">
                 <div class="txt">
@@ -484,22 +597,6 @@ h1,h2,h3,p{margin:0}
                   <button data-theme="light">浅色</button>
                   <button data-theme="dark">深色</button>
                 </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="sect"><span>软件辅助</span><i></i></div>
-          <div class="set-card">
-            <div class="set-cell">
-              <div class="txt">
-                <div class="t">诊断日志</div>
-                <div class="d">记录按键与语音排查信息，本地保存</div>
-              </div>
-              <div class="qcard-act" style="gap:10px">
-                <button class="link">查看帮助 ↗</button>
-                <button class="link">打开日志位置</button>
-                <button class="link">导出日志</button>
-                <button class="switch on" data-switch></button>
               </div>
             </div>
           </div>
@@ -642,10 +739,11 @@ h1,h2,h3,p{margin:0}
           </div>
         </section>
 
-        <!-- ============ 视图：运行日志 ============ -->
+        <!-- ============ 视图：日志 ============ -->
         <section id="view-log" class="hidden">
           <div class="panel">
-            <div class="panel-bd" style="padding-top:14px">
+            <div class="panel-hd"><div class="panel-title">日志</div></div>
+            <div class="panel-bd" style="padding-top:4px">
               <div class="log-tools">
                 <input class="field" placeholder="搜索关键字，支持时间 / 端口 / 错误">
                 <select class="select" style="width:92px"><option>50 条</option><option>100 条</option><option>200 条</option><option>500 条</option></select>
@@ -657,6 +755,17 @@ h1,h2,h3,p{margin:0}
                 <div><span class="t">13:35:32</span>  配对页 PIN：676036（浏览器扫码时需输入，App 扫码无需）</div>
               </div>
               <div class="log-foot">显示 2 / 共 2 条</div>
+              <div class="set-cell" style="padding:13px 0 0;border-top:1px solid var(--line-soft);margin-top:12px">
+                <div class="txt">
+                  <div class="t">诊断日志</div>
+                  <div class="d">记录按键与语音排查信息，本地保存</div>
+                </div>
+                <div class="qcard-act" style="gap:10px">
+                  <button class="link">查看帮助 ↗</button>
+                  <button class="link">打开日志位置</button>
+                  <button class="switch on" data-switch></button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -665,8 +774,8 @@ h1,h2,h3,p{margin:0}
   </div>
 
   <div class="doc-note">
-    原型说明：信息结构、字段与文案对齐现有 PyQt 版本。当前设备横幅为左图右文（图片用 App 主页截图），操作为刷新 / 蓝牙设置 / 选择设备；三张快速卡为「图标 + 右上操作 + 标题 + 说明」；通用设置两列自适应，窄窗口自动堆叠为单列。
-    连接卡片只给一条通用连接码（含局域网与 USB 两个地址），扫码后 App 自动选通道；分通道码在「复制」弹窗里。主题在「外观」里切换。
+    原型说明：信息结构、字段与文案对齐现有 PyQt 版本。当前设备横幅为左图右文（图片用 App 主页截图），操作为刷新 / 蓝牙设置 / 选择设备；三张快速卡为单行极简样式（左：图标 + 标题，右：状态点/版本 + 文字操作）；通用设置两列自适应，窄窗口自动堆叠为单列。
+    连接卡片按「网络直连 / 线缆连接 / 蓝牙连接」三页签组织，左侧二维码始终是通用合并码，各页签底部有对应地址与复制按钮。主题在「外观」里切换。
   </div>
 </div>
 
@@ -678,7 +787,7 @@ h1,h2,h3,p{margin:0}
       <p><b>USB、Wi-Fi、蓝牙三种连法有什么区别？</b></p>
       <p>USB 与 Wi-Fi 都走 TCP：手机主动连电脑的 5005 端口。USB 靠 adb reverse 把 127.0.0.1:5005 映射到手机；Wi-Fi 走同一局域网。两种通道双向，可做光标位置回传、一键回中、边缘判定。蓝牙 HID 单向，免驱不依赖网络，但拿不到光标坐标，也不能传语音。</p>
       <p><b>连接码和配对 PIN 分别用在哪？</b></p>
-      <p>电脑端启动后只显示一条通用连接码，里面同时带局域网和 USB 两个地址；扫码或粘贴后 App 自动挑通的通道，不用自己选。需要单独某一路时，展开「分通道连接码」复制对应的那条。PIN 只在浏览器扫码打开配对页时需要输入；App 内扫码不需要。</p>
+      <p>电脑端左侧二维码是一条通用连接码，里面同时带局域网和 USB 两个地址；扫码或粘贴后 App 自动挑通的通道，不用自己选。需要单独某一路时，切到「网络直连」或「线缆连接」页签，复制该页的地址即可。PIN 只在浏览器扫码打开配对页时需要输入；App 内扫码不需要。</p>
       <h3>按键映射</h3>
       <p><b>映射存在哪一侧？</b></p>
       <p>映射统一保存在电脑端的 keymap.json，App 只是显示与触发；App 连接后自动拉取，两侧不一致时由你选择保留电脑端还是手机端那一份。</p>
@@ -693,34 +802,6 @@ h1,h2,h3,p{margin:0}
   </div>
 </div>
 
-<div class="modal hidden" id="code-modal">
-  <div class="modal-card" style="width:600px">
-    <div class="modal-hd">
-      <div>
-        <div class="panel-title">连接码</div>
-        <div class="note" style="margin-top:2px">一般直接扫左侧二维码即可；需要手动粘贴时用下面任意一条。</div>
-      </div>
-      <button class="btn btn-ghost btn-sm" id="code-close">关闭</button>
-    </div>
-    <div class="modal-bd">
-      <div class="cd-row">
-        <div class="cd-lbl"><b>通用</b><span>自动选通道</span></div>
-        <div class="cd-val" id="cd-auto">szvoxtap://connect?lan=172.16.0.66:5005&amp;usb=127.0.0.1:5005&amp;port=5005&amp;mode=auto&amp;token=0vZJqG9oySA7</div>
-        <button class="btn btn-sm copy" data-copy="cd-auto">复制</button>
-      </div>
-      <div class="cd-row">
-        <div class="cd-lbl"><b>USB</b><span>127.0.0.1:5005</span></div>
-        <div class="cd-val" id="cd-usb">szvoxtap://connect?host=127.0.0.1&amp;port=5005&amp;mode=usb&amp;token=0vZJqG9oySA7</div>
-        <button class="btn btn-sm copy" data-copy="cd-usb">复制</button>
-      </div>
-      <div class="cd-row">
-        <div class="cd-lbl"><b>局域网</b><span>172.16.0.66:5005</span></div>
-        <div class="cd-val" id="cd-lan">szvoxtap://connect?host=172.16.0.66&amp;port=5005&amp;mode=lan&amp;token=0vZJqG9oySA7</div>
-        <button class="btn btn-sm copy" data-copy="cd-lan">复制</button>
-      </div>
-    </div>
-  </div>
-</div>
 
 <script>
 // ===== 视图路由 =====
@@ -728,14 +809,14 @@ var TITLES = {
   device: ["设备", "遥控器、服务与启动行为"],
   keys: ["按键映射", "为每个按键设置动作"],
   voice: ["语音", "识别引擎与外部联动"],
-  log: ["运行日志", "最近的连接、按键与语音记录"]
+  log: ["日志", "最近的连接、按键与语音记录"]
 };
 function showView(name){
   document.querySelectorAll(".main section").forEach(function(s){ s.classList.add("hidden"); });
   document.getElementById("view-" + name).classList.remove("hidden");
   document.querySelectorAll(".nav-btn[data-view]").forEach(function(b){ b.classList.toggle("on", b.dataset.view === name); });
   document.getElementById("view-title").firstChild.textContent = TITLES[name][0] + " ";
-  document.getElementById("view-sub").textContent = TITLES[name][1];
+  var sub = document.getElementById("view-sub"); if (sub) sub.textContent = TITLES[name][1];
   document.querySelector(".main").scrollTop = 0;
 }
 document.querySelectorAll(".nav-btn[data-view]").forEach(function(b){
@@ -788,24 +869,41 @@ function drawQr(text){
   svg.innerHTML = finder(0, 0) + finder(N - 7, 0) + finder(0, N - 7) + rects;
 }
 
-// ===== 二维码：一码通用（App 侧先局域网后 USB） =====
-drawQr(document.getElementById("code-auto").value);
+// ===== 二维码：确定性点阵示意（内容为通用合并码） =====
+var AUTO_CODE = "szvoxtap://connect?lan=172.16.0.66:5005&usb=127.0.0.1:5005&port=5005&mode=auto&token=0vZJqG9oySA7";
+drawQr(AUTO_CODE);
 
-// ===== 复制：弹出分通道连接码 =====
-var codeModal = document.getElementById("code-modal");
-document.getElementById("btn-copy").addEventListener("click", function(){ codeModal.classList.remove("hidden"); });
-["code-close"].forEach(function(id){
-  document.getElementById(id).addEventListener("click", function(){ codeModal.classList.add("hidden"); });
+// ===== 连接卡：连体 Tab 切换 =====
+var tabBtns = document.querySelectorAll("#conn-tabs button");
+tabBtns.forEach(function(b){
+  b.addEventListener("click", function(){
+    tabBtns.forEach(function(x){ x.classList.toggle("on", x === b); });
+    document.querySelectorAll(".conn-pane").forEach(function(p){
+      p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab);
+    });
+  });
 });
-codeModal.addEventListener("click", function(e){ if (e.target === codeModal) codeModal.classList.add("hidden"); });
 
-document.querySelectorAll(".copy").forEach(function(b){
+// ===== IP 地址切换：同步局域网地址、通用码与二维码 =====
+var ipSel = document.getElementById("ip-select"), addrLan = document.getElementById("addr-lan");
+function refreshByIp(){
+  var ip = ipSel.value;
+  addrLan.value = "http://" + ip + ":5005";
+  AUTO_CODE = "szvoxtap://connect?lan=" + ip + ":5005&usb=127.0.0.1:5005&port=5005&mode=auto&token=0vZJqG9oySA7";
+  drawQr(AUTO_CODE);
+}
+ipSel.addEventListener("change", refreshByIp);
+document.getElementById("ip-refresh").addEventListener("click", function(){ /* 原型：重新枚举本机网卡 IP */ });
+
+// ===== 复制按钮 =====
+document.querySelectorAll("[data-copy]").forEach(function(b){
   b.addEventListener("click", function(){
     var el = document.getElementById(b.dataset.copy);
-    var txt = el.value !== undefined ? el.value : el.textContent;
+    var txt = el.value !== undefined ? el.value : el.textContent.trim();
     if (navigator.clipboard) navigator.clipboard.writeText(txt);
+    var old = b.textContent;
     b.textContent = "已复制";
-    setTimeout(function(){ b.textContent = "复制"; }, 1000);
+    setTimeout(function(){ b.textContent = old; }, 1200);
   });
 });
 

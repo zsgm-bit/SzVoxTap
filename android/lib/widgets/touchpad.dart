@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_settings.dart';
+import '../services/air_mouse.dart';
 import '../services/hid_service.dart';
 import 'mouse_buttons.dart';
 
@@ -39,6 +40,7 @@ class _TouchpadState extends State<Touchpad> {
   double _travel = 0;   // 单指累计移动距离（判断是点还是划）
   bool _scrolled = false;
   bool _claimed = false; // 长按已消费本次手势
+  bool _airDown = false; // 本次按下落在飞鼠操控区（按下那一刻的模式）
 
   static const _slop = 8.0;   // 超过这个位移就不算「点」
   static const _tapMs = 320;  // 点按最长时长
@@ -97,17 +99,19 @@ class _TouchpadState extends State<Touchpad> {
   Widget build(BuildContext context) {
     final hid = HidService.instance;
     return AnimatedBuilder(
-      animation: hid,
+      animation: Listenable.merge([hid, AirMouse.instance]),
       builder: (context, _) {
         return Container(
           decoration: BoxDecoration(
             color: const Color(0xFF15171C),
             borderRadius: BorderRadius.circular(22),
             border: Border.all(
-              color: hid.ready
-                  ? const Color(0xFF26B36B).withValues(alpha: 0.4)
-                  : const Color(0xFF2A2F3A),
-              width: hid.ready ? 1.5 : 1,
+              color: AirMouse.instance.active
+                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.4)
+                  : hid.ready
+                      ? const Color(0xFF26B36B).withValues(alpha: 0.4)
+                      : const Color(0xFF2A2F3A),
+              width: hid.ready || AirMouse.instance.active ? 1.5 : 1,
             ),
           ),
           child: ClipRRect(
@@ -120,6 +124,18 @@ class _TouchpadState extends State<Touchpad> {
                   child: Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (evt) {
+                      // 飞鼠开启 → 本区域是「飞鼠操控区」，与触控板手势互斥：
+                      // 按住 = 指针移动（armed），松手 = 锁定。任何触控板手势
+                      // （移动/滚轮/点按/长按）都不再触发，避免两种输入同时生效。
+                      if (AirMouse.instance.active) {
+                        if (_pos.isEmpty) {
+                          _pos[evt.pointer] = evt.localPosition;
+                          _airDown = true;
+                          HapticFeedback.selectionClick();
+                          AirMouse.instance.arm();
+                        }
+                        return;
+                      }
                       _pos[evt.pointer] = evt.localPosition;
                       if (_pos.length == 1) {
                         _resetGesture();
@@ -136,6 +152,10 @@ class _TouchpadState extends State<Touchpad> {
                       final prev = _pos[evt.pointer];
                       if (prev == null) return;
                       _pos[evt.pointer] = evt.localPosition;
+                      // 飞鼠操控区：手指位置无意义（陀螺仪在采样），不产生触控板输出
+                      if (AirMouse.instance.active || AirMouse.instance.armed || _airDown) {
+                        return;
+                      }
                       final d = evt.localPosition - prev;
 
                       if (_pos.length >= 2) {
@@ -156,6 +176,12 @@ class _TouchpadState extends State<Touchpad> {
                     },
                     onPointerUp: (evt) {
                       _pos.remove(evt.pointer);
+                      if (_airDown) {
+                        AirMouse.instance.disarm();
+                        _airDown = false;
+                        _resetGesture();
+                        return;
+                      }
                       if (_pos.isNotEmpty) {
                         _peak = math.max(_peak, _pos.length + 1);
                         return;
@@ -173,6 +199,10 @@ class _TouchpadState extends State<Touchpad> {
                     },
                     onPointerCancel: (evt) {
                       _pos.remove(evt.pointer);
+                      if (_airDown) {
+                        AirMouse.instance.disarm();
+                        _airDown = false;
+                      }
                       if (_pos.isEmpty) {
                         _cancelHold();
                         _resetGesture();
@@ -198,13 +228,17 @@ class _TouchpadState extends State<Touchpad> {
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                !hid.enabled
-                                    ? '触控板 · 已关闭'
-                                    : hid.channel == 'bt'
-                                        ? '触控板 · 蓝牙'
-                                        : hid.channel == 'tcp'
-                                            ? '触控板 · HID'
-                                            : '触控板 · 未连接',
+                                AirMouse.instance.active
+                                    ? (AirMouse.instance.armed
+                                        ? '飞鼠 · 操控中（松手锁定）'
+                                        : '飞鼠操控区 · 按住移动')
+                                    : !hid.enabled
+                                        ? '触控板 · 已关闭'
+                                        : hid.channel == 'bt'
+                                            ? '触控板 · 蓝牙'
+                                            : hid.channel == 'tcp'
+                                                ? '触控板 · HID'
+                                                : '触控板 · 未连接',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: hid.ready
@@ -215,13 +249,36 @@ class _TouchpadState extends State<Touchpad> {
                             ],
                           ),
                         ),
-                        // 中心淡图标
-                        const Center(
-                          child: Icon(
-                            Icons.touch_app_outlined,
-                            size: 44,
-                            color: Color(0xFF2C313A),
-                          ),
+                        // 中心淡图标：飞鼠模式换成操控提示
+                        Center(
+                          child: AirMouse.instance.active
+                              ? Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.air_rounded,
+                                      size: 44,
+                                      color: const Color(0xFF2D6BFF)
+                                          .withValues(alpha: 0.45),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      '按住这里移动光标\n松手立即锁定',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.5,
+                                        color: const Color(0xFF2D6BFF)
+                                            .withValues(alpha: 0.75),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : const Icon(
+                                  Icons.touch_app_outlined,
+                                  size: 44,
+                                  color: Color(0xFF2C313A),
+                                ),
                         ),
                       ],
                     ),

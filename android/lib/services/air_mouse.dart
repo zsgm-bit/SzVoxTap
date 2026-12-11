@@ -35,6 +35,37 @@ class AirMouse extends ChangeNotifier {
   bool _active = false;
   bool get active => _active;
 
+  /// 指针武装状态（按住触控板操控区 = true）。
+  ///
+  /// 「按住=移动、松手=锁定」是空中鼠标的成熟模式（Steam Input 的
+  /// Hold to Enable Gyro、EvilKey 的 HOLD TO MOVE 都是它）：
+  ///   - 只有武装期间才向外发位移——操作起止有明确边界；
+  ///   - 未武装期间陀螺仪照常采样、零偏照常学习，但输出直接丢弃，
+  ///     手机怎么动都不会累积像素；
+  ///   - arm/disarm 各做一次 reanchor，起点不跳变、松手不可能再飘。
+  bool _armed = false;
+  bool get armed => _armed;
+
+  /// 开始操控：以当前姿态为新零点。
+  void arm() {
+    if (!_active || _armed) return;
+    _armed = true;
+    _filter.reanchor();
+    _lastSend = null;
+    _pxWindow = 0;
+    notifyListeners();
+  }
+
+  /// 停止操控：立刻锚定当前姿态、清残速与余量；期间的位移全部作废。
+  void disarm() {
+    if (!_armed) return;
+    _armed = false;
+    _filter.reanchor();
+    _lastSend = null;
+    _pxWindow = 0;
+    notifyListeners();
+  }
+
   /// 陀螺仪是否已判定「用户停手」（设置页用来解释光标为什么不再漂）
   bool get atRest => _active && _filter.atRest;
 
@@ -160,6 +191,7 @@ class AirMouse extends ChangeNotifier {
     _lastTs = null;
     _lastDt = null;
     _lastSend = null;
+    _armed = false;
     _filter.reset();
   }
 
@@ -194,7 +226,10 @@ class AirMouse extends ChangeNotifier {
       smoothing: s.airSmoothing,
     );
 
-    // 输出限频：攒够 10ms 再发一包，匹配 HID 报告周期
+    // 输出限频：攒够 10ms 再发一包，匹配 HID 报告周期。
+    // 未武装（手指没按住操控区）时只学零偏不发位移——pend 在 arm/disarm
+    // 时都会被 reanchor 清零，这里直接 return 即可，不占输出。
+    if (!_armed) return;
     final lastSend = _lastSend;
     if (lastSend != null &&
         now.difference(lastSend).inMicroseconds / 1000.0 < _sendIntervalMs) {
