@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     from PyQt5.QtCore import (
@@ -204,9 +206,9 @@ QLabel#crumb { font-size:11px; color:@ink3; }
 
 QFrame#banner { background:@bannerBg; border:1px solid @bannerLine;
                 border-radius:16px; }
-QLabel#bannerEyebrow { font-size:12px; color:@bannerMuted; }
-QLabel#bannerTitle { font-size:24px; font-weight:700; color:#FFFFFF; }
-QLabel#bannerHint { font-size:11px; color:@bannerHint; }
+QLabel#bannerEyebrow { font-size:14px; color:@bannerMuted; }
+QLabel#bannerTitle { font-size:29px; font-weight:700; color:#FFFFFF; }
+QLabel#bannerHint { font-size:12px; color:@bannerHint; }
 QLabel#bannerShot { background:#0F1117; border:1px solid #3C434F;
                     border-radius:8px; }
 
@@ -309,10 +311,11 @@ QPlainTextEdit { background:@fieldBg; border:1px solid @fieldLine;
                  font-size:11px; padding:6px 8px; }
 QPlainTextEdit#logView { border:1px solid @line; border-radius:9px;
                          color:@ink2; font-size:12px; padding:9px 12px; }
-QPlainTextEdit#codeArea { min-height:58px; max-height:58px;
+QPlainTextEdit#codeArea { min-height:34px; max-height:34px;
                           font-size:10px; color:@ink2; }
 
 QLabel#qrBox { background:#FFFFFF; border:1px solid @line; border-radius:12px; }
+QLabel#statValue { font-size:12.5px; font-weight:600; font-family:@mono; color:@ink; }
 QLabel#badgeGreen { background:@okBg; color:@okText; border-radius:6px;
                     padding:2px 8px; font-size:10px; }
 QLabel#badgeGray { background:@grayBg; color:@ink3; border-radius:6px;
@@ -986,16 +989,14 @@ class MainWindow(QWidget):
         return palette.get(name, palette["ink"])
 
     def _page_header(self, nav_index: int) -> QHBoxLayout:
-        _icon, _label, title, subtitle = NAV[nav_index]
+        _icon, _label, title, _subtitle = NAV[nav_index]
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 14)
         row.setSpacing(10)
         lbl_title = QLabel(title)
         lbl_title.setObjectName("pageTitle")
-        crumb = QLabel(subtitle)
-        crumb.setObjectName("crumb")
+        # 原型 topbar 只有页面标题，不再显示副标题面包屑
         row.addWidget(lbl_title, 0, Qt.AlignBottom)
-        row.addWidget(crumb, 0, Qt.AlignBottom)
         row.addStretch(1)
         return row
 
@@ -1098,12 +1099,15 @@ class MainWindow(QWidget):
         lay.addLayout(self._page_header(0))
         lay.addWidget(self._banner())
         lay.addWidget(self._quick_cards())
-        lay.addLayout(self._sect("连接"))
+        # 原型：卡片之间只留 12px 间距，不再额外套「连接 / 通用设置 / 软件辅助」分组标题
+        gap1 = QWidget()
+        gap1.setFixedHeight(12)
+        lay.addWidget(gap1)
         lay.addWidget(self._connection_panel())
-        lay.addLayout(self._sect("通用设置"))
+        gap2 = QWidget()
+        gap2.setFixedHeight(12)
+        lay.addWidget(gap2)
         lay.addWidget(self._general_card())
-        lay.addLayout(self._sect("软件辅助"))
-        lay.addWidget(self._assist_card())
         lay.addStretch(1)
         return self._scroll(content)
 
@@ -1209,7 +1213,8 @@ class MainWindow(QWidget):
         # 原型：单行极简 —— 左「图标 + 标题」，右「状态 + 文字操作」
         left = QHBoxLayout()
         left.setSpacing(9)
-        left.addWidget(self._icon_label(icon), 0, Qt.AlignVCenter)
+        left.addWidget(self._icon_label(icon, size=18, icon_size=16),
+                       0, Qt.AlignVCenter)
         lbl_title = QLabel(title)
         lbl_title.setObjectName("qcardTitle")
         left.addWidget(lbl_title, 0, Qt.AlignVCenter)
@@ -1229,122 +1234,250 @@ class MainWindow(QWidget):
         return card, btn
 
     def _connection_panel(self) -> QWidget:
-        panel, lay = self._panel()
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(12)
+        """原型连接卡：卡头（连接 / 状态 / 启动服务）+ 左二维码右参数 + 底部状态栏。"""
+        panel = QFrame()
+        panel.setObjectName("panel")
+        root = QVBoxLayout(panel)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
+        # ---------------- 卡头
+        head = QHBoxLayout()
+        head.setContentsMargins(18, 12, 18, 9)
+        head.setSpacing(10)
+        title = QLabel("连接")
+        title.setObjectName("panelTitle")
+        head.addWidget(title, 0, Qt.AlignVCenter)
+        badge = QWidget()
+        badge_lay = QHBoxLayout(badge)
+        badge_lay.setContentsMargins(7, 2, 8, 2)
+        badge_lay.setSpacing(6)
+        self.dot_run = QLabel()
+        self.dot_run.setFixedSize(6, 6)
+        self.dot_run.setToolTip("服务状态")
+        badge_lay.addWidget(self.dot_run, 0, Qt.AlignVCenter)
+        self.lbl_state = QLabel("未启动")
+        self.lbl_state.setObjectName("badgeGray")
+        badge_lay.addWidget(self.lbl_state, 0, Qt.AlignVCenter)
+        head.addWidget(badge, 0, Qt.AlignVCenter)
+        self._paint_dot(self.dot_run, self.c("ink4"))
+        head.addStretch(1)
+        self.btn_start = self._btn("启动服务", "btnPrimary")
+        self.btn_start.clicked.connect(self._toggle)
+        head.addWidget(self.btn_start, 0, Qt.AlignVCenter)
+        root.addLayout(head)
+        sep = QFrame()
+        sep.setObjectName("cellLine")
+        sep.setFixedHeight(1)
+        root.addWidget(sep)
+
+        # ---------------- 主体：左二维码 / 右页签与参数
         body = QHBoxLayout()
-        body.setSpacing(22)
+        body.setContentsMargins(18, 16, 18, 16)
+        body.setSpacing(28)
 
-        # 左：通道切换 + 二维码
-        qr_col = QVBoxLayout()
-        qr_col.setSpacing(8)
-        # 原型：连体页签「网络直连 / 线缆连接 / 蓝牙连接」。
-        # 前两项对应 lan/usb；蓝牙走系统 HID，无需扫码，单独一页说明。
+        qr_col = QWidget()
+        qr_col.setFixedWidth(212)
+        self.lbl_qr = QLabel("启动后显示二维码")
+        self.lbl_qr.setObjectName("qrBox")
+        self.lbl_qr.setFixedSize(212, 212)
+        self.lbl_qr.setAlignment(Qt.AlignCenter)
+        self._style_qr()
+        q = QVBoxLayout(qr_col)
+        q.setContentsMargins(0, 0, 0, 0)
+        q.addWidget(self.lbl_qr, 0, Qt.AlignHCenter | Qt.AlignTop)
+        body.addWidget(qr_col, 0, Qt.AlignTop)
+
+        info = QVBoxLayout()
+        info.setSpacing(13)
+        # 连体页签「网络直连 / 线缆连接 / 蓝牙连接」
         self.seg_channel = ChoiceBox(
             [("网络直连", "lan"), ("线缆连接", "usb"), ("蓝牙连接", "bt")])
         self.seg_channel.on_change = self._on_channel_changed
         self.seg_channel.set_value("lan")
-        seg_wrap = QWidget()
-        seg_lay = QHBoxLayout(seg_wrap)
-        seg_lay.setContentsMargins(0, 0, 0, 0)
-        seg_lay.addWidget(self.seg_channel, 0, Qt.AlignLeft)
-        seg_lay.addStretch(1)
-        qr_col.addWidget(seg_wrap)
+        info.addWidget(self.seg_channel, 0, Qt.AlignLeft)
 
-        self.lbl_qr = QLabel("启动后显示二维码")
-        self.lbl_qr.setObjectName("qrBox")
-        self.lbl_qr.setFixedSize(176, 176)
-        self.lbl_qr.setAlignment(Qt.AlignCenter)
-        self._style_qr()
-        qr_col.addWidget(self.lbl_qr, 0, Qt.AlignHCenter)
+        rows = QGridLayout()
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setHorizontalSpacing(14)
+        rows.setVerticalSpacing(9)
 
-        cap = QLabel("手机扫码后自动选通道")
-        cap.setObjectName("note")
-        cap.setAlignment(Qt.AlignHCenter)
-        qr_col.addWidget(cap)
+        ip_key = QLabel("IP 地址")
+        ip_key.setObjectName("setDesc")
+        self.cb_ip = QComboBox()
+        self.cb_ip.setFixedSize(150, 26)
+        self._fill_ips()
+        self.cb_ip.currentTextChanged.connect(self._on_ip_changed)
+        ip_row = QHBoxLayout()
+        ip_row.setContentsMargins(0, 0, 0, 0)
+        ip_row.setSpacing(7)
+        ip_row.addWidget(self.cb_ip, 0, Qt.AlignVCenter)
+        btn_ip_refresh = self._btn("", "btnIcon", "刷新网卡列表")
+        btn_ip_refresh.setIcon(make_icon("refresh", self.c("ink3"), 15, 1.8))
+        btn_ip_refresh.setIconSize(QSize(15, 15))
+        btn_ip_refresh.clicked.connect(self._fill_ips)
+        ip_row.addWidget(btn_ip_refresh, 0, Qt.AlignVCenter)
+        rows.addWidget(ip_key, 0, 0)
+        rows.addLayout(ip_row, 0, 1)
 
-        qr_box = QWidget()
-        qr_box.setFixedWidth(206)
-        qr_box.setLayout(qr_col)
-        body.addWidget(qr_box, 0, Qt.AlignTop)
-
-        # 右：端口 / 状态 / 连接码
-        info = QVBoxLayout()
-        info.setSpacing(9)
-
-        line1 = QHBoxLayout()
-        line1.setSpacing(9)
-        port_label = QLabel("端口")
-        port_label.setObjectName("sliderKey")
-        line1.addWidget(port_label, 0, Qt.AlignVCenter)
+        port_key = QLabel("端口")
+        port_key.setObjectName("setDesc")
         self.sp_port = QSpinBox()
         self.sp_port.setRange(1024, 65535)
         self.sp_port.setValue(int(os.getenv("VOX_PORT") or 5005))
-        self.sp_port.setFixedWidth(78)
-        line1.addWidget(self.sp_port, 0, Qt.AlignVCenter)
+        self.sp_port.setFixedSize(78, 26)
+        rows.addWidget(port_key, 1, 0)
+        rows.addWidget(self.sp_port, 1, 1)
 
-        self.dot_run = QLabel()
-        self.dot_run.setFixedSize(8, 8)
-        self.dot_run.setToolTip("监听状态")
-        line1.addWidget(self.dot_run, 0, Qt.AlignVCenter)
-        self._paint_dot(self.dot_run, self.c("ink4"))
-
-        self.lbl_state = QLabel("未启动")
-        self.lbl_state.setStyleSheet("font-size:11px;color:%s;" % self.c("ink3"))
-        line1.addWidget(self.lbl_state, 0, Qt.AlignVCenter)
-        line1.addStretch(1)
-
-        self.btn_start = self._btn("启动服务", "btnPrimary")
-        self.btn_start.clicked.connect(self._toggle)
-        line1.addWidget(self.btn_start, 0, Qt.AlignVCenter)
-        info.addLayout(line1)
-
-        line2 = QHBoxLayout()
-        line2.setSpacing(16)
-        self.lbl_peer = QLabel("等待手机")
-        self.lbl_peer.setStyleSheet("font-size:11px;color:%s;" % self.c("ink3"))
-        self.lbl_peer.setToolTip("手机连接状态")
-        line2.addWidget(self.lbl_peer)
-        self.lbl_rate = QLabel("0 包 / 0.0 KB/s")
-        self.lbl_rate.setStyleSheet("font-size:11px;color:%s;" % self.c("ink3"))
-        line2.addWidget(self.lbl_rate)
-        line2.addStretch(1)
-        info.addLayout(line2)
-
-        self.lbl_pin = QLabel("配对页 PIN：启动后显示")
+        pin_key = QLabel("配对 PIN")
+        pin_key.setObjectName("setDesc")
+        self.lbl_pin = QLabel("启动后显示")
         self.lbl_pin.setObjectName("note")
         self.lbl_pin.setToolTip("浏览器打开配对页时需输入；App 扫码无需输入")
-        info.addWidget(self.lbl_pin)
+        pin_row = QHBoxLayout()
+        pin_row.setContentsMargins(0, 0, 0, 0)
+        pin_row.setSpacing(6)
+        pin_row.addWidget(self.lbl_pin, 0, Qt.AlignVCenter)
+        tail = QLabel("（浏览器需输入）")
+        tail.setObjectName("note")
+        pin_row.addWidget(tail, 0, Qt.AlignVCenter)
+        pin_row.addStretch(1)
+        rows.addWidget(pin_key, 2, 0)
+        rows.addLayout(pin_row, 2, 1)
+        info.addLayout(rows)
 
         code_row = QHBoxLayout()
-        code_row.setSpacing(7)
+        code_row.setSpacing(8)
         self.ed_code = QPlainTextEdit()
         self.ed_code.setObjectName("codeArea")
         self.ed_code.setReadOnly(True)
         self.ed_code.setMinimumWidth(0)
-        self.ed_code.setFixedHeight(58)
-        self.ed_code.setPlaceholderText("启动服务后生成通用连接码")
+        self.ed_code.setFixedHeight(34)
+        self.ed_code.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.ed_code.setPlaceholderText("启动服务后生成连接码")
         code_row.addWidget(self.ed_code, 1)
         self.btn_copy = self._btn("复制", "btnSm")
-        self.btn_copy.setFixedHeight(31)
-        self.btn_copy.clicked.connect(self._open_code_dialog)
-        code_row.addWidget(self.btn_copy, 0, Qt.AlignTop)
+        self.btn_copy.setFixedHeight(34)
+        self.btn_copy.clicked.connect(self._copy_addr)
+        code_row.addWidget(self.btn_copy, 0, Qt.AlignVCenter)
         info.addLayout(code_row)
 
         self.lbl_conn_hint = QLabel(self._channel_hint())
         self.lbl_conn_hint.setObjectName("note")
         self.lbl_conn_hint.setWordWrap(True)
         info.addWidget(self.lbl_conn_hint)
-
         body.addLayout(info, 1)
-        lay.addLayout(body)
+        root.addLayout(body)
+
+        sep2 = QFrame()
+        sep2.setObjectName("cellLine")
+        sep2.setFixedHeight(1)
+        root.addWidget(sep2)
+
+        # ---------------- 底部状态栏：设备 / 传输速率 / 已收包 / 运行时长
+        foot = QHBoxLayout()
+        foot.setContentsMargins(18, 11, 18, 11)
+        foot.setSpacing(34)
+
+        def stat(k: str, value: QLabel) -> None:
+            cell = QHBoxLayout()
+            cell.setContentsMargins(0, 0, 0, 0)
+            cell.setSpacing(7)
+            k_lbl = QLabel(k)
+            k_lbl.setObjectName("setDesc")
+            cell.addWidget(k_lbl, 0, Qt.AlignVCenter)
+            value.setObjectName("statValue")
+            cell.addWidget(value, 0, Qt.AlignVCenter)
+            foot.addLayout(cell)
+
+        self.lbl_peer = QLabel("—")
+        self.lbl_peer.setToolTip("手机连接状态")
+        self.lbl_rate = QLabel("0.0 KB/s")
+        self.lbl_pkt = QLabel("0")
+        self.lbl_uptime = QLabel("00:00")
+        stat("设备", self.lbl_peer)
+        stat("传输速率", self.lbl_rate)
+        stat("已收包", self.lbl_pkt)
+        stat("运行时长", self.lbl_uptime)
+        foot.addStretch(1)
+        root.addLayout(foot)
         return panel
+
+    def _fill_ips(self) -> None:
+        """枚举本机 IPv4；下拉选中的地址会写进二维码连接码。"""
+        if not hasattr(self, "cb_ip"):
+            return
+        ips: list[str] = []
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("223.5.5.5", 80))
+            ips.append(s.getsockname()[0])
+            s.close()
+        except OSError:
+            pass
+        try:
+            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                if ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+        if "127.0.0.1" not in ips:
+            ips.append("127.0.0.1")
+        current = self.cb_ip.currentText()
+        self.cb_ip.blockSignals(True)
+        self.cb_ip.clear()
+        self.cb_ip.addItems(ips)
+        idx = self.cb_ip.findText(current)
+        self.cb_ip.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cb_ip.blockSignals(False)
+
+    def _on_ip_changed(self, _value: str) -> None:
+        self._last_code = ""
+        self._refresh_codes()
+
+    def _code_for_ip(self, code: str) -> str:
+        """把连接码里的 host 换成下拉选中的地址（局域网多个网卡时很关键）。"""
+        ip = self.cb_ip.currentText() if hasattr(self, "cb_ip") else ""
+        if not code or not ip or ip == "127.0.0.1":
+            return code
+        try:
+            u = urlparse(code)
+            q = dict(parse_qsl(u.query, keep_blank_values=True))
+            if q.get("host") == ip:
+                return code
+            q["host"] = ip
+            return urlunparse(u._replace(query=urlencode(q)))
+        except Exception:
+            return code
+
+    def _copy_addr(self) -> None:
+        text = self.ed_code.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._status("连接码已复制")
 
     def _general_card(self) -> QWidget:
         card = QFrame()
         card.setObjectName("setCard")
-        grid = QGridLayout(card)
+        root = QVBoxLayout(card)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        # 原型：通用设置卡自带标题栏
+        head = QWidget()
+        head_lay = QHBoxLayout(head)
+        head_lay.setContentsMargins(16, 13, 16, 9)
+        cap = QLabel("通用设置")
+        cap.setObjectName("panelTitle")
+        head_lay.addWidget(cap, 0, Qt.AlignVCenter)
+        head_lay.addStretch(1)
+        root.addWidget(head)
+        sep = QFrame()
+        sep.setObjectName("cellLine")
+        sep.setFixedHeight(1)
+        root.addWidget(sep)
+
+        grid_holder = QWidget()
+        grid = QGridLayout(grid_holder)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
         grid.setColumnStretch(0, 1)
@@ -1371,6 +1504,7 @@ class MainWindow(QWidget):
         self.choice_theme.set_value(self._theme_setting)
         grid.addWidget(self._set_cell("外观", "", self.choice_theme,
                                       line=False), 1, 1)
+        root.addWidget(grid_holder)
         return card
 
     def _assist_card(self) -> QWidget:
@@ -2244,15 +2378,12 @@ class MainWindow(QWidget):
             self._paint_dot(self.dot_run, self.c("ok") if self.runtime is not None
                             else self.c("ink4"))
         if hasattr(self, "lbl_state"):
-            self.lbl_state.setStyleSheet(
-                "font-size:11px;color:%s;" % self.c("ink3"))
+            self.lbl_state.setStyleSheet("color:%s;" % self.c("ink3"))
         if hasattr(self, "lbl_peer"):
             self.lbl_peer.setStyleSheet(
-                "font-size:11px;color:%s;"
-                % self.c("okText" if self._connected else "ink3"))
+                "color:%s;" % self.c("okText" if self._connected else "ink3"))
         if hasattr(self, "lbl_rate"):
-            self.lbl_rate.setStyleSheet(
-                "font-size:11px;color:%s;" % self.c("ink3"))
+            self.lbl_rate.setStyleSheet("color:%s;" % self.c("ink3"))
         if hasattr(self, "lbl_qr"):
             self._style_qr()
         self._paint_badge(self._connected)
@@ -2439,6 +2570,7 @@ class MainWindow(QWidget):
         self.runtime = rt
         rt.start_thread()
 
+        self._start_ts = time.time()
         self.btn_start.setText("停止服务")
         self.btn_start.setObjectName("btnDanger")
         _repolish(self.btn_start)
@@ -2473,9 +2605,12 @@ class MainWindow(QWidget):
         QTimer.singleShot(500, self._start)
 
     def _set_offline(self) -> None:
+        self._start_ts = None
+        if hasattr(self, "lbl_uptime"):
+            self.lbl_uptime.setText("00:00")
         self.lbl_state.setText("已停止")
         self.lbl_peer.setText("等待手机")
-        self.lbl_peer.setStyleSheet("font-size:11px;color:%s;" % self.c("ink3"))
+        self.lbl_peer.setStyleSheet("color:%s;" % self.c("ink3"))
         self.lbl_srv_state.setText("已停止")
         self.lbl_key_service.setText("未监听")
         self._paint_dot(self.dot_run, self.c("ink4"))
@@ -2486,7 +2621,7 @@ class MainWindow(QWidget):
             self.lbl_qr.setPixmap(QPixmap())
             self.lbl_qr.setText("启动后显示二维码")
             self._style_qr()
-            self.lbl_pin.setText("配对页 PIN：启动后显示")
+            self.lbl_pin.setText("启动后显示")
         self._set_connected(False)
 
     def _set_connected(self, connected: bool) -> None:
@@ -2531,7 +2666,7 @@ class MainWindow(QWidget):
         if channel == "bt":
             return ""  # 蓝牙走系统配对，没有连接码
         if channel == "lan":
-            return rt.connection_code or ""
+            return self._code_for_ip(rt.connection_code or "")
         if channel == "usb":
             return rt.usb_code or ""
         return rt.usb_code or rt.connection_code or ""
@@ -2566,11 +2701,16 @@ class MainWindow(QWidget):
             self.ed_code.setPlainText(code)
             self._set_qr(code)
         pin = rt.pair_pin
-        if pin and self.lbl_pin.text() != "配对页 PIN：%s" % pin:
-            self.lbl_pin.setText("配对页 PIN：%s" % pin)
+        if pin and self.lbl_pin.text() != str(pin):
+            self.lbl_pin.setText(str(pin))
         if rt.pair_url and hasattr(self, "lbl_pin"):
             self.lbl_pin.setToolTip(
                 "配对页：%s\n浏览器打开时需输入 PIN；App 扫码无需" % rt.pair_url)
+        # 每秒随连接码刷新一次运行时长
+        if hasattr(self, "lbl_uptime"):
+            start = getattr(self, "_start_ts", None)
+            secs = int(time.time() - start) if start else 0
+            self.lbl_uptime.setText("%02d:%02d" % (secs // 60, secs % 60))
 
     def _style_qr(self) -> None:
         """二维码未生成时画虚线占位，生成后换白底（扫码必须白底）。"""
@@ -2609,7 +2749,7 @@ class MainWindow(QWidget):
         connected = bool(snap.get("connected"))
         pin = snap.get("pair_pin") or ""
         if pin:
-            self.lbl_pin.setText("配对页 PIN：%s" % pin)
+            self.lbl_pin.setText(str(pin))
         if not listening:
             self._set_offline()
             return
@@ -2619,8 +2759,7 @@ class MainWindow(QWidget):
                                 " · UDP" if snap.get("udp") else ""))
         self.lbl_peer.setText("手机已连接" if connected else "等待手机")
         self.lbl_peer.setStyleSheet(
-            "font-size:11px;color:%s;"
-            % self.c("okText" if connected else "ink3"))
+            "color:%s;" % self.c("okText" if connected else "ink3"))
         self._paint_dot(self.dot_run, self.c("ok"))
         self.lbl_srv_state.setText("运行中")
         self.lbl_key_service.setText("正常")
@@ -2670,8 +2809,10 @@ class MainWindow(QWidget):
         combo.blockSignals(False)
 
     def _on_stats(self, s: dict) -> None:
-        self.lbl_rate.setText("%d 包 / %.1f KB/s" % (s.get("packets", 0),
-                                                     s.get("kbps", 0.0)))
+        if hasattr(self, "lbl_rate"):
+            self.lbl_rate.setText("%.1f KB/s" % s.get("kbps", 0.0))
+        if hasattr(self, "lbl_pkt"):
+            self.lbl_pkt.setText(str(s.get("packets", 0)))
 
     def _on_text(self, text: str, ok: bool, how: str) -> None:
         suffix = "已输入" if ok else "未输入（%s）" % how
