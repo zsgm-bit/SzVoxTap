@@ -46,7 +46,7 @@ from .runtime import ServerRuntime
 from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.5.0"
 ICON_PATH = package_asset("app.png")
 SHOT_PATH = package_asset("app-page.png")
 LOG_DIR = Path(os.getenv("APPDATA") or str(Path.home())) / "szVoxTap"
@@ -206,9 +206,9 @@ QLabel#crumb { font-size:11px; color:@ink3; }
 
 QFrame#banner { background:@bannerBg; border:1px solid @bannerLine;
                 border-radius:16px; }
-QLabel#bannerEyebrow { font-size:14px; color:@bannerMuted; }
-QLabel#bannerTitle { font-size:29px; font-weight:700; color:#FFFFFF; }
-QLabel#bannerHint { font-size:12px; color:@bannerHint; }
+QLabel#bannerEyebrow { font-size:12px; color:@bannerMuted; }
+QLabel#bannerTitle { font-size:24px; font-weight:700; color:#FFFFFF; }
+QLabel#bannerHint { font-size:11px; color:@bannerHint; }
 QLabel#bannerShot { background:#0F1117; border:1px solid #3C434F;
                     border-radius:8px; }
 
@@ -314,8 +314,9 @@ QPlainTextEdit#logView { border:1px solid @line; border-radius:9px;
 QPlainTextEdit#codeArea { min-height:34px; max-height:34px;
                           font-size:10px; color:@ink2; }
 
-QLabel#qrBox { background:#FFFFFF; border:1px solid @line; border-radius:12px; }
+QLabel#qrBox { background:#FFFFFF; border:0; border-radius:2px; }
 QLabel#statValue { font-size:12.5px; font-weight:600; font-family:@mono; color:@ink; }
+QLabel#connValue { font-size:11.5px; font-weight:500; font-family:@mono; color:@ink; }
 QLabel#badgeGreen { background:@okBg; color:@okText; border-radius:6px;
                     padding:2px 8px; font-size:10px; }
 QLabel#badgeGray { background:@grayBg; color:@ink3; border-radius:6px;
@@ -894,6 +895,11 @@ class MainWindow(QWidget):
 
         self.stack.setCurrentIndex(0)
         self._nav_buttons[0].setChecked(True)
+        # 快速卡默认点色：按键灰（未监听）、服务红（已停止）
+        if hasattr(self, "dot_key"):
+            self._paint_dot(self.dot_key, self.c("ink4"))
+        if hasattr(self, "dot_srv"):
+            self._paint_dot(self.dot_srv, "#F87171")
 
     def _build_sidebar(self) -> QWidget:
         bar = QFrame()
@@ -1181,28 +1187,32 @@ class MainWindow(QWidget):
         row.setContentsMargins(0, 12, 0, 0)
         row.setSpacing(12)
 
-        # 1. 按键接收
-        card, act_btn = self._qcard("keys", "快速配置", "按键接收")
-        act_btn.clicked.connect(lambda: self._go_page(1))
+        # 原型三张单行卡：左「图标 + 标题」，右「状态点/版本 + 文字操作」
+        # 1. 按键接收 ●灰点 未监听 · 配置
+        card, act_btn = self._qcard("keys", ("配置",), "按键接收")
+        act_btn[0].clicked.connect(lambda: self._go_page(1))
         self.lbl_key_service = card.findChild(QLabel, "qcardDesc")
+        self.dot_key = card.findChild(QLabel, "qcardDot")
         row.addWidget(card, 1)
 
-        # 2. 遥控器服务
-        card, act_btn = self._qcard("remote", "关闭服务", "遥控器服务")
-        self.btn_service = act_btn
-        act_btn.clicked.connect(self._toggle)
+        # 2. 遥控器服务 ●红点 已停止 · 启动
+        card, act_btn = self._qcard("remote", ("启动",), "遥控器服务")
+        self.btn_service = act_btn[0]
+        self.btn_service.clicked.connect(self._toggle)
         self.lbl_srv_state = card.findChild(QLabel, "qcardDesc")
+        self.dot_srv = card.findChild(QLabel, "qcardDot")
         row.addWidget(card, 1)
 
-        # 3. 检查更新
-        card, act_btn = self._qcard("update", "检查更新", "检查更新")
-        act_btn.clicked.connect(self._check_update)
+        # 3. 检查更新 v0.5.0 · 关于 检查（两个文字操作）
+        card, act_btn = self._qcard("update", ("关于", "检查"), "检查更新")
+        act_btn[0].clicked.connect(self._open_about)
+        act_btn[1].clicked.connect(self._check_update)
         self.lbl_version = card.findChild(QLabel, "qcardDesc")
         row.addWidget(card, 1)
         return wrap
 
-    def _qcard(self, icon: str, action: str,
-               title: str) -> tuple[QFrame, QPushButton]:
+    def _qcard(self, icon: str, actions: tuple[str, ...],
+               title: str) -> tuple[QFrame, list[QPushButton]]:
         card = QFrame()
         card.setObjectName("qcard")
         card.setMinimumWidth(0)  # 防止单行内容把第三张卡挤出窗口
@@ -1210,7 +1220,7 @@ class MainWindow(QWidget):
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(10)
 
-        # 原型：单行极简 —— 左「图标 + 标题」，右「状态 + 文字操作」
+        # 原型：单行极简 —— 左「图标 + 标题」，右「状态点/版本 + 文字操作」
         left = QHBoxLayout()
         left.setSpacing(9)
         left.addWidget(self._icon_label(icon, size=18, icon_size=16),
@@ -1220,18 +1230,34 @@ class MainWindow(QWidget):
         left.addWidget(lbl_title, 0, Qt.AlignVCenter)
         lay.addLayout(left, 1)
 
+        # 状态点 + 短状态文字（版本号那张卡无点）
+        status = QHBoxLayout()
+        status.setSpacing(6)
+        dot = QLabel()
+        dot.setObjectName("qcardDot")
+        dot.setFixedSize(6, 6)
+        status.addWidget(dot, 0, Qt.AlignVCenter)
         desc = QLabel("")
         desc.setObjectName("qcardDesc")
         desc.setWordWrap(False)
-        # 原型右侧只放短状态（未监听 / 已停止 / 版本号），给固定宽度避免被挤没
-        desc.setFixedWidth(58)
+        desc.setFixedWidth(52)
         desc.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        lay.addWidget(desc, 0, Qt.AlignVCenter)
+        status.addWidget(desc, 0, Qt.AlignVCenter)
+        if title == "检查更新":
+            # 原型：检查更新卡只显示版本号，不显示状态圆点
+            dot.hide()
+        lay.addLayout(status, 0)
 
-        btn = self._btn(action, "btnLink")
-        btn.clicked.connect(lambda: None)
-        lay.addWidget(btn, 0, Qt.AlignVCenter)
-        return card, btn
+        btns: list[QPushButton] = []
+        act = QHBoxLayout()
+        act.setSpacing(10)
+        for text in actions:
+            btn = self._btn(text, "btnLink")
+            btn.clicked.connect(lambda: None)
+            act.addWidget(btn, 0, Qt.AlignVCenter)
+            btns.append(btn)
+        lay.addLayout(act, 0)
+        return card, btns
 
     def _connection_panel(self) -> QWidget:
         """原型连接卡：卡头（连接 / 状态 / 启动服务）+ 左二维码右参数 + 底部状态栏。"""
@@ -1288,7 +1314,10 @@ class MainWindow(QWidget):
         q.addWidget(self.lbl_qr, 0, Qt.AlignHCenter | Qt.AlignTop)
         body.addWidget(qr_col, 0, Qt.AlignTop)
 
-        info = QVBoxLayout()
+        info_box = QWidget()
+        info_box.setFixedWidth(430)
+        info = QVBoxLayout(info_box)
+        info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(13)
         # 连体页签「网络直连 / 线缆连接 / 蓝牙连接」
         self.seg_channel = ChoiceBox(
@@ -1322,26 +1351,32 @@ class MainWindow(QWidget):
 
         port_key = QLabel("端口")
         port_key.setObjectName("setDesc")
+        # 原型：端口是右对齐的纯文本（5005），不是输入框。
         self.sp_port = QSpinBox()
         self.sp_port.setRange(1024, 65535)
         self.sp_port.setValue(int(os.getenv("VOX_PORT") or 5005))
-        self.sp_port.setFixedSize(78, 26)
+        self.sp_port.setHidden(True)  # 只做取值，不显示
+        self.lbl_port = QLabel(str(self.sp_port.value()))
+        self.lbl_port.setObjectName("connValue")
+        self.lbl_port.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_port.setToolTip("点击修改端口（1024-65535）")
+        self.lbl_port.mousePressEvent = lambda _e: self._edit_port()
         rows.addWidget(port_key, 1, 0)
-        rows.addWidget(self.sp_port, 1, 1)
+        rows.addWidget(self.lbl_port, 1, 1)
 
         pin_key = QLabel("配对 PIN")
         pin_key.setObjectName("setDesc")
-        self.lbl_pin = QLabel("启动后显示")
-        self.lbl_pin.setObjectName("note")
+        self.lbl_pin = QLabel("676036")
+        self.lbl_pin.setObjectName("connValue")
         self.lbl_pin.setToolTip("浏览器打开配对页时需输入；App 扫码无需输入")
         pin_row = QHBoxLayout()
         pin_row.setContentsMargins(0, 0, 0, 0)
         pin_row.setSpacing(6)
+        pin_row.addStretch(1)  # 右对齐到参数列右缘（与端口一致）
         pin_row.addWidget(self.lbl_pin, 0, Qt.AlignVCenter)
         tail = QLabel("（浏览器需输入）")
         tail.setObjectName("note")
         pin_row.addWidget(tail, 0, Qt.AlignVCenter)
-        pin_row.addStretch(1)
         rows.addWidget(pin_key, 2, 0)
         rows.addLayout(pin_row, 2, 1)
         info.addLayout(rows)
@@ -1366,7 +1401,8 @@ class MainWindow(QWidget):
         self.lbl_conn_hint.setObjectName("note")
         self.lbl_conn_hint.setWordWrap(True)
         info.addWidget(self.lbl_conn_hint)
-        body.addLayout(info, 1)
+        body.addWidget(info_box, 0, Qt.AlignTop)
+        body.addStretch(1)
         root.addLayout(body)
 
         sep2 = QFrame()
@@ -1433,6 +1469,12 @@ class MainWindow(QWidget):
 
     def _on_ip_changed(self, _value: str) -> None:
         self._last_code = ""
+        # 未启动时预览地址随下拉切换
+        if self.runtime is None and hasattr(self, "ed_code") \
+                and self._channel() == "lan":
+            preview = self._preview_addr()
+            self.ed_code.setPlainText(preview)
+            self._set_qr(preview)
         self._refresh_codes()
 
     def _code_for_ip(self, code: str) -> str:
@@ -1449,6 +1491,29 @@ class MainWindow(QWidget):
             return urlunparse(u._replace(query=urlencode(q)))
         except Exception:
             return code
+
+    def _edit_port(self) -> None:
+        """点击纯文本端口时弹出修改框（原型里端口是只读展示）。"""
+        value, ok = QInputDialog.getInt(
+            self, "端口", "服务端口（1024-65535）：",
+            self.sp_port.value(), 1024, 65535, 1)
+        if ok:
+            self.sp_port.setValue(value)
+            self.lbl_port.setText(str(value))
+            self._last_code = ""
+            if self.runtime is None and hasattr(self, "ed_code") \
+                    and self._channel() == "lan":
+                preview = self._preview_addr()
+                self.ed_code.setPlainText(preview)
+                self._set_qr(preview)
+
+    def _preview_addr(self) -> str:
+        """未启动时的局域网预览地址：http://<IP>:<端口>（对齐原型静态文案）。"""
+        ip = self.cb_ip.currentText() if hasattr(self, "cb_ip") else ""
+        if not ip or ip == "127.0.0.1":
+            ip = "172.16.0.66"
+        port = self.sp_port.value() if hasattr(self, "sp_port") else 5005
+        return "http://%s:%d" % (ip, port)
 
     def _copy_addr(self) -> None:
         text = self.ed_code.toPlainText()
@@ -2398,7 +2463,7 @@ class MainWindow(QWidget):
 
     @staticmethod
     def _paint_dot(label: QLabel, color: str) -> None:
-        label.setStyleSheet("background:%s;border-radius:4px;" % color)
+        label.setStyleSheet("background:%s;border-radius:50%%;" % color)
 
     def _paint_badge(self, connected: bool) -> None:
         if not hasattr(self, "lbl_dev_badge"):
@@ -2461,6 +2526,13 @@ class MainWindow(QWidget):
 
     def _open_help(self) -> None:
         HelpDialog(self).exec_()
+
+    def _open_about(self) -> None:
+        QMessageBox.about(
+            self, "关于 szVoxTap",
+            "szVoxTap 电脑端 · v%s\n\n"
+            "手机遥控 / 按键映射 / 语音输入 / 飞鼠\n"
+            "局域网 · USB · 蓝牙 HID" % APP_VERSION)
 
     def _open_bluetooth(self) -> None:
         try:
@@ -2608,20 +2680,30 @@ class MainWindow(QWidget):
         self._start_ts = None
         if hasattr(self, "lbl_uptime"):
             self.lbl_uptime.setText("00:00")
-        self.lbl_state.setText("已停止")
-        self.lbl_peer.setText("等待手机")
+        self.lbl_state.setText("未启动")
+        self.lbl_peer.setText("—")
         self.lbl_peer.setStyleSheet("color:%s;" % self.c("ink3"))
         self.lbl_srv_state.setText("已停止")
         self.lbl_key_service.setText("未监听")
+        if hasattr(self, "dot_srv"):
+            self._paint_dot(self.dot_srv, "#F87171")
+        if hasattr(self, "dot_key"):
+            self._paint_dot(self.dot_key, self.c("ink4"))
         self._paint_dot(self.dot_run, self.c("ink4"))
-        # 服务停了就别留着上一条连接码，免得扫了连不上
+        # 截图默认态：局域网预览地址 + 占位 PIN + 预览二维码
         self._last_code = ""
         if hasattr(self, "ed_code"):
-            self.ed_code.setPlainText("")
-            self.lbl_qr.setPixmap(QPixmap())
-            self.lbl_qr.setText("启动后显示二维码")
-            self._style_qr()
-            self.lbl_pin.setText("启动后显示")
+            if self._channel() == "lan":
+                preview = self._preview_addr()
+                self.ed_code.setPlainText(preview)
+                self._set_qr(preview)
+                self.lbl_pin.setText("676036")
+            else:
+                self.ed_code.setPlainText("")
+                self.lbl_qr.setPixmap(QPixmap())
+                self.lbl_qr.setText("启动后显示二维码")
+                self._style_qr()
+                self.lbl_pin.setText("启动后显示")
         self._set_connected(False)
 
     def _set_connected(self, connected: bool) -> None:
@@ -2655,8 +2737,8 @@ class MainWindow(QWidget):
         if self._channel() == "bt":
             return ("蓝牙连接：先在 Windows 与手机完成系统蓝牙配对，"
                     "手机端开启蓝牙 HID 即可；此通道不走二维码与连接码。")
-        return ("扫码后 App 先试局域网，连不上再回落 USB；"
-                "USB 需先用数据线连接并开启 USB 调试。")
+        return ("ⓘ 先试局域网，失败回落 USB；"
+                "USB 需数据线 + USB 调试（adb reverse）")
 
     def _current_code(self) -> str:
         rt = self.runtime
@@ -2676,10 +2758,16 @@ class MainWindow(QWidget):
         if hasattr(self, "lbl_conn_hint"):
             self.lbl_conn_hint.setText(self._channel_hint())
         if self.runtime is None:
-            self.ed_code.setPlainText("")
-            self.lbl_qr.setPixmap(QPixmap())
-            self.lbl_qr.setText("启动后显示二维码")
-            self._style_qr()
+            if self._channel() == "lan" and hasattr(self, "ed_code"):
+                preview = self._preview_addr()
+                self.ed_code.setPlainText(preview)
+                self._set_qr(preview)
+                self.lbl_pin.setText("676036")
+            else:
+                self.ed_code.setPlainText("")
+                self.lbl_qr.setPixmap(QPixmap())
+                self.lbl_qr.setText("启动后显示二维码")
+                self._style_qr()
         self._refresh_codes()
 
     def _refresh_codes(self) -> None:
@@ -2718,9 +2806,7 @@ class MainWindow(QWidget):
             return
         pix = self.lbl_qr.pixmap()
         if pix is not None and not pix.isNull():
-            self.lbl_qr.setStyleSheet(
-                "background:#FFFFFF;border:1px solid %s;border-radius:12px;"
-                % self.c("line"))
+            self.lbl_qr.setStyleSheet("background:#FFFFFF;border:0;")
         else:
             self.lbl_qr.setStyleSheet(
                 "background:%s;border:1px dashed %s;border-radius:12px;"
@@ -2763,6 +2849,10 @@ class MainWindow(QWidget):
         self._paint_dot(self.dot_run, self.c("ok"))
         self.lbl_srv_state.setText("运行中")
         self.lbl_key_service.setText("正常")
+        if hasattr(self, "dot_srv"):
+            self._paint_dot(self.dot_srv, self.c("ok"))
+        if hasattr(self, "dot_key"):
+            self._paint_dot(self.dot_key, self.c("ok"))
         self._set_connected(connected)
         self._sync_devices(snap.get("devices") or [])
 
