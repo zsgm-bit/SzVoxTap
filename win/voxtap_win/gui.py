@@ -170,7 +170,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "bannerBg": "#1A1D23", "bannerLine": "#262B33",
         "bannerMuted": "#8A95A5", "bannerHint": "#7C8798",
         "scroll": "#D5D9E0", "phoneBg": "#F7F8FA",
-        "switchKnob": "#FFFFFF", "switchOff": "#DFE3EA",
+        "switchKnob": "#FFFFFF", "switchOff": "#EDF1F6",
     },
     "dark": {
         "canvas": "#0F1116", "surface": "#151821", "surface2": "#1B2029",
@@ -189,7 +189,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "bannerBg": "#12151C", "bannerLine": "#232833",
         "bannerMuted": "#8A95A5", "bannerHint": "#7C8798",
         "scroll": "#2B323E", "phoneBg": "#1B2029",
-        "switchKnob": "#E9EFF8", "switchOff": "#2B323E",
+        "switchKnob": "#E9EFF8", "switchOff": "#232833",
     },
 }
 
@@ -218,13 +218,24 @@ QLabel#bannerShot { background:#0F1117; border:1px solid #3C434F;
 
 QFrame#panel, QFrame#qcard, QFrame#setCard {
     background:@surface; border:1px solid @line; border-radius:14px; }
-QLabel#panelTitle { font-size:12px; font-weight:600; color:@ink; }
-QLabel#qcardTitle { font-size:13px; font-weight:600; color:@ink; }
+QLabel#panelTitle { font-size:12.5px; font-weight:600; color:@ink; }
+QLabel#qcardTitle { font-size:13px; font-weight:500; color:@ink; }
 QLabel#qcardDesc { font-size:11px; color:@ink3; }
 QLabel#qcardIc { background:transparent; border-radius:4px; }
-QLabel#note { font-size:10px; color:@ink3; }
-QLabel#setTitle { font-size:12px; font-weight:600; color:@ink; }
-QLabel#setDesc { font-size:10px; color:@ink3; }
+QLabel#note { font-size:10.5px; color:@ink3; }
+QLabel#setTitle { font-size:12.5px; font-weight:600; color:@ink; }
+QLabel#setDesc { font-size:10.5px; color:@ink3; }
+QLabel#connKey { font-size:11.5px; color:@ink3; }
+QLabel#statKey { font-size:11px; color:@ink4; }
+/* 连接卡底部状态栏：浅灰底 + 上细线（原型 .conn-ft） */
+QFrame#connFoot { background:@surface2; border:none;
+                  border-top:1px solid @lineSoft;
+                  border-bottom-left-radius:14px;
+                  border-bottom-right-radius:14px; }
+/* 通用设置两列网格：1px 缝隙透出底色即分隔线（原型 .set-grid） */
+QFrame#setGrid { background:@lineSoft; border:none; }
+QFrame#setCell { background:@surface; }
+QWidget#connRow { background:transparent; }
 QLabel#sectLabel { font-size:11px; color:@ink3; }
 QFrame#sectLine { background:@line; border:none; }
 QFrame#cellLine { background:@lineSoft; border:none; }
@@ -233,7 +244,7 @@ QFrame#phonePreview { background:@phoneBg; border:1px solid @line;
                       border-radius:22px; }
 QFrame#dpad { background:@fieldBg; border:1px solid @line; border-radius:98px; }
 QLabel#detailVal { font-family:@mono; font-size:13px; font-weight:600;
-                   color:@ok; }
+                   color:@brand; }
 QLabel#detailValMuted { font-size:12px; color:@ink3; }
 QLabel#keyHeading { font-size:20px; font-weight:700; color:@ink; }
 QLabel#sliderValue { font-size:11px; color:@ink3; }
@@ -260,6 +271,12 @@ QPushButton#btnDanger:hover { background:@badBg; }
 QPushButton#btnLink { background:transparent; border:none; color:@ink2;
                       padding:2px 0; min-height:22px; font-size:11px; }
 QPushButton#btnLink:hover { color:@ink; text-decoration:underline; }
+/* 快速卡右侧的文字操作：无按钮框、无最小高度（原型 .qcard-act .link） */
+QPushButton#qcardLink { background:transparent; border:none; padding:0;
+                        min-height:18px; max-height:18px; min-width:0;
+                        font-size:12px; color:@ink3; }
+QPushButton#qcardLink:hover { color:@ink; }
+QPushButton#qcardLink[strong="true"] { color:@ink; font-weight:500; }
 QPushButton#btnIcon { background:transparent; border:1px solid transparent;
                       border-radius:8px; min-width:30px; max-width:30px;
                       min-height:30px; max-height:30px; padding:0; }
@@ -291,32 +308,38 @@ QPushButton#pkey { background:@fieldBg; border:1px solid @fieldLine;
                    border-radius:11px; font-size:12px; font-weight:600;
                    color:@ink; padding:0; }
 QPushButton#pkey:hover { border-color:@fieldLineHover; }
-QPushButton#pkeySel { background:@brandSoft; border:2px solid @ok;
+QPushButton#pkeySel { background:@brandSoft; border:2px solid @brand;
                       border-radius:11px; font-size:12px; font-weight:600;
-                      color:@ok; padding:0; }
+                      color:@brand; padding:0; }
 QPushButton#pdir { background:@surface2; border:1px solid @fieldLine;
                    border-radius:22px; padding:0; }
 QPushButton#pdir:hover { border-color:@fieldLineHover; }
-QPushButton#pdirSel { background:@brandSoft; border:2px solid @ok;
+QPushButton#pdirSel { background:@brandSoft; border:2px solid @brand;
                       border-radius:22px; padding:0; }
 QPushButton#pok { background:@surface; border:1px solid @fieldLine;
                   border-radius:28px; font-size:12px; font-weight:700;
                   color:@ink; padding:0; }
-QPushButton#pokSel { background:@brandSoft; border:2px solid @ok;
+QPushButton#pokSel { background:@brandSoft; border:2px solid @brand;
                      border-radius:28px; font-size:12px; font-weight:700;
-                     color:@ok; padding:0; }
+                     color:@brand; padding:0; }
 QPushButton#pvoice { background:@fieldBg; border:1px solid @fieldLine;
                      border-radius:26px; padding:0; }
-QPushButton#pvoiceSel { background:@brandSoft; border:2px solid @ok;
+QPushButton#pvoiceSel { background:@brandSoft; border:2px solid @brand;
                         border-radius:26px; padding:0; }
 
 QLineEdit, QComboBox, QSpinBox { background:@fieldBg;
               border:1px solid @fieldLine; border-radius:7px;
               padding:0 9px; min-height:30px; color:@ink; font-size:12px; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color:@ink3; }
+/* 下拉框：自绘 chevron，去掉系统按钮的方框（原型 .select） */
+QComboBox { padding-right:24px; }
+QComboBox::drop-down { subcontrol-origin:padding;
+              subcontrol-position:center right; width:20px;
+              border:none; background:transparent; }
+QComboBox::down-arrow { image:url(@chevron); width:10px; height:10px; }
 QComboBox QAbstractItemView { background:@surface; color:@ink;
               border:1px solid @line; selection-background-color:@brandSoft;
-              selection-color:@ok; outline:none; }
+              selection-color:@ink; outline:none; }
 QSpinBox::up-button, QSpinBox::down-button { width:0; }
 
 QPlainTextEdit { background:@fieldBg; border:1px solid @fieldLine;
@@ -325,7 +348,7 @@ QPlainTextEdit { background:@fieldBg; border:1px solid @fieldLine;
 QPlainTextEdit#logView { border:1px solid @line; border-radius:9px;
                          color:@ink2; font-size:12px; padding:9px 12px; }
 QPlainTextEdit#codeArea { min-height:34px; max-height:34px;
-                          font-size:10px; color:@ink2; }
+                          font-size:11px; color:@ink2; }
 
 QLabel#qrBox { background:#FFFFFF; border:0; border-radius:2px; }
 QLabel#statValue { font-size:12.5px; font-weight:600; font-family:@mono; color:@ink; }
@@ -334,18 +357,18 @@ QLabel#badgeGreen { background:@okBg; color:@okText; border-radius:6px;
                     padding:2px 8px; font-size:10px; }
 QLabel#badgeGray { background:@grayBg; color:@ink3; border-radius:6px;
                    padding:2px 8px; font-size:10px; }
-/* 横幅内的状态胶囊缩小（原型：13px 高） */
+/* 横幅内的状态胶囊缩小（原型 .banner-row .badge：13px 高 / 4px 圆角） */
 QFrame#banner QLabel#badgeGreen, QFrame#banner QLabel#badgeGray {
-    border-radius:4px; padding:0 5px; font-size:9px; }
+    border-radius:4px; padding:0 5px; font-size:8px; }
 /* 设置单元格标题后的小徽章（原型 .set-cell .badge，19px 高） */
 QLabel[cellBadge="true"] { border-radius:5px; padding:1px 7px; font-size:10px; }
 
 QSlider::groove:horizontal { height:4px; background:@track; border-radius:2px; }
-QSlider::sub-page:horizontal { height:4px; background:@ok; border-radius:2px; }
-QSlider::handle:horizontal { width:12px; height:12px; margin:-5px 0;
+QSlider::sub-page:horizontal { height:4px; background:@brand; border-radius:2px; }
+QSlider::handle:horizontal { width:14px; height:14px; margin:-6px 0;
                              border-radius:7px; background:@surface;
-                             border:1px solid @ok; }
-QSlider::handle:horizontal:hover { background:@okBg; }
+                             border:1px solid @brand; }
+QSlider::handle:horizontal:hover { background:@brandSoft; }
 
 QScrollArea { background:transparent; border:none; }
 QScrollArea > QWidget > QWidget { background:transparent; }
@@ -362,6 +385,35 @@ QScrollBar::handle:horizontal { background:@scroll; border-radius:4px;
 """
 
 
+def chevron_file() -> str:
+    """QSS 的下拉箭头只能引用文件，这里生成一张 10×10 的 chevron。
+
+    两个主题共用同一个灰（原型 --ink-4 附近），所以只生成一份。
+    """
+    path = LOG_DIR / "chevron.png"
+    try:
+        if not path.exists():
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            pix = QPixmap(10, 10)
+            pix.fill(Qt.transparent)
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(QColor("#8A95A5"), 1.4)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            shape = QPainterPath()
+            shape.moveTo(2.5, 3.8)
+            shape.lineTo(5.0, 6.3)
+            shape.lineTo(7.5, 3.8)
+            painter.drawPath(shape)
+            painter.end()
+            pix.save(str(path), "PNG")
+    except Exception:
+        pass
+    return str(path).replace("\\", "/")
+
+
 def build_qss(theme: str) -> str:
     """把色板替换进 QSS 模板。
 
@@ -370,6 +422,7 @@ def build_qss(theme: str) -> str:
     palette = dict(PALETTES.get(theme) or PALETTES["light"])
     palette["font"] = FONT_STACK
     palette["mono"] = MONO_STACK
+    palette["chevron"] = chevron_file()
     out = QSS_TEMPLATE
     for key in sorted(palette, key=len, reverse=True):
         out = out.replace("@" + key, palette[key])
@@ -542,7 +595,8 @@ class Switch(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = QRectF(0, 0, self.width(), self.height())
-        track = QColor(palette["ok"] if self.isChecked()
+        # 原型 .switch.on{background:var(--brand)}：打开态是近黑，不是绿色
+        track = QColor(palette["brand"] if self.isChecked()
                        else palette["switchOff"])
         painter.setPen(Qt.NoPen)
         painter.setBrush(track)
@@ -551,6 +605,33 @@ class Switch(QAbstractButton):
         painter.setBrush(QColor(palette["switchKnob"]))
         left = 17.0 if self.isChecked() else 2.0
         painter.drawEllipse(QRectF(left, 2, 15, 15))
+        painter.end()
+
+
+class Dot(QWidget):
+    """直径 6~8px 的状态圆点（原型 .dot）。
+
+    之前用 QLabel + border-radius:50% 的写法在小尺寸下会被栅格化成方块，
+    这里直接画椭圆，边缘是干净的。
+    """
+
+    def __init__(self, size: int = 6, color: str = "#9CA3AF",
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color = color
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self._color))
+        painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
         painter.end()
 
 
@@ -853,7 +934,7 @@ class MainWindow(QWidget):
         self.setWindowTitle("szVoxTap · 电脑端")
         self.setWindowIcon(app_icon())
         self.resize(980, 690)
-        self.setMinimumSize(900, 620)
+        self.setMinimumSize(820, 600)
 
         self.runtime: ServerRuntime | None = None
         self._closing = False
@@ -1089,7 +1170,10 @@ class MainWindow(QWidget):
                   pad: tuple[int, int, int, int] = (16, 13, 16, 13),
                   badge: str = "") -> QWidget:
         """设置面板里的一个格子：左标题(+可选徽章)+说明，右控件，底部分隔线。"""
-        cell = QWidget()
+        # 用 QFrame 而不是 QWidget：普通 QWidget 需要 WA_StyledBackground
+        # 才会画 QSS 里的 background，这里直接用 QFrame 省事。
+        cell = QFrame()
+        cell.setObjectName("setCell")
         outer = QVBoxLayout(cell)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -1157,9 +1241,9 @@ class MainWindow(QWidget):
         # 标题 29px；下方提示；右列上「蓝牙设置 ↗」下「选择设备」，底部对齐。
         card = QFrame()
         card.setObjectName("banner")
-        card.setFixedHeight(122)
+        card.setFixedHeight(140)
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(18, 12, 18, 12)
+        lay.setContentsMargins(18, 13, 18, 13)
         lay.setSpacing(50)
 
         shot = QLabel()
@@ -1198,18 +1282,18 @@ class MainWindow(QWidget):
         meta.addLayout(top)
 
         bottom = QVBoxLayout()
-        bottom.setSpacing(1)
+        bottom.setSpacing(6)  # 原型 .banner-bottom gap:6px
+        bottom.addStretch(1)  # 标题与提示整体贴底（space-between 的下半块）
         title = QLabel("szVoxTap 手机端")
         title.setObjectName("bannerTitle")
         bottom.addWidget(title, 0, Qt.AlignLeft)
         self.lbl_dev_hint = QLabel("等待手机通过二维码或连接码接入")
         self.lbl_dev_hint.setObjectName("bannerHint")
         bottom.addWidget(self.lbl_dev_hint, 0, Qt.AlignLeft)
-        bottom.addStretch(1)
         meta.addLayout(bottom, 1)
         lay.addLayout(meta, 1)
 
-        # 右列：上「蓝牙设置 ↗」下「选择设备」，整体底部对齐，两行间距 30
+        # 右列：上「蓝牙设置 ↗」下「选择设备」，整列贴底，两行间距 30
         actions = QVBoxLayout()
         actions.setSpacing(30)
         actions.setContentsMargins(0, 0, 0, 0)
@@ -1219,10 +1303,7 @@ class MainWindow(QWidget):
         btn_pick = self._btn("选择设备", "btnSolid", "粘贴手机连接码完成配对")
         btn_pick.clicked.connect(self._choose_device)
         actions.addWidget(btn_pick, 0, Qt.AlignRight)
-        actions.addStretch(1)
-        actions_wrapper = QWidget()
-        actions_wrapper.setLayout(actions)
-        lay.addWidget(actions_wrapper, 0, Qt.AlignBottom)
+        lay.addLayout(actions, 0)
         return card
 
     def _quick_cards(self) -> QWidget:
@@ -1236,7 +1317,7 @@ class MainWindow(QWidget):
         card, act_btn = self._qcard("keys", ("配置",), "按键接收")
         act_btn[0].clicked.connect(lambda: self._go_page(1))
         self.lbl_key_service = card.findChild(QLabel, "qcardDesc")
-        self.dot_key = card.findChild(QLabel, "qcardDot")
+        self.dot_key = card.findChild(Dot, "qcardDot")
         row.addWidget(card, 1)
 
         # 2. 遥控器服务 ●红点 已停止 · 启动
@@ -1244,7 +1325,7 @@ class MainWindow(QWidget):
         self.btn_service = act_btn[0]
         self.btn_service.clicked.connect(self._toggle)
         self.lbl_srv_state = card.findChild(QLabel, "qcardDesc")
-        self.dot_srv = card.findChild(QLabel, "qcardDot")
+        self.dot_srv = card.findChild(Dot, "qcardDot")
         row.addWidget(card, 1)
 
         # 3. 检查更新 v0.5.0 · 关于 检查（两个文字操作）
@@ -1261,13 +1342,13 @@ class MainWindow(QWidget):
         card.setObjectName("qcard")
         card.setMinimumWidth(0)  # 防止单行内容把第三张卡挤出窗口
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(12)
 
         # 原型：单行极简 —— 左「图标 + 标题」，右「状态点/版本 + 文字操作」
         left = QHBoxLayout()
-        left.setSpacing(9)
-        left.addWidget(self._icon_label(icon, size=18, icon_size=16),
+        left.setSpacing(11)
+        left.addWidget(self._icon_label(icon, size=16, icon_size=16),
                        0, Qt.AlignVCenter)
         lbl_title = QLabel(title)
         lbl_title.setObjectName("qcardTitle")
@@ -1277,9 +1358,9 @@ class MainWindow(QWidget):
         # 状态点 + 短状态文字（版本号那张卡无点）
         status = QHBoxLayout()
         status.setSpacing(6)
-        dot = QLabel()
+        dot = Dot(6, self.c("ink4"))
         dot.setObjectName("qcardDot")
-        dot.setFixedSize(6, 6)
+        dot.setToolTip("状态")
         status.addWidget(dot, 0, Qt.AlignVCenter)
         desc = QLabel("")
         desc.setObjectName("qcardDesc")
@@ -1296,7 +1377,10 @@ class MainWindow(QWidget):
         act = QHBoxLayout()
         act.setSpacing(10)
         for text in actions:
-            btn = self._btn(text, "btnLink")
+            btn = self._btn(text, "qcardLink")
+            # 原型：只有「启动」用强色（.link.strong），其余是灰字
+            if text == "启动":
+                btn.setProperty("strong", True)
             btn.clicked.connect(lambda: None)
             act.addWidget(btn, 0, Qt.AlignVCenter)
             btns.append(btn)
@@ -1322,8 +1406,7 @@ class MainWindow(QWidget):
         badge_lay = QHBoxLayout(badge)
         badge_lay.setContentsMargins(7, 2, 8, 2)
         badge_lay.setSpacing(6)
-        self.dot_run = QLabel()
-        self.dot_run.setFixedSize(6, 6)
+        self.dot_run = Dot(6, self.c("ink4"))
         self.dot_run.setToolTip("服务状态")
         badge_lay.addWidget(self.dot_run, 0, Qt.AlignVCenter)
         self.lbl_state = QLabel("未启动")
@@ -1359,7 +1442,8 @@ class MainWindow(QWidget):
         body.addWidget(qr_col, 0, Qt.AlignTop)
 
         info_box = QWidget()
-        info_box.setFixedWidth(430)
+        # 原型 .conn-rows 是 max-width:430，不是固定宽；窄窗口要能继续收
+        info_box.setMaximumWidth(430)
         info = QVBoxLayout(info_box)
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(13)
@@ -1371,32 +1455,52 @@ class MainWindow(QWidget):
         self.seg_channel.set_value("lan")
         info.addWidget(self.seg_channel, 0, Qt.AlignLeft)
 
-        rows = QGridLayout()
+        rows = QVBoxLayout()
         rows.setContentsMargins(0, 0, 0, 0)
-        rows.setHorizontalSpacing(14)
-        rows.setVerticalSpacing(9)
+        rows.setSpacing(0)
 
-        ip_key = QLabel("IP 地址")
-        ip_key.setObjectName("setDesc")
+        def conn_row(key_text: str, value: QWidget, last: bool = False) -> None:
+            """一行「键 + 值」，底部 1px 分隔线（原型 .conn-row）。"""
+            holder = QWidget()
+            holder.setObjectName("connRow")
+            col = QVBoxLayout(holder)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(0)
+            body = QWidget()
+            line = QHBoxLayout(body)
+            line.setContentsMargins(0, 0, 0, 6)
+            line.setSpacing(14)
+            key = QLabel(key_text)
+            key.setObjectName("connKey")
+            line.addWidget(key, 0, Qt.AlignVCenter)
+            line.addStretch(1)
+            line.addWidget(value, 0, Qt.AlignVCenter)
+            col.addWidget(body)
+            if not last:
+                sep = QFrame()
+                sep.setObjectName("cellLine")
+                sep.setFixedHeight(1)
+                col.addWidget(sep)
+                col.addSpacing(6)
+            rows.addWidget(holder)
+
         self.cb_ip = QComboBox()
         self.cb_ip.setFixedSize(150, 26)
         self._fill_ips()
         self.cb_ip.currentTextChanged.connect(self._on_ip_changed)
-        ip_row = QHBoxLayout()
-        ip_row.setContentsMargins(0, 0, 0, 0)
-        ip_row.setSpacing(7)
-        ip_row.addStretch(1)  # 右对齐到参数列右缘（原型值列统一右对齐）
-        ip_row.addWidget(self.cb_ip, 0, Qt.AlignVCenter)
+        ip_row = QWidget()
+        ip_lay = QHBoxLayout(ip_row)
+        ip_lay.setContentsMargins(0, 0, 0, 0)
+        ip_lay.setSpacing(7)
+        ip_lay.addWidget(self.cb_ip, 0, Qt.AlignVCenter)
         btn_ip_refresh = self._btn("", "btnIcon", "刷新网卡列表")
         btn_ip_refresh.setIcon(make_icon("refresh", self.c("ink3"), 15, 1.8))
         btn_ip_refresh.setIconSize(QSize(15, 15))
+        btn_ip_refresh.setFixedSize(26, 26)
         btn_ip_refresh.clicked.connect(self._fill_ips)
-        ip_row.addWidget(btn_ip_refresh, 0, Qt.AlignVCenter)
-        rows.addWidget(ip_key, 0, 0)
-        rows.addLayout(ip_row, 0, 1)
+        ip_lay.addWidget(btn_ip_refresh, 0, Qt.AlignVCenter)
+        conn_row("IP 地址", ip_row)
 
-        port_key = QLabel("端口")
-        port_key.setObjectName("setDesc")
         # 原型：端口是右对齐的纯文本（5005），不是输入框。
         self.sp_port = QSpinBox()
         self.sp_port.setRange(1024, 65535)
@@ -1407,24 +1511,20 @@ class MainWindow(QWidget):
         self.lbl_port.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.lbl_port.setToolTip("点击修改端口（1024-65535）")
         self.lbl_port.mousePressEvent = lambda _e: self._edit_port()
-        rows.addWidget(port_key, 1, 0)
-        rows.addWidget(self.lbl_port, 1, 1)
+        conn_row("端口", self.lbl_port)
 
-        pin_key = QLabel("配对 PIN")
-        pin_key.setObjectName("setDesc")
         self.lbl_pin = QLabel("676036")
         self.lbl_pin.setObjectName("connValue")
         self.lbl_pin.setToolTip("浏览器打开配对页时需输入；App 扫码无需输入")
-        pin_row = QHBoxLayout()
-        pin_row.setContentsMargins(0, 0, 0, 0)
-        pin_row.setSpacing(6)
-        pin_row.addStretch(1)  # 右对齐到参数列右缘（与端口一致）
-        pin_row.addWidget(self.lbl_pin, 0, Qt.AlignVCenter)
+        pin_row = QWidget()
+        pin_lay = QHBoxLayout(pin_row)
+        pin_lay.setContentsMargins(0, 0, 0, 0)
+        pin_lay.setSpacing(6)
+        pin_lay.addWidget(self.lbl_pin, 0, Qt.AlignVCenter)
         tail = QLabel("（浏览器需输入）")
         tail.setObjectName("note")
-        pin_row.addWidget(tail, 0, Qt.AlignVCenter)
-        rows.addWidget(pin_key, 2, 0)
-        rows.addLayout(pin_row, 2, 1)
+        pin_lay.addWidget(tail, 0, Qt.AlignVCenter)
+        conn_row("配对 PIN", pin_row, last=True)
         info.addLayout(rows)
 
         code_row = QHBoxLayout()
@@ -1450,8 +1550,7 @@ class MainWindow(QWidget):
         self.lbl_conn_hint.setObjectName("note")
         self.lbl_conn_hint.setWordWrap(True)
         info.addWidget(self.lbl_conn_hint)
-        body.addWidget(info_box, 0, Qt.AlignTop)
-        body.addStretch(1)
+        body.addWidget(info_box, 1)
         root.addLayout(body)
 
         sep2 = QFrame()
@@ -1460,7 +1559,9 @@ class MainWindow(QWidget):
         root.addWidget(sep2)
 
         # ---------------- 底部状态栏：设备 / 传输速率 / 已收包 / 运行时长
-        foot = QHBoxLayout()
+        foot_wrap = QFrame()
+        foot_wrap.setObjectName("connFoot")
+        foot = QHBoxLayout(foot_wrap)
         foot.setContentsMargins(18, 11, 18, 11)
         foot.setSpacing(34)
 
@@ -1469,7 +1570,7 @@ class MainWindow(QWidget):
             cell.setContentsMargins(0, 0, 0, 0)
             cell.setSpacing(7)
             k_lbl = QLabel(k)
-            k_lbl.setObjectName("setDesc")
+            k_lbl.setObjectName("statKey")
             cell.addWidget(k_lbl, 0, Qt.AlignVCenter)
             value.setObjectName("statValue")
             cell.addWidget(value, 0, Qt.AlignVCenter)
@@ -1485,7 +1586,7 @@ class MainWindow(QWidget):
         stat("已收包", self.lbl_pkt)
         stat("运行时长", self.lbl_uptime)
         foot.addStretch(1)
-        root.addLayout(foot)
+        root.addWidget(foot_wrap)
         return panel
 
     def _fill_ips(self) -> None:
@@ -1590,24 +1691,26 @@ class MainWindow(QWidget):
         sep.setFixedHeight(1)
         root.addWidget(sep)
 
-        grid_holder = QWidget()
+        grid_holder = QFrame()
+        grid_holder.setObjectName("setGrid")
         grid = QGridLayout(grid_holder)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(0)
+        # 原型 .set-grid：1px 缝隙 + 底色当分隔线，两列随宽度自适应
+        grid.setSpacing(1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
 
         self.chk_boot = self._mk_switch(bool(self._prefs.get("boot")))
         self.chk_boot.toggled.connect(self._save_prefs)
         grid.addWidget(self._set_cell("随 Windows 启动", "登录后后台运行",
-                                      self.chk_boot), 0, 0)
+                                      self.chk_boot, line=False), 0, 0)
 
         self.chk_autostart = self._mk_switch(
             bool(self._prefs.get("autostart", True)))
         self.chk_autostart.toggled.connect(self._save_prefs)
         grid.addWidget(self._set_cell("启动程序时自动运行服务",
                                       "自动连接上次的手机",
-                                      self.chk_autostart), 0, 1)
+                                      self.chk_autostart, line=False), 0, 1)
 
         self.chk_hide = self._mk_switch(bool(self._prefs.get("hide")))
         self.chk_hide.toggled.connect(self._save_prefs)
@@ -1675,16 +1778,14 @@ class MainWindow(QWidget):
         body.setSpacing(20)
         body.addWidget(self._phone_preview(), 0, Qt.AlignTop)
         body.addWidget(self._key_detail_panel(), 1, Qt.AlignTop)
-        lay.addLayout(body, 1)
+        lay.addLayout(body)
+
+        # 原型 .keys-foot：紧跟键盘预览下方（margin-top 14），不是贴窗口底
+        lay.addSpacing(14)
+        lay.addLayout(self._keys_bottom_bar())
+        lay.addStretch(1)
 
         outer.addWidget(self._scroll(content), 1)
-
-        # 底部操作行固定在窗口底部，不随内容滚动
-        foot = QWidget()
-        foot_lay = QHBoxLayout(foot)
-        foot_lay.setContentsMargins(20, 10, 20, 14)
-        foot_lay.addLayout(self._keys_bottom_bar())
-        outer.addWidget(foot)
         return page
 
     def _phone_preview(self) -> QWidget:
@@ -1716,8 +1817,16 @@ class MainWindow(QWidget):
         lay.addLayout(top)
 
         voice = self._phone_key("voice")
+        # QSS 的 min-height 会覆盖 setFixedSize 设的最小高度，布局空间不够时
+        # 语音键会被压扁成椭圆。这里套一层固定尺寸的容器，保证 52×52 正圆。
+        voice_slot = QWidget()
+        voice_slot.setFixedSize(voice.width(), voice.height())
+        slot_lay = QVBoxLayout(voice_slot)
+        slot_lay.setContentsMargins(0, 0, 0, 0)
+        slot_lay.setSpacing(0)
+        slot_lay.addWidget(voice)
         lay.addSpacing(14)
-        lay.addWidget(voice, 0, Qt.AlignHCenter)
+        lay.addWidget(voice_slot, 0, Qt.AlignHCenter)
         return card
 
     def _phone_dpad(self) -> QWidget:
@@ -1741,6 +1850,7 @@ class MainWindow(QWidget):
         btn.setFocusPolicy(Qt.NoFocus)
         width, height = self._key_size(button)
         btn.setFixedSize(width, height)
+        btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         if button in ("up", "down", "left", "right"):
             btn.setIconSize(QSize(16, 16))
             btn.setIcon(make_icon(button, self.c("ink2"), 16, 2.0))
@@ -1808,7 +1918,7 @@ class MainWindow(QWidget):
 
             cap = QLabel(press_label)
             cap.setObjectName("sliderKey")
-            cap.setFixedWidth(42)
+            cap.setFixedWidth(52)  # 原型 .detail-row 首列 52px
             body_lay.addWidget(cap, 0, Qt.AlignVCenter)
 
             value = QLabel("未设置")
@@ -1852,10 +1962,10 @@ class MainWindow(QWidget):
             object_name = self._key_object_name(button, selected)
 
             if button in ("up", "down", "left", "right"):
-                btn.setIcon(make_icon(button, self.c("ok") if selected
+                btn.setIcon(make_icon(button, self.c("brand") if selected
                                       else self.c("ink2"), 16, 2.0))
             elif button == "voice":
-                btn.setIcon(make_icon("voice", self.c("ok") if selected
+                btn.setIcon(make_icon("voice", self.c("brand") if selected
                                       else self.c("ink2"), 19, 1.7))
             else:
                 btn.setText(PHONE_GLYPH.get(button) or self._elide(name, 6))
@@ -2198,7 +2308,7 @@ class MainWindow(QWidget):
         head, _title = self._panel_header("飞鼠（体感鼠标）")
         # 多设备：参数按设备存，这里选「改哪一台」
         self.cb_air_device = QComboBox()
-        self.cb_air_device.setFixedWidth(150)
+        self.cb_air_device.setFixedWidth(170)
         self.cb_air_device.setToolTip("参数按设备单独保存；"
                                       "选「默认配置」= 所有设备共用")
         self.cb_air_device.addItem("默认配置（所有设备）", "")
@@ -2261,7 +2371,8 @@ class MainWindow(QWidget):
 
     def _refresh_air_values(self) -> None:
         self.lbl_air_sens.setText("%.1f" % (self.sl_air_sens.value() / 10.0))
-        self.lbl_air_smooth.setText("%d%%" % self.sl_air_smooth.value())
+        # 原型显示 0.55 这种小数，和 App 端设置页一致
+        self.lbl_air_smooth.setText("%.2f" % (self.sl_air_smooth.value() / 100.0))
         self.lbl_air_size.setText("%d px" % self.sl_air_size.value())
 
     def _paint_air_color_btn(self) -> None:
@@ -2399,8 +2510,19 @@ class MainWindow(QWidget):
         lay.setSpacing(0)
         lay.addLayout(self._page_header(LOG_PAGE))
 
-        panel, c = self._panel()
-        c.setContentsMargins(16, 14, 16, 14)
+        panel = QFrame()
+        panel.setObjectName("panel")
+        c = QVBoxLayout(panel)
+        c.setContentsMargins(16, 0, 16, 16)
+        c.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 13, 0, 9)
+        cap = QLabel("日志")
+        cap.setObjectName("panelTitle")
+        head.addWidget(cap, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        c.addLayout(head)
 
         tools = QHBoxLayout()
         tools.setSpacing(9)
@@ -2429,20 +2551,61 @@ class MainWindow(QWidget):
         btn_export.clicked.connect(self._export_log)
         tools.addWidget(btn_export)
         c.addLayout(tools)
+        c.addSpacing(10)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
         self.log_view.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         self.log_view.setFont(QFont("Consolas", 10))
-        self.log_view.setMinimumHeight(240)
-        c.addWidget(self.log_view, 1)
+        # 原型 .log-view：min-height 230，随内容增长但不吃掉整页高度
+        self.log_view.setMinimumHeight(230)
+        self.log_view.setMaximumHeight(460)
+        c.addWidget(self.log_view)
 
         self.lbl_log_footer = QLabel("显示 0 / 共 0 条")
         self.lbl_log_footer.setObjectName("note")
+        c.addSpacing(7)
         c.addWidget(self.lbl_log_footer)
 
-        lay.addWidget(panel, 1)
+        # ---------------- 诊断日志（原型：分隔线 + 两个文字链 + 开关）
+        sep = QFrame()
+        sep.setObjectName("cellLine")
+        sep.setFixedHeight(1)
+        c.addSpacing(12)
+        c.addWidget(sep)
+
+        diag = QWidget()
+        diag_lay = QHBoxLayout(diag)
+        diag_lay.setContentsMargins(0, 13, 0, 0)
+        diag_lay.setSpacing(10)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(1)
+        diag_title = QLabel("诊断日志")
+        diag_title.setObjectName("setTitle")
+        text_col.addWidget(diag_title)
+        diag_desc = QLabel("记录按键与语音排查信息，本地保存")
+        diag_desc.setObjectName("setDesc")
+        text_col.addWidget(diag_desc)
+        diag_lay.addLayout(text_col, 1)
+
+        btn_help = self._btn("查看帮助 ↗", "btnLink")
+        btn_help.clicked.connect(self._open_help)
+        diag_lay.addWidget(btn_help, 0, Qt.AlignVCenter)
+
+        btn_dir = self._btn("打开日志位置", "btnLink")
+        btn_dir.clicked.connect(self._open_log_dir)
+        diag_lay.addWidget(btn_dir, 0, Qt.AlignVCenter)
+
+        self.chk_diag = self._mk_switch(bool(self._prefs.get("diag")))
+        self.chk_diag.setToolTip("写入 %s" % (LOG_DIR / "diag.log"))
+        self.chk_diag.toggled.connect(self._save_prefs)
+        diag_lay.addWidget(self.chk_diag, 0, Qt.AlignVCenter)
+        c.addWidget(diag)
+
+        lay.addWidget(panel)
+        lay.addStretch(1)
         return page
 
     # ------------------------------------------------------------ 外观
@@ -2518,7 +2681,10 @@ class MainWindow(QWidget):
         return text if len(text) <= limit else text[: limit - 1] + "…"
 
     @staticmethod
-    def _paint_dot(label: QLabel, color: str) -> None:
+    def _paint_dot(label: QWidget, color: str) -> None:
+        if isinstance(label, Dot):
+            label.set_color(color)
+            return
         label.setStyleSheet("background:%s;border-radius:50%%;" % color)
 
     def _paint_badge(self, connected: bool) -> None:
@@ -2672,8 +2838,20 @@ class MainWindow(QWidget):
         if len(self._log_lines) > LOG_LIMIT:
             del self._log_lines[: len(self._log_lines) - LOG_LIMIT]
         self._status(msg)
+        if getattr(self, "chk_diag", None) is not None \
+                and self.chk_diag.isChecked():
+            self._write_diag(line)
         if hasattr(self, "stack") and self.stack.currentIndex() == LOG_PAGE:
             self._refresh_log_view()
+
+    def _write_diag(self, line: str) -> None:
+        """「诊断日志」开关打开时把同一份日志落到 %APPDATA%\\szVoxTap\\diag.log。"""
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            with (LOG_DIR / "diag.log").open("a", encoding="utf-8") as fh:
+                fh.write("%s %s\n" % (time.strftime("%Y-%m-%d"), line))
+        except Exception:
+            pass
 
     def _toggle(self) -> None:
         if self.runtime is None:
@@ -2867,7 +3045,8 @@ class MainWindow(QWidget):
                 % (self.c("surface2"), self.c("line"), self.c("ink3")))
 
     def _set_qr(self, text: str) -> None:
-        pix = make_qr_pixmap(text, 176)
+        # 二维码填满 212 的白框（原型 .qr-box），只留 2 模块静区保证可扫
+        pix = make_qr_pixmap(text, 212)
         if not pix.isNull():
             self.lbl_qr.setText("")
             self.lbl_qr.setPixmap(pix)
@@ -2971,6 +3150,21 @@ class MainWindow(QWidget):
             return
         self.lbl_live.setText("实时结果 · %s" % self._elide(text, 40))
 
+    # ------------------------------------------------------------ 窄窗口
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        """原型 @container (max-width:820px)：快速卡收起状态文字与版本号。
+
+        窗口最小宽度放宽到 820 后这条才会真的触发；更窄时三张卡仍保持一行，
+        只是不再显示「未监听 / 已停止 / v0.5.0」这几个弱信息。
+        """
+        super().resizeEvent(event)
+        narrow = self.width() < 860
+        self._narrow = narrow
+        for name in ("lbl_key_service", "lbl_srv_state", "lbl_version"):
+            label = getattr(self, name, None)
+            if label is not None:
+                label.setVisible(not narrow)
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         self._timer.stop()
@@ -3002,31 +3196,35 @@ class Bridge(QObject):
     partial = pyqtSignal(str)
 
 
-def make_qr_pixmap(text: str, size: int = 176) -> QPixmap:
-    """用 qrcode 生成 QR 模块矩阵，直接画成 QPixmap（不依赖 PIL）。"""
+def make_qr_pixmap(text: str, size: int = 212) -> QPixmap:
+    """用 qrcode 生成 QR 模块矩阵，直接画成 QPixmap（不依赖 PIL）。
+
+    模块宽度按 size/total 取浮点、关闭抗锯齿后落到设备像素，
+    这样不同长度的连接码都能填满 size 的正方形，和原型一样不留大白边。
+    """
     try:
         import qrcode
     except ImportError:
         return QPixmap()
-    qr = qrcode.QRCode(border=2)
+    qr = qrcode.QRCode(border=1)
     qr.add_data(text)
     qr.make(fit=True)
     modules = qr.modules
     n = len(modules)
-    quiet = 2
+    quiet = 1
     total = n + quiet * 2
-    cell = max(2, size // total)
-    canvas = cell * total
-    img = QImage(canvas, canvas, QImage.Format_RGB32)
+    cell = size / float(total)
+    img = QImage(size, size, QImage.Format_RGB32)
     img.fill(QColor("#FFFFFF"))
     painter = QPainter(img)
+    painter.setRenderHint(QPainter.Antialiasing, False)
     painter.setPen(Qt.NoPen)
     painter.setBrush(QColor("#000000"))
     for y, row in enumerate(modules):
         for x, on in enumerate(row):
             if on:
-                painter.drawRect((x + quiet) * cell, (y + quiet) * cell,
-                                 cell, cell)
+                painter.drawRect(QRectF((x + quiet) * cell, (y + quiet) * cell,
+                                        cell, cell))
     painter.end()
     return QPixmap.fromImage(img)
 
