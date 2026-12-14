@@ -209,13 +209,27 @@ QLabel#navTip { font-size:10px; color:@navInk2; }
 QLabel#pageTitle { font-size:19px; font-weight:700; color:@ink; }
 QLabel#crumb { font-size:11px; color:@ink3; }
 
-QFrame#banner { background:@bannerBg; border:1px solid @bannerLine;
-                border-radius:16px; }
-QLabel#bannerEyebrow { font-size:14px; color:@bannerMuted; }
-QLabel#bannerTitle { font-size:29px; font-weight:700; color:#FFFFFF; }
-QLabel#bannerHint { font-size:11.5px; color:@bannerHint; }
-QLabel#bannerShot { background:#0F1117; border:1px solid #3C434F;
-                    border-radius:8px; }
+/* 设备横幅：白底 + 1px 浅边框，和下方「连接」卡同一套语言 */
+QFrame#banner { background:@surface; border:1px solid @line;
+                border-radius:14px; }
+QLabel#bannerEyebrow { font-size:12px; color:@ink3; }
+QLabel#bannerTitle { font-size:16px; font-weight:600; color:@ink; }
+QLabel#bannerHint { font-size:12px; color:@ink3; }
+QLabel#bannerIcon { background:@grayBg; border:1px solid @lineSoft;
+                    border-radius:10px; }
+/* 横幅里的「已连接 / 未连接」胶囊：绿底绿字、全圆角 */
+QFrame#banner QLabel#badgeGreen, QFrame#banner QLabel#badgeGray {
+    border-radius:9px; padding:0 8px; font-size:11px; min-height:18px;
+    max-height:18px; }
+/* 横幅右上「蓝牙设置 ›」：灰字链接，不是按钮 */
+QPushButton#bannerLink { background:transparent; border:none; padding:0;
+                         color:@ink3; font-size:12px; min-height:20px;
+                         max-height:20px; }
+QPushButton#bannerLink:hover { color:@ink; }
+/* 横幅右下「选择设备」：全卡唯一的深色块 */
+QPushButton#btnPick { background:@brand; color:@onBrand; border:1px solid @brand;
+                      border-radius:8px; font-size:12px; font-weight:600;
+                      padding:0 14px; min-height:32px; max-height:32px; }
 
 QFrame#panel, QFrame#qcard, QFrame#setCard {
     background:@surface; border:1px solid @line; border-radius:14px; }
@@ -244,6 +258,8 @@ QFrame#cellLine { background:@lineSoft; border:none; }
 QFrame#phonePreview { background:@phoneBg; border:1px solid @line;
                       border-radius:22px; }
 QFrame#dpad { background:@fieldBg; border:1px solid @line; border-radius:98px; }
+QFrame#dpadInner { background:@surface; border:1px solid @line;
+                   border-radius:75px; }
 QLabel#detailVal { font-family:@mono; font-size:13px; font-weight:600;
                    color:@brand; }
 QLabel#detailValMuted { font-size:12px; color:@ink3; }
@@ -278,6 +294,10 @@ QPushButton#qcardLink { background:transparent; border:none; padding:0;
                         font-size:12px; color:@ink3; }
 QPushButton#qcardLink:hover { color:@ink; }
 QPushButton#qcardLink[strong="true"] { color:@ink; font-weight:500; }
+/* 侧栏底部：帮助 / 关于（居中文字入口） */
+QPushButton#sideLink { background:transparent; border:none; padding:0;
+                       color:@navInk2; font-size:12px; text-align:center; }
+QPushButton#sideLink:hover { color:@navInk; }
 QPushButton#btnIcon { background:transparent; border:1px solid transparent;
                       border-radius:8px; min-width:30px; max-width:30px;
                       min-height:30px; max-height:30px; padding:0; }
@@ -305,32 +325,41 @@ QPushButton#segBtn { background:transparent; border:none;
                      color:@ink2; }
 QPushButton#segBtn[first="true"] { border-left:none; }
 QPushButton#segBtn:checked { background:@brand; color:@onBrand; }
-QPushButton#pkey { background:@fieldBg; border:1px solid @fieldLine;
-                   border-radius:11px; font-size:12px; font-weight:600;
+QPushButton#pkey { background:@surface; border:1px solid @fieldLine;
+                   border-radius:10px; font-size:12px; font-weight:500;
                    color:@ink; padding:0; }
-QPushButton#pkey:hover { border-color:@fieldLineHover; }
-QPushButton#pkeySel { background:@brandSoft; border:2px solid @brand;
-                      border-radius:11px; font-size:12px; font-weight:600;
-                      color:@brand; padding:0; }
-QPushButton#pdir { background:@surface2; border:1px solid @fieldLine;
+QPushButton#pkey:hover { border-color:@fieldLineHover; background:@surface2; }
+QPushButton#pkeySel { background:@surface; border:2px solid @ink;
+                      border-radius:10px; font-size:12px; font-weight:600;
+                      color:@ink; padding:0; }
+QPushButton#pdir { background:@surface; border:1px solid @fieldLine;
                    border-radius:22px; padding:0; }
-QPushButton#pdir:hover { border-color:@fieldLineHover; }
-QPushButton#pdirSel { background:@brandSoft; border:2px solid @brand;
+QPushButton#pdir:hover { border-color:@fieldLineHover; background:@surface2; }
+QPushButton#pdirSel { background:@surface; border:2px solid @ink;
                       border-radius:22px; padding:0; }
 QPushButton#pok { background:@surface; border:1px solid @fieldLine;
                   border-radius:28px; font-size:12px; font-weight:700;
                   color:@ink; padding:0; }
-QPushButton#pokSel { background:@brandSoft; border:2px solid @brand;
+QPushButton#pok:hover { border-color:@fieldLineHover; }
+QPushButton#pokSel { background:@surface; border:2px solid @ink;
                      border-radius:28px; font-size:12px; font-weight:700;
-                     color:@brand; padding:0; }
-QPushButton#pvoice { background:@fieldBg; border:1px solid @fieldLine;
+                     color:@ink; padding:0; }
+QPushButton#pvoice { background:@surface; border:1px solid @fieldLine;
                      border-radius:26px; padding:0; }
-QPushButton#pvoiceSel { background:@brandSoft; border:2px solid @brand;
+QPushButton#pvoice:hover { border-color:@fieldLineHover; background:@surface2; }
+QPushButton#pvoiceSel { background:@surface; border:2px solid @ink;
                         border-radius:26px; padding:0; }
 
 QLineEdit, QComboBox, QSpinBox { background:@fieldBg;
               border:1px solid @fieldLine; border-radius:7px;
               padding:0 9px; min-height:30px; color:@ink; font-size:12px; }
+/* 连接卡里的端口：无边框数字，右对齐，看起来是纯文本但可编辑 */
+QSpinBox#connPort { background:transparent; border:1px solid transparent;
+                    border-radius:6px; padding:0 2px; min-height:22px;
+                    max-height:22px; font-size:12.5px; font-weight:600;
+                    font-family:@mono; color:@ink; }
+QSpinBox#connPort:hover { border-color:@fieldLine; background:@surface2; }
+QSpinBox#connPort:focus { border-color:@ink3; background:@surface; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color:@ink3; }
 /* 下拉框：自绘 chevron，去掉系统按钮的方框（原型 .select） */
 QComboBox { padding-right:24px; }
@@ -358,9 +387,6 @@ QLabel#badgeGreen { background:@okBg; color:@okText; border-radius:6px;
                     padding:2px 8px; font-size:10px; }
 QLabel#badgeGray { background:@grayBg; color:@ink3; border-radius:6px;
                    padding:2px 8px; font-size:10px; }
-/* 横幅内的状态胶囊缩小（原型 .banner-row .badge：13px 高 / 4px 圆角） */
-QFrame#banner QLabel#badgeGreen, QFrame#banner QLabel#badgeGray {
-    border-radius:4px; padding:0 5px; font-size:8px; }
 /* 设置单元格标题后的小徽章（原型 .set-cell .badge，19px 高） */
 QLabel[cellBadge="true"] { border-radius:5px; padding:1px 7px; font-size:10px; }
 
@@ -516,6 +542,10 @@ def icon_path(name: str) -> QPainterPath:
         p.moveTo(12, 19)
         p.lineTo(5, 12)
         p.lineTo(12, 5)
+    elif name == "phone":
+        p.addRoundedRect(QRectF(7, 3, 10, 18), 2.5, 2.5)
+        p.moveTo(10.4, 18.2)
+        p.lineTo(13.6, 18.2)
     elif name == "right":
         p.moveTo(5, 12)
         p.lineTo(19, 12)
@@ -1049,19 +1079,19 @@ class MainWindow(QWidget):
 
         lay.addStretch(1)
 
-        btn_help = NavButton("help", "帮助", self._theme)
-        btn_help.setToolTip("界面说明都在这里")
-        btn_help.clicked.connect(self._open_help)
-        self._nav_buttons.append(btn_help)
-        lay.addWidget(btn_help)
-
+        # 底部：灰色分割线在帮助上方，帮助/关于居中
         divider = QFrame()
         divider.setObjectName("cellLine")
         divider.setFixedHeight(1)
-        wrap = QVBoxLayout()
-        wrap.setContentsMargins(8, 10, 8, 0)
-        wrap.addWidget(divider)
-        lay.addLayout(wrap)
+        div_wrap = QVBoxLayout()
+        div_wrap.setContentsMargins(8, 0, 8, 8)
+        div_wrap.addWidget(divider)
+        lay.addLayout(div_wrap)
+
+        btn_help = self._side_link("帮助", self._open_help, "界面说明都在这里")
+        lay.addWidget(btn_help)
+        btn_about = self._side_link("关于", self._open_about, "版本与项目信息")
+        lay.addWidget(btn_about)
 
         status = QWidget()
         status.setVisible(False)  # 原型把连接状态收进横幅，侧栏不再占一行
@@ -1079,6 +1109,16 @@ class MainWindow(QWidget):
 
         self._paint_dot(self.side_dot, self.c("ink4"))
         return bar
+
+    def _side_link(self, text: str, slot, tip: str) -> QPushButton:
+        """侧栏底部居中的文字入口（帮助 / 关于）。"""
+        btn = QPushButton(text)
+        btn.setObjectName("sideLink")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(tip)
+        btn.setFixedHeight(26)
+        btn.clicked.connect(slot)
+        return btn
 
     def _scroll(self, content: QWidget) -> QWidget:
         area = QScrollArea()
@@ -1242,34 +1282,28 @@ class MainWindow(QWidget):
         return self._scroll(content)
 
     def _banner(self) -> QWidget:
-        # 原型 banner：左手机缩略图(96 高, margin-left 30) / 中状态+标题 / 右操作列
-        # 状态行：当前设备 + 绿色「未连接」徽章 + 刷新图标；
-        # 标题 29px；下方提示；右列上「蓝牙设置 ↗」下「选择设备」，底部对齐。
+        """设备横幅：白底卡片 + 绿色状态胶囊，深色只留给「选择设备」。
+
+        和下方「连接」卡同一套语言（surface + 1px line + 14px 圆角），
+        深色从「一大块」收成「一小颗」，识别度保留、重量平衡。
+        """
         card = QFrame()
         card.setObjectName("banner")
-        card.setFixedHeight(140)
+        card.setFixedHeight(104)
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(18, 13, 18, 13)
-        lay.setSpacing(50)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(14)
 
-        shot = QLabel()
-        shot.setObjectName("bannerShot")
-        shot.setFixedSize(45, 96)
-        shot.setAlignment(Qt.AlignCenter)
-        if SHOT_PATH.exists():
-            pix = QPixmap(str(SHOT_PATH)).scaled(
-                43, 94, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            shot.setPixmap(rounded_pixmap(pix, 5))
-        shot.setToolTip("手机端主页")
-        shot_wrap = QWidget()
-        sw = QHBoxLayout(shot_wrap)
-        sw.setContentsMargins(30, 0, 0, 0)  # 原型 .banner-shot margin-left:30px
-        sw.setSpacing(0)
-        sw.addWidget(shot, 0, Qt.AlignVCenter)
-        lay.addWidget(shot_wrap, 0, Qt.AlignVCenter)
+        icon_box = QLabel()
+        icon_box.setObjectName("bannerIcon")
+        icon_box.setFixedSize(48, 48)
+        icon_box.setAlignment(Qt.AlignCenter)
+        icon_box.setPixmap(make_icon_pixmap("phone", self.c("ink2"), 22, 1.6))
+        icon_box.setToolTip("手机端主页")
+        lay.addWidget(icon_box, 0, Qt.AlignVCenter)
 
         meta = QVBoxLayout()
-        meta.setSpacing(12)  # 原型 banner-meta gap:12px
+        meta.setSpacing(2)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -1277,36 +1311,37 @@ class MainWindow(QWidget):
         eyebrow.setObjectName("bannerEyebrow")
         top.addWidget(eyebrow, 0, Qt.AlignVCenter)
         self.lbl_dev_badge = QLabel("未连接")
-        self.lbl_dev_badge.setObjectName("badgeGreen")
+        self.lbl_dev_badge.setObjectName("badgeGray")
         top.addWidget(self.lbl_dev_badge, 0, Qt.AlignVCenter)
         btn_refresh = self._btn("", "btnIcon", "刷新设备状态")
-        btn_refresh.setIcon(make_icon("refresh", "#9AA6B8", 15, 1.8))
-        btn_refresh.setIconSize(QSize(15, 15))
+        btn_refresh.setIcon(make_icon("refresh", self.c("ink3"), 14, 1.8))
+        btn_refresh.setIconSize(QSize(14, 14))
+        btn_refresh.setFixedSize(22, 22)
         btn_refresh.clicked.connect(self._refresh_codes)
         top.addWidget(btn_refresh, 0, Qt.AlignVCenter)
         top.addStretch(1)
         meta.addLayout(top)
 
-        bottom = QVBoxLayout()
-        bottom.setSpacing(6)  # 原型 .banner-bottom gap:6px
-        bottom.addStretch(1)  # 标题与提示整体贴底（space-between 的下半块）
         title = QLabel("szVoxTap 手机端")
         title.setObjectName("bannerTitle")
-        bottom.addWidget(title, 0, Qt.AlignLeft)
+        meta.addWidget(title, 0, Qt.AlignLeft)
         self.lbl_dev_hint = QLabel("等待手机通过二维码或连接码接入")
         self.lbl_dev_hint.setObjectName("bannerHint")
-        bottom.addWidget(self.lbl_dev_hint, 0, Qt.AlignLeft)
-        meta.addLayout(bottom, 1)
+        meta.addWidget(self.lbl_dev_hint, 0, Qt.AlignLeft)
+        meta.addStretch(1)
         lay.addLayout(meta, 1)
 
-        # 右列：上「蓝牙设置 ↗」下「选择设备」，整列贴底，两行间距 30
+        # 右列：上「蓝牙设置 ›」（灰字链接），下「选择设备」（全卡唯一深色块）
         actions = QVBoxLayout()
-        actions.setSpacing(30)
+        actions.setSpacing(6)
         actions.setContentsMargins(0, 0, 0, 0)
-        btn_bt = self._btn("蓝牙设置 ↗", "btnOnDark", "打开 Windows 蓝牙设置")
+        btn_bt = self._btn("蓝牙设置 ›", "bannerLink",
+                           "打开 Windows 蓝牙设置")
         btn_bt.clicked.connect(self._open_bluetooth)
         actions.addWidget(btn_bt, 0, Qt.AlignRight)
-        btn_pick = self._btn("选择设备", "btnSolid", "粘贴手机连接码完成配对")
+        actions.addStretch(1)
+        btn_pick = self._btn("选择设备", "btnPick",
+                             "粘贴手机连接码完成配对")
         btn_pick.clicked.connect(self._choose_device)
         actions.addWidget(btn_pick, 0, Qt.AlignRight)
         lay.addLayout(actions, 0)
@@ -1318,32 +1353,31 @@ class MainWindow(QWidget):
         row.setContentsMargins(0, 12, 0, 0)
         row.setSpacing(12)
 
-        # 原型三张单行卡：左「图标 + 标题」，右「状态点/版本 + 文字操作」
-        # 1. 按键接收 ●灰点 未监听 · 配置
+        # 原型三张单行卡：左「图标 + 标题」，右「状态点 + 文字操作」
+        # 1. 按键接收 ●灰点 · 配置
         card, act_btn = self._qcard("keys", ("配置",), "按键接收")
         act_btn[0].clicked.connect(lambda: self._go_page(1))
-        self.lbl_key_service = card.findChild(QLabel, "qcardDesc")
         self.dot_key = card.findChild(Dot, "qcardDot")
         row.addWidget(card, 1)
 
-        # 2. 遥控器服务 ●红点 已停止 · 启动
+        # 2. 遥控器服务 ●红点 · 启动
         card, act_btn = self._qcard("remote", ("启动",), "遥控器服务")
         self.btn_service = act_btn[0]
         self.btn_service.clicked.connect(self._toggle)
-        self.lbl_srv_state = card.findChild(QLabel, "qcardDesc")
         self.dot_srv = card.findChild(Dot, "qcardDot")
         row.addWidget(card, 1)
 
-        # 3. 检查更新 v0.5.0 · 关于 检查（两个文字操作）
-        card, act_btn = self._qcard("update", ("关于", "检查"), "检查更新")
-        act_btn[0].clicked.connect(self._open_about)
-        act_btn[1].clicked.connect(self._check_update)
+        # 3. 检查更新 v0.5.0 · 检查（关于已移到侧栏底部）
+        card, act_btn = self._qcard("update", ("检查",), "检查更新",
+                                    with_desc=True)
+        act_btn[0].clicked.connect(self._check_update)
         self.lbl_version = card.findChild(QLabel, "qcardDesc")
         row.addWidget(card, 1)
         return wrap
 
     def _qcard(self, icon: str, actions: tuple[str, ...],
-               title: str) -> tuple[QFrame, list[QPushButton]]:
+               title: str, with_desc: bool = False
+               ) -> tuple[QFrame, list[QPushButton]]:
         card = QFrame()
         card.setObjectName("qcard")
         card.setMinimumWidth(0)  # 防止单行内容把第三张卡挤出窗口
@@ -1361,21 +1395,21 @@ class MainWindow(QWidget):
         left.addWidget(lbl_title, 0, Qt.AlignVCenter)
         lay.addLayout(left, 1)
 
-        # 状态点 + 短状态文字（版本号那张卡无点）
+        # 状态点（版本号那张卡无点）
         status = QHBoxLayout()
         status.setSpacing(6)
         dot = Dot(6, self.c("ink4"))
         dot.setObjectName("qcardDot")
         dot.setToolTip("状态")
         status.addWidget(dot, 0, Qt.AlignVCenter)
-        desc = QLabel("")
-        desc.setObjectName("qcardDesc")
-        desc.setWordWrap(False)
-        desc.setFixedWidth(52)
-        desc.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        status.addWidget(desc, 0, Qt.AlignVCenter)
+        if with_desc:
+            desc = QLabel("")
+            desc.setObjectName("qcardDesc")
+            desc.setWordWrap(False)
+            desc.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            status.addWidget(desc, 0, Qt.AlignVCenter)
         if title == "检查更新":
-            # 原型：检查更新卡只显示版本号，不显示状态圆点
+            # 检查更新卡只显示版本号，不显示状态圆点
             dot.hide()
         lay.addLayout(status, 0)
 
@@ -1507,17 +1541,18 @@ class MainWindow(QWidget):
         ip_lay.addWidget(btn_ip_refresh, 0, Qt.AlignVCenter)
         conn_row("IP 地址", ip_row)
 
-        # 原型：端口是右对齐的纯文本（5005），不是输入框。
+        # 端口：可直接编辑（原型是右对齐纯文本，这里做成无边框数字框）
         self.sp_port = QSpinBox()
+        self.sp_port.setObjectName("connPort")
         self.sp_port.setRange(1024, 65535)
         self.sp_port.setValue(int(os.getenv("VOX_PORT") or 5005))
-        self.sp_port.setHidden(True)  # 只做取值，不显示
-        self.lbl_port = QLabel(str(self.sp_port.value()))
-        self.lbl_port.setObjectName("connValue")
-        self.lbl_port.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.lbl_port.setToolTip("点击修改端口（1024-65535）")
-        self.lbl_port.mousePressEvent = lambda _e: self._edit_port()
-        conn_row("端口", self.lbl_port)
+        self.sp_port.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.sp_port.setButtonSymbols(QSpinBox.NoButtons)
+        self.sp_port.setKeyboardTracking(False)   # 回车/失焦才触发，别每敲一位重绑
+        self.sp_port.setFixedSize(76, 22)
+        self.sp_port.setToolTip("可直接修改（1024-65535），改完自动重新监听")
+        self.sp_port.valueChanged.connect(self._on_port_changed)
+        conn_row("端口", self.sp_port)
 
         self.lbl_pin = QLabel("676036")
         self.lbl_pin.setObjectName("connValue")
@@ -1552,10 +1587,6 @@ class MainWindow(QWidget):
         code_row.addWidget(self.btn_copy, 0, Qt.AlignVCenter)
         info.addLayout(code_row)
 
-        self.lbl_conn_hint = QLabel(self._channel_hint())
-        self.lbl_conn_hint.setObjectName("note")
-        self.lbl_conn_hint.setWordWrap(True)
-        info.addWidget(self.lbl_conn_hint)
         body.addWidget(info_box, 1)
         root.addLayout(body)
 
@@ -1663,6 +1694,11 @@ class MainWindow(QWidget):
             self.ed_code.setPlainText(preview)
             self._set_qr(preview)
         self._refresh_codes()
+        # 已启动：换网卡地址要立刻按新地址重绑，否则二维码指向没人听的 IP
+        if self.runtime is not None:
+            self._append_log("IP 地址切换为 %s，正在重新监听…"
+                             % self.cb_ip.currentText())
+            self._restart_runtime()
 
     def _code_for_ip(self, code: str) -> str:
         """把连接码里的 host 换成下拉选中的地址（局域网多个网卡时很关键）。"""
@@ -1679,20 +1715,23 @@ class MainWindow(QWidget):
         except Exception:
             return code
 
+    def _on_port_changed(self, value: int) -> None:
+        """端口改完立刻生效：运行中按新端口重开监听。"""
+        self._last_code = ""
+        if self.runtime is not None:
+            self._append_log("端口改为 %d，正在重新监听…" % value)
+            self._restart_runtime()
+            return
+        if hasattr(self, "ed_code") and self._channel() == "lan":
+            preview = self._preview_addr()
+            self.ed_code.setPlainText(preview)
+            self._set_qr(preview)
+
     def _edit_port(self) -> None:
-        """点击纯文本端口时弹出修改框（原型里端口是只读展示）。"""
-        value, ok = QInputDialog.getInt(
-            self, "端口", "服务端口（1024-65535）：",
-            self.sp_port.value(), 1024, 65535, 1)
-        if ok:
-            self.sp_port.setValue(value)
-            self.lbl_port.setText(str(value))
-            self._last_code = ""
-            if self.runtime is None and hasattr(self, "ed_code") \
-                    and self._channel() == "lan":
-                preview = self._preview_addr()
-                self.ed_code.setPlainText(preview)
-                self._set_qr(preview)
+        """兼容旧入口：直接把焦点给端口输入框。"""
+        if hasattr(self, "sp_port"):
+            self.sp_port.setFocus()
+            self.sp_port.selectAll()
 
     def _preview_addr(self) -> str:
         """未启动时的局域网预览地址：http://<IP>:<端口>（对齐原型静态文案）。"""
@@ -1867,17 +1906,21 @@ class MainWindow(QWidget):
         return card
 
     def _phone_dpad(self) -> QWidget:
-        """196×196 的圆盘：上 / 左 / OK / 右 / 下。"""
+        """196×196 圆盘：外层浅灰环 + 内层白圆，上/左/OK/右/下。"""
         pad = QFrame()
         pad.setObjectName("dpad")
         pad.setFixedSize(196, 196)
-        for button, (x, y) in (("up", (76, 8)), ("left", (8, 76)),
-                               ("ok", (70, 70)), ("right", (144, 76)),
-                               ("down", (76, 144))):
+        inner = QFrame(pad)
+        inner.setObjectName("dpadInner")
+        inner.setGeometry(23, 23, 150, 150)
+        for button, (x, y) in (("up", (76, 34)), ("left", (34, 76)),
+                               ("ok", (70, 70)), ("right", (118, 76)),
+                               ("down", (76, 118))):
             btn = self._phone_key(button)
             btn.setParent(pad)
             btn.move(x, y)
             btn.show()
+        inner.lower()      # 白圆垫在方向键下面
         return pad
 
     def _phone_key(self, button: str) -> QPushButton:
@@ -1999,10 +2042,10 @@ class MainWindow(QWidget):
             object_name = self._key_object_name(button, selected)
 
             if button in ("up", "down", "left", "right"):
-                btn.setIcon(make_icon(button, self.c("brand") if selected
+                btn.setIcon(make_icon(button, self.c("ink") if selected
                                       else self.c("ink2"), 16, 2.0))
             elif button == "voice":
-                btn.setIcon(make_icon("voice", self.c("brand") if selected
+                btn.setIcon(make_icon("voice", self.c("ink") if selected
                                       else self.c("ink2"), 19, 1.7))
             else:
                 btn.setText(PHONE_GLYPH.get(button) or self._elide(name, 6))
@@ -2727,9 +2770,9 @@ class MainWindow(QWidget):
     def _paint_badge(self, connected: bool) -> None:
         if not hasattr(self, "lbl_dev_badge"):
             return
-        # 原型横幅里的徽章恒为绿色（t-green）：未连接 / 已连接只切换文字
+        # 已连接 = 绿色胶囊；未连接 = 灰色胶囊（同一形状，只换色）
         self.lbl_dev_badge.setText("已连接" if connected else "未连接")
-        name = "badgeGreen"
+        name = "badgeGreen" if connected else "badgeGray"
         if self.lbl_dev_badge.objectName() != name:
             self.lbl_dev_badge.setObjectName(name)
             _repolish(self.lbl_dev_badge)
@@ -2914,11 +2957,9 @@ class MainWindow(QWidget):
         self.btn_start.setText("停止服务")
         self.btn_start.setObjectName("btnDanger")
         _repolish(self.btn_start)
-        self.sp_port.setEnabled(False)
+        self.sp_port.setEnabled(True)   # 端口随时可改，改完自动重绑
         self.cb_engine.setEnabled(False)
         self.chk_inject.setEnabled(False)
-        self.lbl_srv_state.setText("运行中")
-        self.lbl_key_service.setText("正常")
         if hasattr(self, "btn_service"):
             self.btn_service.setText("关闭服务")
 
@@ -2951,8 +2992,6 @@ class MainWindow(QWidget):
         self.lbl_state.setText("未启动")
         self.lbl_peer.setText("—")
         self.lbl_peer.setStyleSheet("color:%s;" % self.c("ink3"))
-        self.lbl_srv_state.setText("已停止")
-        self.lbl_key_service.setText("未监听")
         if hasattr(self, "dot_srv"):
             self._paint_dot(self.dot_srv, "#F87171")
         if hasattr(self, "dot_key"):
@@ -3000,14 +3039,6 @@ class MainWindow(QWidget):
             return "lan"
         return self.seg_channel.value() or "lan"
 
-    def _channel_hint(self) -> str:
-        """页签说明：蓝牙走系统配对，不需要扫码/连接码。"""
-        if self._channel() == "bt":
-            return ("蓝牙连接：先在 Windows 与手机完成系统蓝牙配对，"
-                    "手机端开启蓝牙 HID 即可；此通道不走二维码与连接码。")
-        return ("ⓘ 先试局域网，失败回落 USB；"
-                "USB 需数据线 + USB 调试（adb reverse）")
-
     def _current_code(self) -> str:
         rt = self.runtime
         if rt is None:
@@ -3023,8 +3054,6 @@ class MainWindow(QWidget):
 
     def _on_channel_changed(self, _value: str) -> None:
         self._last_code = ""
-        if hasattr(self, "lbl_conn_hint"):
-            self.lbl_conn_hint.setText(self._channel_hint())
         if self.runtime is None:
             if self._channel() == "lan" and hasattr(self, "ed_code"):
                 preview = self._preview_addr()
@@ -3116,8 +3145,6 @@ class MainWindow(QWidget):
         self.lbl_peer.setStyleSheet(
             "color:%s;" % self.c("okText" if connected else "ink3"))
         self._paint_dot(self.dot_run, self.c("ok"))
-        self.lbl_srv_state.setText("运行中")
-        self.lbl_key_service.setText("正常")
         if hasattr(self, "dot_srv"):
             self._paint_dot(self.dot_srv, self.c("ok"))
         if hasattr(self, "dot_key"):
@@ -3197,7 +3224,7 @@ class MainWindow(QWidget):
         super().resizeEvent(event)
         narrow = self.width() < 860
         self._narrow = narrow
-        for name in ("lbl_key_service", "lbl_srv_state", "lbl_version"):
+        for name in ("lbl_version",):
             label = getattr(self, name, None)
             if label is not None:
                 label.setVisible(not narrow)

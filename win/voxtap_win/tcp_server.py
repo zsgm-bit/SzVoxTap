@@ -38,6 +38,7 @@ DEFAULT_UUID = "szvoxtap-lan-2026"
 AUTH_TIMEOUT = 6.0
 SNIFF_TIMEOUT = 0.35          # 只用于区分浏览器 GET / App 静默连接
 MAX_AUTH_LINE = 128
+PIN_ROTATE_SECONDS = 300      # 配对 PIN 轮换周期（浏览器配对页用，App 走 token）
 
 
 def new_token() -> str:
@@ -285,6 +286,7 @@ class TcpServer:
         # 媒体面（UDP）：音频帧、飞鼠增量、光标回传走这里，控制面仍走 TCP
         self._udp_transports: list[asyncio.DatagramTransport] = []
         self._udp_port = 0
+        self._pin_task: asyncio.Task | None = None
         self._sessions: dict[bytes, str] = {}     # session -> device_id
         self.udp_rx = 0                            # 累计收包（面板/日志用）
         self.udp_dropped = 0                       # 无主/畸形包
@@ -384,6 +386,9 @@ class TcpServer:
 
         port = self.bound_port
         await self._start_udp(hosts, port)
+        # 配对 PIN 每 5 分钟轮换：浏览器配对页的旧 PIN 立即失效，
+        # App 走 token（连接码/二维码），不受影响。
+        self._pin_task = asyncio.create_task(self._rotate_pin_loop())
         code = make_connection_code(host, port, self.token,
                                     uport=self._udp_port)
         self._pair_url = make_pair_url(host, port, self.token,
@@ -397,6 +402,21 @@ class TcpServer:
         return ServerInfo(host=host, port=port, connection_code=code,
                           pair_url=self._pair_url, token=self.token,
                           pair_pin=self.pair_pin, udp_port=self._udp_port)
+
+    async def _rotate_pin_loop(self) -> None:
+        """每 PIN_ROTATE_SECONDS 换一次配对 PIN。"""
+        try:
+            while True:
+                await asyncio.sleep(PIN_ROTATE_SECONDS)
+                self.pair_pin = new_pair_pin()
+                LOG.info("配对 PIN 已轮换：%s", self.pair_pin)
+                try:
+                    self._on_event({"state": "pin_rotated",
+                                    "pin": self.pair_pin})
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            pass
 
     async def _start_udp(self, hosts: list[str], tcp_port: int) -> None:
         """媒体面监听：默认 TCP 端口 +1，被占用时退到系统分配。
@@ -795,6 +815,9 @@ class TcpServer:
         return ok
 
     async def stop(self):
+        if self._pin_task is not None:
+            self._pin_task.cancel()
+            self._pin_task = None
         for c in list(self._clients.values()):
             try:
                 c.writer.close()

@@ -193,6 +193,11 @@ class ServerRuntime:
         state = ev.get("state")
         if state == "auth_rejected":
             self.log("拒绝未授权连接：%s" % ev.get("peer", "?"))
+        elif state == "pin_rotated":
+            self.pair_pin = str(ev.get("pin") or self.pair_pin)
+            self.log("配对 PIN 已轮换：%s（浏览器配对需用新 PIN）"
+                     % self.pair_pin)
+            self._emit_status()
         elif ev.get("type") == "udp" and state == "ready":
             dev = ev.get("device") or {}
             self.log("媒体面已切到 UDP：%s（音频/指针/光标不再走 TCP）"

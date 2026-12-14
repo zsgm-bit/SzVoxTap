@@ -7,6 +7,11 @@
 
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     ("连接", [
+        ("连不上时先试哪个通道？",
+         "ⓘ 先试局域网，失败回落 USB；USB 需数据线 + USB 调试（adb reverse）。\n"
+         "局域网要求手机和电脑在同一网段（同 VLAN），且电脑防火墙放行 5005/TCP 与 "
+         "5006/UDP。手机浏览器打不开 http://电脑IP:5005/pair 就说明网络不通，"
+         "优先排查 AP 隔离、双频合一或客户端隔离。"),
         ("USB、Wi-Fi、蓝牙三种连法有什么区别？",
          "USB 与 Wi-Fi 都走 TCP：手机主动连电脑的 5005 端口。USB 靠 adb reverse 把 "
          "127.0.0.1:5005 映射到手机；Wi-Fi 走同一局域网。这两种通道是双向的，所以能做"
