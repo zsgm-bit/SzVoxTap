@@ -112,25 +112,38 @@ class UdpMediaProtocol(asyncio.DatagramProtocol):
 
 
 def get_local_ips() -> list[str]:
-    """获取本机所有 IPv4（优先 WiFi/以太网）。"""
-    ips = []
+    """获取本机全部可用 IPv4，走默认路由的那个排第一。
+
+    多网卡（WiFi + 有线 + VMware/Hyper-V/WSL 虚拟网卡）时不能只返回一个：
+    界面下拉里能选到任意一张网卡的地址，二维码也会用选中的地址，服务端
+    只绑主网卡就会出现「同一 VLAN 也连不上」——地址是真的，只是没人监听。
+    """
+    primary = ""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        # 向一个不存在的地址发个包触发路由表查询
-        s.connect(("8.8.8.8", 80))
-        ips.append(s.getsockname()[0])
+        # 向公网地址发个包触发路由表查询，拿到默认出口的源地址
+        s.connect(("223.5.5.5", 80))
+        primary = s.getsockname()[0]
         s.close()
-    except Exception:
+    except OSError:
         pass
-    # fallback：遍历所有网卡
-    if not ips:
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None):
-                ip = info[4][0]
-                if "." in ip and not ip.startswith("127."):
-                    ips.append(ip)
-        except Exception:
-            pass
+
+    ips: list[str] = []
+    if primary and not primary.startswith(("127.", "169.254.")):
+        ips.append(primary)
+
+    # 主机名解析能拿到所有网卡地址（含虚拟网卡），按系统返回顺序追加
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            if info[0] != socket.AF_INET:
+                continue
+            ip = info[4][0]
+            if ip.startswith(("127.", "169.254.")):
+                continue          # 回环与 APIPA（未拿到 DHCP）不可用于配对
+            ips.append(ip)
+    except OSError:
+        pass
+
     return list(dict.fromkeys(ips))  # 去重保序
 
 
@@ -322,21 +335,38 @@ class TcpServer:
                 return int(sock.getsockname()[1])
         return self._port
 
+    @property
+    def bound_hosts(self) -> list[str]:
+        """实际在监听的本地地址（诊断与界面校验用）。"""
+        out: list[str] = []
+        for srv in self._servers:
+            for sock in srv.sockets or ():
+                try:
+                    out.append(str(sock.getsockname()[0]))
+                except OSError:
+                    continue
+        return list(dict.fromkeys(out))
+
     async def start(self) -> ServerInfo:
         """启动 TCP Server，返回带随机 token 的连接码信息。"""
-        local_ip = get_local_ips()
-        host = local_ip[0] if local_ip else "127.0.0.1"
+        local_ips = get_local_ips()
+        host = local_ips[0] if local_ips else "127.0.0.1"
         self._host = host
         self.token = new_token()
         self.pair_pin = new_pair_pin()
 
-        # 默认只绑主网卡 + 回环（USB adb reverse 走 127.0.0.1）；
-        # 显式 --bind-all 才监听 0.0.0.0，避免 VPN/虚拟机/公网网卡暴露输入通道。
+        # 默认绑「本机所有 IPv4 + 回环」：
+        #   - 二维码/连接码可以用任意一张网卡的地址（界面下拉可切），只绑主
+        #     网卡会让选中的地址无人监听，表现为「同 VLAN 也连不上」；
+        #   - 127.0.0.1 给 USB adb reverse 用；
+        #   - 显式 --bind-all 才监听 0.0.0.0（避免将来新增网卡自动暴露）。
         if self._bind_all:
             hosts = ["0.0.0.0"]
             LOG.warning("已显式开启 0.0.0.0 监听：仅可在可信网络使用")
         else:
-            hosts = list(dict.fromkeys([host, "127.0.0.1"]))
+            hosts = list(dict.fromkeys([*local_ips, "127.0.0.1"]))
+            if not hosts:
+                hosts = ["127.0.0.1"]
 
         for bind_host in hosts:
             try:
@@ -359,7 +389,8 @@ class TcpServer:
         self._pair_url = make_pair_url(host, port, self.token,
                                        uport=self._udp_port)
         self._code = code
-        LOG.info("TCP Server 监听 %s:%d（控制面）", ",".join(hosts), port)
+        LOG.info("TCP Server 监听 %s:%d（控制面）",
+                 ",".join(self.bound_hosts or hosts), port)
         LOG.info("配对链接（二维码内容，系统相机可扫）: %s", self._pair_url)
         LOG.info("连接码: %s", code)
         LOG.info("配对页 PIN（浏览器扫码时需输入）: %s", self.pair_pin)

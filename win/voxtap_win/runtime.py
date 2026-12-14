@@ -103,6 +103,8 @@ class ServerRuntime:
         self.token = ""
         self.pair_pin = ""
         self.udp_port = 0
+        # 实际监听的本地地址（GUI 用来校验「二维码里的地址是否真的有人听」）
+        self.bound_hosts: list[str] = []
 
         # 语音控制米家（OpenMexia 联动）：开启后识别结果先交给米家执行
         self.openmexia_voice = False
@@ -218,9 +220,10 @@ class ServerRuntime:
         self.pair_url = info.pair_url or ""
         self.token = info.token
         self.pair_pin = info.pair_pin
+        self.bound_hosts = server.bound_hosts
 
         self.log("TCP Server 监听 %s:%d（随机 token 鉴权已开启）"
-                 % (info.host, info.port))
+                 % (",".join(self.bound_hosts) or info.host, info.port))
         if info.udp_port:
             self.log("UDP 媒体通道就绪（端口 %d，音频/指针/光标回传走这里）"
                      % info.udp_port)

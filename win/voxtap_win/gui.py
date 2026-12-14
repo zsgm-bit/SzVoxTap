@@ -43,6 +43,7 @@ except ImportError:  # pragma: no cover
 from .keymap import BUTTONS, PRESSES, get_keymap
 from .paths import package_asset
 from .runtime import ServerRuntime
+from .tcp_server import get_local_ips
 from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
@@ -976,6 +977,11 @@ class MainWindow(QWidget):
         self._timer.timeout.connect(self._refresh_codes)
         self._timer.start(1000)
 
+        # 网卡监视：插拔网线 / 切 WiFi / DHCP 换地址后自动按新地址重开监听
+        self._net_timer = QTimer(self)
+        self._net_timer.timeout.connect(self._watch_network)
+        self._net_timer.start(15000)
+
         # 「启动程序时自动运行服务」默认开；截图自检时默认不抢端口
         shots = os.getenv("VOX_UI_SHOT")
         if self._prefs.get("autostart", True) and (not shots
@@ -1590,23 +1596,21 @@ class MainWindow(QWidget):
         return panel
 
     def _fill_ips(self) -> None:
-        """枚举本机 IPv4；下拉选中的地址会写进二维码连接码。"""
+        """枚举本机 IPv4；下拉选中的地址会写进二维码连接码。
+
+        和服务端共用 get_local_ips()：顺序、过滤规则一致，避免「下拉里有
+        这个地址、服务端却没绑它」这种连不上的情况。
+        """
         if not hasattr(self, "cb_ip"):
             return
-        ips: list[str] = []
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("223.5.5.5", 80))
-            ips.append(s.getsockname()[0])
-            s.close()
-        except OSError:
-            pass
-        try:
-            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
-                if ip not in ips:
-                    ips.append(ip)
-        except OSError:
-            pass
+        ips: list[str] = get_local_ips()
+        if not ips:
+            try:
+                for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                    if not ip.startswith(("127.", "169.254.")):
+                        ips.append(ip)
+            except OSError:
+                pass
         if "127.0.0.1" not in ips:
             ips.append("127.0.0.1")
         current = self.cb_ip.currentText()
@@ -1616,6 +1620,39 @@ class MainWindow(QWidget):
         idx = self.cb_ip.findText(current)
         self.cb_ip.setCurrentIndex(idx if idx >= 0 else 0)
         self.cb_ip.blockSignals(False)
+
+        # 服务已在跑时：地址列表变了（换网/DHCP 换地址）或选中的地址没人监听，
+        # 都按新地址重开一次，否则二维码指向一个没人监听的 IP。
+        prev = getattr(self, "_last_ip_list", [])
+        self._last_ip_list = list(ips)
+        self._rebind_if_needed(force=bool(prev) and set(prev) != set(ips))
+
+    def _rebind_if_needed(self, force: bool = False) -> None:
+        """当前地址（或网卡列表变化）没被监听时，按新地址重开一次服务。"""
+        if self.runtime is None or not hasattr(self, "cb_ip"):
+            return
+        bound = set(getattr(self.runtime, "bound_hosts", []) or [])
+        if not bound:
+            return                      # 还在启动中，等绑完再说
+        selected = self.cb_ip.currentText()
+        if not force and (not selected or selected in bound):
+            return
+        self._append_log("检测到网络地址变化，正在按新地址重新监听…")
+        self._restart_runtime()
+
+    def _watch_network(self) -> None:
+        """定时比对网卡列表：地址变了就刷新下拉，并触发必要的重绑。"""
+        if self._closing or self.runtime is None or not hasattr(self, "cb_ip"):
+            return
+        local = get_local_ips()
+        if not local:
+            return
+        known = {ip for ip in getattr(self, "_last_ip_list", [])
+                 if ip != "127.0.0.1"}
+        if set(local) != known:
+            self._fill_ips()            # 内部会按需重绑
+            return
+        self._rebind_if_needed()
 
     def _on_ip_changed(self, _value: str) -> None:
         self._last_code = ""
