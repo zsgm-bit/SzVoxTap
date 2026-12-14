@@ -53,6 +53,7 @@ class AirMouse extends ChangeNotifier {
     _filter.reanchor();
     _lastSend = null;
     _pxWindow = 0;
+    _armElapsed = 0;
     notifyListeners();
   }
 
@@ -63,6 +64,7 @@ class AirMouse extends ChangeNotifier {
     _filter.reanchor();
     _lastSend = null;
     _pxWindow = 0;
+    _armElapsed = 0;
     notifyListeners();
   }
 
@@ -103,6 +105,14 @@ class AirMouse extends ChangeNotifier {
   DateTime? _lastTs;
   Duration? _lastDt;
   DateTime? _lastSend;
+
+  /// 按住后的「静默期」累计时长（秒）。
+  ///
+  /// 手指按下触控板会带一点机身转动，若立刻积分，用户看到的就是
+  /// 「一按下去光标自己先跑一段」。这里在起手 [armSettleMs] 内丢弃位移，
+  /// 同时让滤波器继续采样学零偏，过了静默期才允许输出。
+  double _armElapsed = 0;
+  static const armSettleMs = 150;
 
   void toggle() => _active ? stop() : start();
 
@@ -192,6 +202,7 @@ class AirMouse extends ChangeNotifier {
     _lastDt = null;
     _lastSend = null;
     _armed = false;
+    _armElapsed = 0;
     _filter.reset();
   }
 
@@ -230,6 +241,14 @@ class AirMouse extends ChangeNotifier {
     // 未武装（手指没按住操控区）时只学零偏不发位移——pend 在 arm/disarm
     // 时都会被 reanchor 清零，这里直接 return 即可，不占输出。
     if (!_armed) return;
+
+    // 起手静默期：按下瞬间的机身抖动不算操控，位移直接丢弃。
+    _armElapsed += dt;
+    if (_armElapsed * 1000.0 < armSettleMs) {
+      _filter.take();       // 丢掉静默期内攒下的像素
+      return;
+    }
+
     final lastSend = _lastSend;
     if (lastSend != null &&
         now.difference(lastSend).inMicroseconds / 1000.0 < _sendIntervalMs) {

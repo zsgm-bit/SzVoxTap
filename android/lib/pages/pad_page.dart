@@ -1,4 +1,5 @@
-﻿import 'dart:math' as math;
+﻿import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -33,18 +34,39 @@ class _PadPageState extends State<PadPage> {
   }
 
   Future<void> _bootstrap() async {
-    try {
-      await BleService.instance.startAdvertising();
-      debugPrint('✅ ble.start OK  → connected=${BleService.instance.connected} msg=${BleService.instance.message}');
-    } catch (e) {
-      debugPrint('❌ ble.start FAILED: $e');
-    }
+    // 只有选择「蓝牙」通道时才广播 BLE；走 TCP（局域网/USB）时静默，
+    // 避免手机在电脑附近一直挂一个可见外设。
+    _transport = TransportService.instance;
+    TransportService.instance.addListener(_syncBleAdvertising);
+    _syncBleAdvertising();
     try {
       await HidService.instance.register();
       debugPrint('✅ hid.register OK');
     } catch (e) {
       debugPrint('❌ hid.register FAILED: $e');
     }
+  }
+
+  TransportService? _transport;
+
+  void _syncBleAdvertising() {
+    final want = TransportService.instance.transport == Transport.ble;
+    final ble = BleService.instance;
+    if (want) {
+      if (ble.state == BleState.idle) {
+        unawaited(ble.startAdvertising());
+        debugPrint('✅ ble.start OK');
+      }
+    } else if (ble.state != BleState.idle) {
+      unawaited(ble.stop());
+      debugPrint('🛑 ble.stop（当前通道不是蓝牙）');
+    }
+  }
+
+  @override
+  void dispose() {
+    _transport?.removeListener(_syncBleAdvertising);
+    super.dispose();
   }
 
   @override
