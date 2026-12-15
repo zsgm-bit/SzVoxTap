@@ -38,8 +38,10 @@ jobs:
         run: |
           $pytestArgs = @('-m', 'pytest', '-q', '-x', '--tb=short')
           if (-not (Test-Path "third_party/DoubaoVoiceIME/app/opus.dll")) {
-            Write-Host "::notice::上游 opus.dll 未提供，跳过 tests/test_opus.py"
+            Write-Host "::notice::上游 opus.dll 未提供，跳过依赖 OpusDecoder 的测试"
             $pytestArgs += '--ignore=tests/test_opus.py'
+            $pytestArgs += '-k'
+            $pytestArgs += 'not test_send_ctrl_is_newline_delimited'
           }
           python @pytestArgs 2>&1 | Tee-Object -FilePath pytest-output.txt
           if ($LASTEXITCODE -ne 0) {

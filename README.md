@@ -34,6 +34,7 @@ English: Turn an Android phone into a second microphone and a wireless input dev
 - [仓库结构](#仓库结构)
 - [已知限制](#已知限制)
 - [文档](#文档)
+- [开源参考与致谢](#开源参考与致谢)
 - [合规](#合规)
 
 ## 它能做什么
@@ -260,7 +261,7 @@ flutter test
 
 ## CI/CD 自动化构建
 
-`.github/workflows/build.yml` 定义了两条并行流水线：
+`.github/workflows/build.yml` 定义了两条并行流水线，**全部在 GitHub 托管的 Actions runner 上执行**，不依赖本地机器：
 
 | 触发 | Windows 作业 | Android 作业 |
 |---|---|---|
@@ -272,7 +273,7 @@ CI 产物从 Actions 运行页的 **Artifacts** 下载：
 - `szvoxap-windows`：onedir 目录压缩包（`szVoxTap_v<14位时间戳>/szVoxTap_v<14位时间戳>.exe`）
 - `szvoxap-android-debug`：`app-debug.apk`
 
-> `win/third_party/DoubaoVoiceIME/` 是上游识别引擎与 `opus.dll` 的本地只读引用，按 `.gitignore` 不入库。CI 缺少 `opus.dll` 时会跳过 `tests/test_opus.py`，打包也会跳过该目录，因此云端产物不含第三方 ASR 引擎与 Opus 运行库；本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`。
+> `win/third_party/DoubaoVoiceIME/` 是上游识别引擎与 `opus.dll` 的本地只读引用，按 `.gitignore` 不入库。CI 缺少 `opus.dll` 时会跳过 `tests/test_opus.py` 及 `test_send_ctrl_is_newline_delimited`（后者会通过 `ServerRuntime` 间接构造 `OpusDecoder`），打包也会跳过该目录，因此云端产物不含第三方 ASR 引擎与 Opus 运行库；本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`。
 
 ## 仓库结构
 
@@ -313,6 +314,25 @@ szVoxTap/
 | `docs/电脑端重构_v20261210155000.md`、`docs/电脑端打包_v20261210132905.md` | 电脑端结构与打包 |
 | `docs/四轮_布局与多设备_v20261210121500.md` | 布局与多设备配置 |
 | `docs/二期计划-熄屏触控板评估_v20261210110500.md` | 熄屏触控板可行性 |
+
+## 开源参考与致谢
+
+本项目站在以下开源项目与工具的肩膀上，相关思路或代码在本地实现中有所参考：
+
+| 项目 / 工具 | 用途 | 链接 |
+|---|---|---|
+| DoubaoVoiceIME | 上游语音识别引擎与 `opus.dll` 的本地只读引用，语音链路的 ASR 实现来源 | https://github.com/yc-2018/DoubaoVoiceIME |
+| AirMouse | 飞鼠动态零偏、连续死区、自适应平滑、弹道曲线与亚像素累积的整体思路 | https://github.com/Siddz-17/AirMouse |
+| Gyro4All / GyroLib | 漂移只在静止期更新、速度死区与低速衰减的参数化做法 | https://github.com/gfgerard/gyro4all |
+| EvilKey-firmware | 触控区 `HOLD TO MOVE` 的 UI 布局参考（`docs/AIR_MOUSE.md`） | https://github.com/mwr666/EvilKey-firmware |
+| Flutter / Dart | Android 端 UI 与跨平台框架 | https://github.com/flutter/flutter |
+| PyQt5 | Windows 伴侣图形界面 | https://www.riverbankcomputing.com/software/pyqt/ |
+| PyInstaller | Windows exe 打包 | https://github.com/pyinstaller/pyinstaller |
+| bleak | 电脑端 BLE 相关能力 | https://github.com/hbldh/bleak |
+| qrcode | 二维码矩阵生成（不依赖 PIL） | https://github.com/lincolnloop/python-qrcode |
+| GitHub Actions | 云端 CI/CD：`checkout` / `setup-python` / `setup-java` / `flutter-action` / `action-gh-release` | https://github.com/features/actions |
+
+Steam Input 的 `Hold to Enable Gyro` 与 ratcheting 交互模型也影响了飞鼠的启停设计，但它不是开源软件，详见[空中鼠标算法](#空中鼠标算法)中的说明。
 
 ## 合规
 
