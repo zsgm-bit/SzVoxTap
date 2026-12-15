@@ -94,6 +94,20 @@ flutter build apk --debug
 4. 部分厂商 ROM 抢占多指手势，使用独立按键条规避。
 5. 当前语音识别依赖云端 API，本地离线识别暂未实现。
 
+## 文档
+- `docs/可复制经验与踩坑记录_v20261215155236.md`：构建/网络/飞鼠/UI/CI 的可复用经验与踩坑（现象→根因→解法）。
+
+## 开源参考与致谢
+本项目参考了以下开源项目的设计思路与实现经验，感谢原作者公开分享：
+
+| 项目 | 参考方向 | 链接 |
+|---|---|---|
+| MoteDeck | 遥控器按键映射、语音输入、按应用切换配置 | https://github.com/HZDavy/MoteDeck |
+| DoubaoVoiceIME | 豆包语音识别引擎与 `opus.dll` 的本地引用来源 | https://github.com/yc-2018/DoubaoVoiceIME |
+| tranvoice | 局域网手机语音转文字、二维码配对与 token 校验 | https://github.com/d0odLe/tranvoice |
+| VibePad | 手柄按键映射、双层级按键、摇杆死区/重复策略 | https://github.com/ignatovv/VibePad |
+| AirMouse（cornradio） | 免 App 远程触控板/键盘/语音/宏按键与飞鼠实现 | https://github.com/cornradio/AirMouse |
+
 ## 许可
 主仓库：Apache License 2.0。
 第三方语音 SDK、Opus 组件仅本地使用，未入库；对外分发前自行核验上游许可。
