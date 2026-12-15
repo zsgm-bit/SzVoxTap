@@ -272,7 +272,7 @@ CI 产物从 Actions 运行页的 **Artifacts** 下载：
 - `szvoxap-windows`：onedir 目录压缩包（`szVoxTap_v<14位时间戳>/szVoxTap_v<14位时间戳>.exe`）
 - `szvoxap-android-debug`：`app-debug.apk`
 
-> `win/third_party/DoubaoVoiceIME/` 是上游识别引擎的本地只读引用，按 `.gitignore` 不入库。CI 打包会跳过该目录，因此云端产物不含第三方 ASR 引擎；本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`。
+> `win/third_party/DoubaoVoiceIME/` 是上游识别引擎与 `opus.dll` 的本地只读引用，按 `.gitignore` 不入库。CI 缺少 `opus.dll` 时会跳过 `tests/test_opus.py`，打包也会跳过该目录，因此云端产物不含第三方 ASR 引擎与 Opus 运行库；本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`。
 
 ## 仓库结构
 

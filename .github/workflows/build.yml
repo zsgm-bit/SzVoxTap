@@ -34,7 +34,14 @@ jobs:
 
       - name: Run tests
         working-directory: win
-        run: python -m pytest -q
+        shell: pwsh
+        run: |
+          if (Test-Path "third_party/DoubaoVoiceIME/app/opus.dll") {
+            python -m pytest -q
+          } else {
+            Write-Host "::notice::上游 opus.dll 未提供，跳过 tests/test_opus.py"
+            python -m pytest -q --ignore=tests/test_opus.py
+          }
 
       - name: Generate build tag
         working-directory: win
