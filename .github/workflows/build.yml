@@ -36,11 +36,18 @@ jobs:
         working-directory: win
         shell: pwsh
         run: |
-          if (Test-Path "third_party/DoubaoVoiceIME/app/opus.dll") {
-            python -m pytest -q
-          } else {
+          $pytestArgs = @('-m', 'pytest', '-q', '-x', '--tb=short')
+          if (-not (Test-Path "third_party/DoubaoVoiceIME/app/opus.dll")) {
             Write-Host "::notice::上游 opus.dll 未提供，跳过 tests/test_opus.py"
-            python -m pytest -q --ignore=tests/test_opus.py
+            $pytestArgs += '--ignore=tests/test_opus.py'
+          }
+          python @pytestArgs 2>&1 | Tee-Object -FilePath pytest-output.txt
+          if ($LASTEXITCODE -ne 0) {
+            $text = Get-Content pytest-output.txt -Raw
+            $text = $text.Substring([Math]::Max(0, $text.Length - 4000))
+            $escaped = $text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows pytest failed::$escaped"
+            exit $LASTEXITCODE
           }
 
       - name: Generate build tag
