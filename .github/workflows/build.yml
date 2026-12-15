@@ -15,6 +15,9 @@ jobs:
   windows:
     name: Windows / pytest + exe
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
