@@ -1,7 +1,7 @@
 # szVoxTap 声控版
-安卓手机作为 Windows 的无线语音输入+外设终端。
 
-> 一句话定位：**口述文字直接落到电脑光标，同时兼任触控板、空中飞鼠、宏键盘。**
+
+> **安卓手机作为 Windows 的无线语音输入+外设终端。口述文字直接落到电脑光标，同时兼任触控板、空中飞鼠、宏键盘。**
 
 English: Turn your Android phone into a wireless voice input and HID peripheral for Windows. Dictate text directly to your cursor, and use it as a touchpad, air mouse and macro keyboard.
 
