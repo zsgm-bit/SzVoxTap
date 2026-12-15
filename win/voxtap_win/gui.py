@@ -29,7 +29,8 @@ try:
     )
     from PyQt5.QtWidgets import (
         QAbstractButton, QApplication, QButtonGroup, QColorDialog, QComboBox,
-        QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog,
+        QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout,
+        QHBoxLayout, QInputDialog,
         QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
         QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget,
         QTextBrowser, QVBoxLayout, QWidget,
@@ -49,13 +50,12 @@ from .helptext import as_html as help_html
 APP_ID = "szvoxtap.desktop.gui"
 APP_VERSION = "0.5.0"
 ICON_PATH = package_asset("app.png")
-SHOT_PATH = package_asset("app-page.png")
 LOG_DIR = Path(os.getenv("APPDATA") or str(Path.home())) / "szVoxTap"
 
 # 侧栏导航：(图标名, 中文名, 页面标题, 副标题)
 NAV = [
     ("device", "设备", "设备", "遥控器、服务与启动行为"),
-    ("keys", "按键映射", "按键映射", "手机按键 → 电脑按键"),
+    ("keys", "映射", "映射", "手机按键 → 电脑按键"),
     ("voice", "语音", "语音", "识别引擎、指针与飞鼠"),
     ("log", "日志", "日志", "最近的连接、按键与语音记录"),
 ]
@@ -211,16 +211,15 @@ QLabel#crumb { font-size:11px; color:@ink3; }
 
 /* 设备横幅：白底 + 1px 浅边框，和下方「连接」卡同一套语言 */
 QFrame#banner { background:@surface; border:1px solid @line;
-                border-radius:14px; }
-QLabel#bannerEyebrow { font-size:12px; color:@ink3; }
-QLabel#bannerTitle { font-size:16px; font-weight:600; color:@ink; }
-QLabel#bannerHint { font-size:12px; color:@ink3; }
-QLabel#bannerIcon { background:@grayBg; border:1px solid @lineSoft;
-                    border-radius:10px; }
+                border-radius:16px; }
+QLabel#bannerEyebrow { font-size:14px; color:@ink3; }
+QLabel#bannerTitle { font-size:29px; font-weight:700; color:@ink; }
+QLabel#bannerHint { font-size:11.5px; color:@ink4; }
+QLabel#bannerIcon { background:transparent; border:none; }
 /* 横幅里的「已连接 / 未连接」胶囊：绿底绿字、全圆角 */
 QFrame#banner QLabel#badgeGreen, QFrame#banner QLabel#badgeGray {
-    border-radius:9px; padding:0 8px; font-size:11px; min-height:18px;
-    max-height:18px; }
+    border-radius:8px; padding:0 6px; font-size:10px; min-height:16px;
+    max-height:16px; }
 /* 横幅右上「蓝牙设置 ›」：灰字链接，不是按钮 */
 QPushButton#bannerLink { background:transparent; border:none; padding:0;
                          color:@ink3; font-size:12px; min-height:20px;
@@ -258,8 +257,6 @@ QFrame#cellLine { background:@lineSoft; border:none; }
 QFrame#phonePreview { background:@phoneBg; border:1px solid @line;
                       border-radius:22px; }
 QFrame#dpad { background:@fieldBg; border:1px solid @line; border-radius:98px; }
-QFrame#dpadInner { background:@surface; border:1px solid @line;
-                   border-radius:75px; }
 QLabel#detailVal { font-family:@mono; font-size:13px; font-weight:600;
                    color:@brand; }
 QLabel#detailValMuted { font-size:12px; color:@ink3; }
@@ -316,14 +313,18 @@ QPushButton#choice:hover { color:@ink; }
 QPushButton#choice:checked { background:@surface; color:@ink;
                              font-weight:600; }
 QFrame#choiceBox { background:@grayBg; border-radius:8px; }
-/* 连接卡连体页签：方角、外描边、选中黑底白字（原型 .conn-tabs） */
+/* 连接卡连体页签（原型 .conn-tabs）：外框 + 竖分隔线 + 选中深色块 */
 QFrame#segBox { background:@surface; border:1px solid @line;
                 border-radius:8px; }
 QPushButton#segBtn { background:transparent; border:none;
                      border-left:1px solid @line; border-radius:0;
-                     min-height:31px; padding:0 16px; font-size:11.5px;
-                     color:@ink2; }
-QPushButton#segBtn[first="true"] { border-left:none; }
+                     min-height:29px; padding:0 16px; font-size:11.5px;
+                     font-weight:500; color:@ink2; }
+QPushButton#segBtn[segPos="first"] { border-left:none;
+                     border-top-left-radius:7px; border-bottom-left-radius:7px; }
+QPushButton#segBtn[segPos="last"] { border-top-right-radius:7px;
+                     border-bottom-right-radius:7px; }
+QPushButton#segBtn:hover { background:@surface2; color:@ink; }
 QPushButton#segBtn:checked { background:@brand; color:@onBrand; }
 QPushButton#pkey { background:@surface; border:1px solid @fieldLine;
                    border-radius:10px; font-size:12px; font-weight:500;
@@ -344,7 +345,7 @@ QPushButton#pok:hover { border-color:@fieldLineHover; }
 QPushButton#pokSel { background:@surface; border:2px solid @ink;
                      border-radius:28px; font-size:12px; font-weight:700;
                      color:@ink; padding:0; }
-QPushButton#pvoice { background:@surface; border:1px solid @fieldLine;
+QPushButton#pvoice { background:@fieldBg; border:1px solid @fieldLine;
                      border-radius:26px; padding:0; }
 QPushButton#pvoice:hover { border-color:@fieldLineHover; background:@surface2; }
 QPushButton#pvoiceSel { background:@surface; border:2px solid @ink;
@@ -478,7 +479,7 @@ def icon_path(name: str) -> QPainterPath:
     elif name == "voice":
         p.addRoundedRect(QRectF(9, 3, 6, 11), 3, 3)
         p.arcMoveTo(QRectF(5, 4, 14, 14), 180)
-        p.arcTo(QRectF(5, 4, 14, 14), 180, -180)
+        p.arcTo(QRectF(5, 4, 14, 14), 180, 180)
         p.moveTo(12, 18)
         p.lineTo(12, 21)
     elif name == "log":
@@ -494,6 +495,12 @@ def icon_path(name: str) -> QPainterPath:
         p.lineTo(12, 14.4)
         p.moveTo(12, 18)
         p.lineTo(12.1, 18)
+    elif name == "info":
+        p.addEllipse(QRectF(3.6, 3.6, 16.8, 16.8))
+        p.moveTo(12, 10.6)
+        p.lineTo(12, 16.8)
+        p.moveTo(12, 7.4)
+        p.lineTo(12.1, 7.4)
     elif name == "refresh":
         p.arcMoveTo(QRectF(3, 3, 18, 18), 60)
         p.arcTo(QRectF(3, 3, 18, 18), 60, -300)
@@ -577,7 +584,10 @@ def make_icon_pixmap(name: str, color: str, size: int = 17,
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     painter = QPainter(pix)
-    paint_icon(painter, name, QRectF(0, 0, size, size), color, width)
+    # 留 1px 余量：refresh 这类路径画到 21/24，按 size 直接铺满时描边会
+    # 被 pixmap 边界切掉（表现为右上角箭头缺一截）。
+    paint_icon(painter, name, QRectF(1, 1, max(1, size - 2), max(1, size - 2)),
+               color, width)
     painter.end()
     return pix
 
@@ -585,6 +595,19 @@ def make_icon_pixmap(name: str, color: str, size: int = 17,
 def make_icon(name: str, color: str, size: int = 17,
               width: float = 1.7) -> QIcon:
     return QIcon(make_icon_pixmap(name, color, size, width))
+
+
+def device_thumb(height: int) -> QPixmap:
+    """横幅左侧设备图：最新版 App 手机端实机照片（带机身边框）。
+
+    素材 `device-hero.png`（296×640，透明底）来自原型 assets，按目标高度
+    等比缩放，宽度随比例走；换 DPI / 改框大小都自适应。阴影由外层的
+    QGraphicsDropShadowEffect 负责，不烘进图里。
+    """
+    src = QPixmap(str(package_asset("device-hero_v20261215093500.png")))
+    if src.isNull():
+        return QPixmap()
+    return src.scaledToHeight(height, Qt.SmoothTransformation)
 
 
 def rounded_pixmap(pix: QPixmap, radius: int) -> QPixmap:
@@ -723,6 +746,52 @@ class NavButton(QAbstractButton):
         super().leaveEvent(event)
 
 
+class SideLink(QAbstractButton):
+    """侧栏底部的「图标 + 文字」入口（帮助 / 关于），整体水平居中。"""
+
+    def __init__(self, icon: str, text: str, theme: str,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._icon = icon
+        self._theme = theme
+        self.setText(text)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedHeight(26)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        palette = PALETTES.get(self._theme) or PALETTES["light"]
+        ink = palette["navInk"] if self.underMouse() else palette["navInk2"]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        font = QFont(self.font())
+        font.setPointSizeF(9.0)
+        painter.setFont(font)
+        tw = painter.fontMetrics().horizontalAdvance(self.text())
+        isz, gap = 13.0, 6.0
+        x = max(0.0, (self.width() - (isz + gap + tw)) / 2.0)
+        cy = self.height() / 2.0
+        paint_icon(painter, self._icon, QRectF(x, cy - isz / 2, isz, isz),
+                   ink, 1.6)
+        painter.setPen(QColor(ink))
+        painter.drawText(QRectF(x + isz + gap, 0, tw + 4, self.height()),
+                         Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        painter.end()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+
 class ChoiceBox(QFrame):
     """分段选择。默认圆角灰底（原型 .choice，外观三选）；
     segmented=True 时连体方角黑底（原型 .conn-tabs，连接卡三页签）。"""
@@ -748,8 +817,9 @@ class ChoiceBox(QFrame):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setProperty("value", value)
             if segmented:
-                btn.setProperty("first", index == 0)
-            btn.setFixedHeight(24 if not segmented else 31)
+                btn.setProperty("segPos", "first" if index == 0 else
+                                ("last" if index == len(options) - 1 else "mid"))
+            btn.setFixedHeight(24 if not segmented else 29)
             self._group.addButton(btn, index)
             lay.addWidget(btn)
         self._group.buttonClicked[int].connect(self._on_clicked)
@@ -1088,9 +1158,11 @@ class MainWindow(QWidget):
         div_wrap.addWidget(divider)
         lay.addLayout(div_wrap)
 
-        btn_help = self._side_link("帮助", self._open_help, "界面说明都在这里")
+        btn_help = self._side_link("help", "帮助", self._open_help,
+                                   "界面说明都在这里")
         lay.addWidget(btn_help)
-        btn_about = self._side_link("关于", self._open_about, "版本与项目信息")
+        btn_about = self._side_link("info", "关于", self._open_about,
+                                    "版本与项目信息")
         lay.addWidget(btn_about)
 
         status = QWidget()
@@ -1110,14 +1182,14 @@ class MainWindow(QWidget):
         self._paint_dot(self.side_dot, self.c("ink4"))
         return bar
 
-    def _side_link(self, text: str, slot, tip: str) -> QPushButton:
-        """侧栏底部居中的文字入口（帮助 / 关于）。"""
-        btn = QPushButton(text)
-        btn.setObjectName("sideLink")
-        btn.setCursor(Qt.PointingHandCursor)
+    def _side_link(self, icon: str, text: str, slot, tip: str) -> QAbstractButton:
+        """侧栏底部居中的「图标 + 文字」入口（帮助 / 关于）。"""
+        btn = SideLink(icon, text, self._theme)
         btn.setToolTip(tip)
-        btn.setFixedHeight(26)
         btn.clicked.connect(slot)
+        if not hasattr(self, "_side_links"):
+            self._side_links = []
+        self._side_links.append(btn)
         return btn
 
     def _scroll(self, content: QWidget) -> QWidget:
@@ -1266,7 +1338,6 @@ class MainWindow(QWidget):
         lay.setContentsMargins(20, 18, 20, 26)
         lay.setSpacing(0)
 
-        lay.addLayout(self._page_header(0))
         lay.addWidget(self._banner())
         lay.addWidget(self._quick_cards())
         # 原型：卡片之间只留 12px 间距，不再额外套「连接 / 通用设置 / 软件辅助」分组标题
@@ -1282,28 +1353,36 @@ class MainWindow(QWidget):
         return self._scroll(content)
 
     def _banner(self) -> QWidget:
-        """设备横幅：白底卡片 + 绿色状态胶囊，深色只留给「选择设备」。
+        """设备横幅：白底卡片 + 左侧手机实机图 + 绿色状态胶囊。
 
-        和下方「连接」卡同一套语言（surface + 1px line + 14px 圆角），
-        深色从「一大块」收成「一小颗」，识别度保留、重量平衡。
+        按原型 .banner：左图 120 高（带投影），中间 当前设备/标题/提示，
+        右列底部对齐「蓝牙设置 ↗」+「选择设备」深色块。
         """
         card = QFrame()
         card.setObjectName("banner")
-        card.setFixedHeight(104)
+        card.setFixedHeight(152)
         lay = QHBoxLayout(card)
-        lay.setContentsMargins(18, 14, 18, 14)
-        lay.setSpacing(14)
+        lay.setContentsMargins(40, 16, 18, 16)
+        lay.setSpacing(44)
 
         icon_box = QLabel()
         icon_box.setObjectName("bannerIcon")
-        icon_box.setFixedSize(48, 48)
         icon_box.setAlignment(Qt.AlignCenter)
-        icon_box.setPixmap(make_icon_pixmap("phone", self.c("ink2"), 22, 1.6))
-        icon_box.setToolTip("手机端主页")
+        icon_box.setStyleSheet("background:transparent; border:none;")
+        pix = device_thumb(120)
+        icon_box.setFixedSize(pix.width(), pix.height())
+        icon_box.setPixmap(pix)
+        icon_box.setToolTip("szVoxTap 手机端")
+        shadow = QGraphicsDropShadowEffect(icon_box)
+        shadow.setBlurRadius(22)
+        shadow.setOffset(0, 9)
+        shadow.setColor(QColor(15, 23, 35, 80))
+        icon_box.setGraphicsEffect(shadow)
         lay.addWidget(icon_box, 0, Qt.AlignVCenter)
 
         meta = QVBoxLayout()
-        meta.setSpacing(2)
+        meta.setContentsMargins(0, 4, 0, 4)
+        meta.setSpacing(4)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -1321,6 +1400,7 @@ class MainWindow(QWidget):
         top.addWidget(btn_refresh, 0, Qt.AlignVCenter)
         top.addStretch(1)
         meta.addLayout(top)
+        meta.addStretch(1)
 
         title = QLabel("szVoxTap 手机端")
         title.setObjectName("bannerTitle")
@@ -1331,15 +1411,16 @@ class MainWindow(QWidget):
         meta.addStretch(1)
         lay.addLayout(meta, 1)
 
-        # 右列：上「蓝牙设置 ›」（灰字链接），下「选择设备」（全卡唯一深色块）
+        # 右列底部对齐：上「蓝牙设置 ↗」（灰字链接），下「选择设备」（深色块）
         actions = QVBoxLayout()
-        actions.setSpacing(6)
+        actions.setSpacing(0)
         actions.setContentsMargins(0, 0, 0, 0)
-        btn_bt = self._btn("蓝牙设置 ›", "bannerLink",
+        actions.addStretch(1)
+        btn_bt = self._btn("蓝牙设置 ↗", "bannerLink",
                            "打开 Windows 蓝牙设置")
         btn_bt.clicked.connect(self._open_bluetooth)
         actions.addWidget(btn_bt, 0, Qt.AlignRight)
-        actions.addStretch(1)
+        actions.addSpacing(30)
         btn_pick = self._btn("选择设备", "btnPick",
                              "粘贴手机连接码完成配对")
         btn_pick.clicked.connect(self._choose_device)
@@ -1487,9 +1568,9 @@ class MainWindow(QWidget):
         info = QVBoxLayout(info_box)
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(13)
-        # 连体页签「网络直连 / 线缆连接 / 蓝牙连接」
+        # 连体页签「网络 / 有线 / 蓝牙」
         self.seg_channel = ChoiceBox(
-            [("网络直连", "lan"), ("线缆连接", "usb"), ("蓝牙连接", "bt")],
+            [("网络", "lan"), ("有线", "usb"), ("蓝牙", "bt")],
             segmented=True)
         self.seg_channel.on_change = self._on_channel_changed
         self.seg_channel.set_value("lan")
@@ -1842,7 +1923,10 @@ class MainWindow(QWidget):
         lay.setContentsMargins(20, 18, 20, 4)
         lay.setSpacing(0)
 
-        head = self._page_header(1)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 12)
+        head.setSpacing(10)
+        head.addStretch(1)
         self.cb_device = QComboBox()
         self.cb_device.addItem("szVoxTap App · 手机端", "phone")
         self.cb_device.setFixedWidth(196)
@@ -1906,21 +1990,17 @@ class MainWindow(QWidget):
         return card
 
     def _phone_dpad(self) -> QWidget:
-        """196×196 圆盘：外层浅灰环 + 内层白圆，上/左/OK/右/下。"""
+        """196×196 单层圆盘：上/左/OK/右/下 按原型 .dpad 绝对定位。"""
         pad = QFrame()
         pad.setObjectName("dpad")
         pad.setFixedSize(196, 196)
-        inner = QFrame(pad)
-        inner.setObjectName("dpadInner")
-        inner.setGeometry(23, 23, 150, 150)
-        for button, (x, y) in (("up", (76, 34)), ("left", (34, 76)),
-                               ("ok", (70, 70)), ("right", (118, 76)),
-                               ("down", (76, 118))):
+        for button, (x, y) in (("up", (76, 8)), ("left", (8, 76)),
+                               ("ok", (70, 70)), ("right", (144, 76)),
+                               ("down", (76, 144))):
             btn = self._phone_key(button)
             btn.setParent(pad)
             btn.move(x, y)
             btn.show()
-        inner.lower()      # 白圆垫在方向键下面
         return pad
 
     def _phone_key(self, button: str) -> QPushButton:
@@ -2046,7 +2126,7 @@ class MainWindow(QWidget):
                                       else self.c("ink2"), 16, 2.0))
             elif button == "voice":
                 btn.setIcon(make_icon("voice", self.c("ink") if selected
-                                      else self.c("ink2"), 19, 1.7))
+                                      else self.c("ink2"), 20, 1.7))
             else:
                 btn.setText(PHONE_GLYPH.get(button) or self._elide(name, 6))
 
@@ -2184,7 +2264,6 @@ class MainWindow(QWidget):
         lay.setContentsMargins(20, 18, 20, 26)
         lay.setSpacing(0)
 
-        lay.addLayout(self._page_header(2))
         for index, builder in enumerate((
                 self._engine_panel, self._touchpad_panel,
                 self._airmouse_panel, self._external_panel,
@@ -2588,7 +2667,6 @@ class MainWindow(QWidget):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(20, 18, 20, 26)
         lay.setSpacing(0)
-        lay.addLayout(self._page_header(LOG_PAGE))
 
         panel = QFrame()
         panel.setObjectName("panel")
@@ -2698,6 +2776,8 @@ class MainWindow(QWidget):
 
         for btn in getattr(self, "_nav_buttons", []):
             btn.set_theme(self._theme)
+        for link in getattr(self, "_side_links", []):
+            link.set_theme(self._theme)
         for sw in getattr(self, "_switches", []):
             sw.set_theme(self._theme)
         for label, name in getattr(self, "_icon_labels", []):

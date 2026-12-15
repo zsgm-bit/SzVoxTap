@@ -180,4 +180,85 @@ void main() {
       expect(moved, 0, reason: '锚定后保持姿态仍在移动，说明零偏没写成当前读数');
     });
   });
+
+  group('锚定语义拆分', () {
+    test('松手不写零偏，只清残速与余量', () {
+      final f = AirMouseFilter();
+      for (var i = 0; i < 40; i++) {
+        f.add(0.4, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      final biasBefore = f.biasH;
+      f.reanchorOnRelease();
+      expect(f.biasH, biasBefore, reason: '松手瞬间机身还在转，写 bias 会把甩腕当成零点');
+      final (dx, dy) = f.take();
+      expect(dx, 0);
+      expect(dy, 0);
+      // 松手后机身回到静止（真实场景）：不应再产生任何位移，也不应「隔几秒跳一下」
+      var moved = 0;
+      for (var i = 0; i < 200; i++) {
+        f.add(0.0, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        moved += f.take().$1.abs();
+      }
+      expect(moved, 0, reason: '松手后保持静止仍在漂，说明残速/余量没清干净');
+      expect(f.biasH.abs(), lessThan(0.01),
+          reason: '静止期零偏应收敛到接近 0，而不是停在甩腕时的读数');
+    });
+
+    test('按下时静止才锚定；甩腕中按下不写零偏', () {
+      final moving = AirMouseFilter();
+      for (var i = 0; i < 20; i++) {
+        moving.add(0.5, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      final before = moving.biasH;
+      final anchored = moving.reanchorOnArm();
+      expect(anchored, isFalse, reason: 'quietMs 未达标，不该判定为静止');
+      expect(moving.biasH, before, reason: '甩腕中按下不应把瞬时角速度写成零偏');
+
+      final still = AirMouseFilter();
+      for (var i = 0; i < 60; i++) {
+        still.add(0.004, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      expect(still.quietMs, greaterThanOrEqualTo(300));
+      expect(still.reanchorOnArm(), isTrue);
+      expect(still.biasH, closeTo(0.004, 1e-9));
+    });
+
+    test('甩腕后短暂 100ms 低幅窗口不算静止（按住期间不回收，判据必须保守）', () {
+      final f = AirMouseFilter();
+      for (var i = 0; i < 40; i++) {
+        f.add(0.5, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      // 突然停 100ms：幅度安静但没达到 300ms 驻留
+      for (var i = 0; i < 20; i++) {
+        f.add(0.0, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+      }
+      expect(f.quietMs, greaterThanOrEqualTo(100));
+      expect(f.quietMs, lessThan(300));
+      final before = f.biasH;
+      expect(f.reanchorOnArm(), isFalse,
+          reason: '100ms 低幅窗口不该被当成静止锚点，否则误写会污染整次操控');
+      expect(f.biasH, before);
+    });
+
+    test('settleAnchor 逐帧限幅回收：0.05 的零偏在 1 秒内基本吃掉', () {
+      final f = AirMouseFilter();
+      f.biasH = 0.05; // 模拟一次误锚 / 温漂
+      var frames = 0;
+      var maxStep = 0.0;
+      while (frames < 200) {
+        final prev = f.biasH;
+        f.add(0, 0, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        f.settleAnchor();
+        final step = (f.biasH - prev).abs();
+        if (step > maxStep) maxStep = step;
+        if (f.biasH.abs() < 0.002) break;
+        frames++;
+      }
+      expect(maxStep, lessThanOrEqualTo(AirMouseFilter.settleMaxStep + 1e-12),
+          reason: '单帧步长必须限幅，否则一帧噪声就能把零偏带偏');
+      expect(frames * 5, lessThan(1000),
+          reason: '逐帧回收：$frames 帧（${frames * 5}ms）应远小于按 3s 节流所需的 37.5s');
+      expect(f.biasH.abs(), lessThan(0.002));
+    });
+  });
 }

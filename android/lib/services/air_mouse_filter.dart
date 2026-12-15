@@ -38,6 +38,19 @@ class AirMouseFilter {
   /// 连续静止多久才认「停手」（毫秒）。太短会把慢速微操误判成静止。
   static const stillDwellMs = 300.0;
 
+  /// 仅由「幅度安静」分支累计的毫秒数。
+  ///
+  /// [atRest] 不能当「手停了」用：`steady` 分支（均值 <0.030 且方差极小）
+  /// 会把 0.02 rad/s 的**匀速慢转**也判成静止，拿它做自动锚定条件会把真实
+  /// 动作吸进零偏。`quietMs` 只在 `quiet`（幅度 < [stillThreshold]）时累加，
+  /// 匀速慢转走不到这里，所以它是「自动锚定」唯一可用的静止信号。
+  double quietMs = 0;
+
+  /// 零偏回收步长与限幅（rad/s）。
+  static const settleK = 0.15;
+  static const settleMaxStep = 0.004;
+  static const biasLimit = 0.05;
+
   /// 静止超过这个时长就清亚像素余量（毫秒）
   static const settleMs = 700.0;
 
@@ -78,6 +91,7 @@ class AirMouseFilter {
     pendY = 0;
     warmup = 0;
     stillMs = 0;
+    quietMs = 0;
     lastRawH = 0;
     lastRawV = 0;
     _meanH = 0;
@@ -86,26 +100,113 @@ class AirMouseFilter {
     _sqV = 0;
   }
 
-  /// 重新锚定：把「手机当前姿态」当成新的零点。
+  /// 重新锚定：**用户显式操作**（设置页「重定位」）。
   ///
-  /// 相对映射里「姿态零点」等价于「零偏」——所以直接把当前读数写成零偏，
-  /// 同时清掉平滑残速与亚像素余量。否则锚定后光标还会沿旧方向滑一小段，
-  /// 用户会以为没生效。
-  void reanchor() {
-    biasH = lastRawH;
-    biasV = lastRawV;
+  /// 允许直写 `lastRaw`——语义就是「把手机当前姿态当成新零点」，等价于把有线
+  /// 鼠标抬起来放回垫子中央。自动路径不要用这个函数。
+  void reanchorManual() {
     smoothH = 0;
     smoothV = 0;
     pendX = 0;
     pendY = 0;
     stillMs = 0;
+    quietMs = 0;
+    _anchorTo(lastRawH, lastRawV, clampBias: false);
+  }
+
+  /// 按下瞬间的锚定。
+  ///
+  /// **按住期间不做零偏回收**（`settleAnchor` 只在未按住时跑），所以这里的判据
+  /// 必须保守：一旦把「甩腕中途的 100ms 低幅窗口」当成静止写进 bias，这个误写
+  /// 会污染整次操控，直到松手后才可能被回收。因此默认要求 `quietMs >= 300ms`
+  /// （与 [stillDwellMs] 对齐，且用的是幅度分支的 quietMs，不是 atRest）。
+  /// 不满足就不写 bias，改由松手后的静止期回收。
+  bool reanchorOnArm({double requireQuietMs = stillDwellMs}) {
+    smoothH = 0;
+    smoothV = 0;
+    pendX = 0;
+    pendY = 0;
+    stillMs = 0;
+    final still = quietMs >= requireQuietMs;
+    if (still) {
+      _anchorTo(lastRawH, lastRawV, clampBias: false);
+    } else {
+      _resetWindow(lastRawH, lastRawV);
+    }
+    quietMs = 0;
+    return still;
+  }
+
+  /// 松手：清残速与余量，**不动零偏**。
+  ///
+  /// 松手常发生在动作末尾（机身还在转），此刻写 bias 等于把甩腕速度当成零点。
+  void reanchorOnRelease() {
+    smoothH = 0;
+    smoothV = 0;
+    pendX = 0;
+    pendY = 0;
+    stillMs = 0;
+    quietMs = 0;
+    // 均值窗口必须一起清到当前读数：否则里面还留着甩腕的 0.4 rad/s，
+    // 静止判定一满足就把零偏往旧动作拉，表现为松手后光标反向回缩十几像素。
+    _resetWindow(lastRawH, lastRawV);
+  }
+
+  /// 把 150ms 均值/方差窗口重置到给定读数（不改动零偏）。
+  void _resetWindow(double rawH, double rawV) {
+    _meanH = rawH;
+    _meanV = rawV;
+    _sqH = rawH * rawH;
+    _sqV = rawV * rawV;
+  }
+
+  /// 卡边自动重锚：可能发生在运动中，所以走限幅低通而不是直写。
+  ///
+  /// 系数 0.2 / 单步 ≤0.006：0.5 时约 10 帧就追上 `lastRaw`，基本等于直写，
+  /// 手持续同方向推会让 bias 追着手速走、卡边解除后反向跳。降系数后它只在
+  /// 手慢下来时才吸收，限幅负责挡单帧尖峰而不是挡持续跟踪。
+  void reanchorOnEdge() {
+    smoothH = 0;
+    smoothV = 0;
+    pendX = 0;
+    pendY = 0;
+    stillMs = 0;
+    quietMs = 0;
+    biasH = _clampBias(biasH + _stepToward(lastRawH - biasH, 0.2, 0.006));
+    biasV = _clampBias(biasV + _stepToward(lastRawV - biasV, 0.2, 0.006));
+    _resetWindow(lastRawH, lastRawV);
+  }
+
+  /// 静止期逐帧回收零偏（自动路径唯一入口）。
+  ///
+  /// 拉向窗口均值而不是单帧读数；单次步长 [settleMaxStep]，总幅值 [biasLimit]。
+  /// 返回是否已经收敛到可以停手的程度。
+  bool settleAnchor() {
+    biasH = _clampBias(
+        biasH + _stepToward(_meanH - biasH, settleK, settleMaxStep));
+    biasV = _clampBias(
+        biasV + _stepToward(_meanV - biasV, settleK, settleMaxStep));
+    return (_meanH - biasH).abs() < 0.002 && (_meanV - biasV).abs() < 0.002;
+  }
+
+  void _anchorTo(double rawH, double rawV, {required bool clampBias}) {
+    biasH = clampBias ? _clampBias(rawH) : rawH;
+    biasV = clampBias ? _clampBias(rawV) : rawV;
     // 均值/方差也一起归到新零点，否则 150ms 的旧均值窗口会把零偏又拉回去
-    _meanH = lastRawH;
-    _meanV = lastRawV;
-    _sqH = lastRawH * lastRawH;
-    _sqV = lastRawV * lastRawV;
+    _meanH = rawH;
+    _meanV = rawV;
+    _sqH = rawH * rawH;
+    _sqV = rawV * rawV;
     warmup = 20; // 锚定值可信，后续用正常增益微调
   }
+
+  static double _stepToward(double delta, double k, double maxStep) =>
+      delta.abs() < maxStep / k ? k * delta : delta.sign * maxStep;
+
+  static double _clampBias(double v) => v.clamp(-biasLimit, biasLimit);
+
+  /// 兼容旧调用点：等价于用户显式重定位。
+  void reanchor() => reanchorManual();
 
   /// 软死区：阈值内归零，阈值外经 smoothstep 过渡到「扣掉阈值」的线性区。
   /// 硬截断会在阈值附近产生 0 / 非 0 的脉冲，慢速精准移动时表现为一顿一顿。
@@ -150,6 +251,8 @@ class AirMouseFilter {
 
     if (quiet || steady) {
       stillMs += dt * 1000.0;
+      // quietMs 只认幅度安静：匀速慢转会满足 steady，但它不是「手停了」
+      quietMs = quiet ? quietMs + dt * 1000.0 : 0.0;
       // 噪声估计只在「疑似静止」时更新：运动中的 |dev| 含真实转动，
       // 拿来估噪声会把死区越推越大，最后慢速完全推不动。
       noiseH += 0.03 * (devH.abs() - noiseH);
@@ -157,8 +260,14 @@ class AirMouseFilter {
       noiseH = noiseH.clamp(0.004, 0.010);
       noiseV = noiseV.clamp(0.004, 0.010);
 
-      if (stillMs >= stillDwellMs) {
-        // 确认停手：把零偏拉向窗口均值（比单帧读数稳，不会被一帧噪声带跑）
+      final meanAgrees =
+          (_meanH - rawH).abs() + (_meanV - rawV).abs() < steadyStd;
+      if (stillMs >= stillDwellMs && meanMag < steadyMean && meanAgrees) {
+        // 确认停手：把零偏拉向窗口均值（比单帧读数稳，不会被一帧噪声带跑）。
+        // 追加 `meanMag < steadyMean` 这道闸：`quiet` 判的是 raw-bias，松手瞬间
+        // 手停了（dev≈0）但均值窗口里还留着刚才甩腕的 0.4 rad/s，照原条件会立刻
+        // 把旧动作学成零偏，表现为松手后光标反向回缩十几像素。
+        // 再追加 `meanAgrees`：均值必须已经追上当前读数，才认为这段数据真的平稳。
         final k = warmup < 20 ? 0.35 : 0.12;
         biasH += k * (_meanH - biasH);
         biasV += k * (_meanV - biasV);
@@ -174,6 +283,7 @@ class AirMouseFilter {
       }
     } else {
       stillMs = 0;
+      quietMs = 0;
     }
 
     final dzH = (noiseH * 2.2).clamp(minDeadzone, maxDeadzone).toDouble();

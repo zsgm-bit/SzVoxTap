@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/app_settings.dart';
 import '../services/air_mouse.dart';
+import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import 'mouse_buttons.dart';
 
@@ -41,6 +42,20 @@ class _TouchpadState extends State<Touchpad> {
   bool _scrolled = false;
   bool _claimed = false; // 长按已消费本次手势
   bool _airDown = false; // 本次按下落在飞鼠操控区（按下那一刻的模式）
+
+  /// 飞鼠操控区的「延迟 arm」状态：短按不 arm，因此双击不会被当成按住移动。
+  bool _airArmed = false;
+  bool _airSuppressed = false; // 本次按下被判定为双击的第二下
+  DateTime? _airDownAt;
+  DateTime? _lastAirUp; // 上一次「短按且无位移」的抬起时刻
+  double _airTravel = 0;
+
+  /// 超过这个按住时长或位移才真正进入操控态（毫秒 / 逻辑像素）
+  static const _armDelayMs = 150;
+  static const _armMovePx = 3.0;
+
+  /// 双击回中的两次按下最大间隔（毫秒）
+  static const _doubleGapMs = 300;
   bool _pressing = false; // 面板正在被触摸/按住（驱动淡蓝阴影线）
 
   void _setPressing(bool value) {
@@ -151,11 +166,27 @@ class _TouchpadState extends State<Touchpad> {
                       // （移动/滚轮/点按/长按）都不再触发，避免两种输入同时生效。
                       if (AirMouse.instance.active) {
                         if (_pos.isEmpty) {
+                          final now = DateTime.now();
                           _pos[evt.pointer] = evt.localPosition;
                           _airDown = true;
-                          _setPressing(true);
-                          HapticFeedback.selectionClick();
-                          AirMouse.instance.arm();
+                          _airDownAt = now;
+                          _airTravel = 0;
+                          _airArmed = false;
+                          // 双击候选：上一次是「短按且没位移」，且间隔在窗口内。
+                          // 这一整个按下都抑制掉（不 arm、不移动），只做回中——
+                          // 这样双击与按住移动在时间轴上不会打架。
+                          final lastUp = _lastAirUp;
+                          final gap = lastUp == null
+                              ? 1 << 30
+                              : now.difference(lastUp).inMilliseconds;
+                          _airSuppressed =
+                              lastUp != null && gap <= _doubleGapMs;
+                          if (_airSuppressed) {
+                            _lastAirUp = null;
+                            _setPressing(true);
+                            HapticFeedback.mediumImpact();
+                            unawaited(CursorLink.instance.recenter());
+                          }
                         }
                         return;
                       }
@@ -175,14 +206,28 @@ class _TouchpadState extends State<Touchpad> {
                     onPointerMove: (evt) {
                       final prev = _pos[evt.pointer];
                       if (prev == null) return;
+                      final d = evt.localPosition - prev;
                       _pos[evt.pointer] = evt.localPosition;
-                      // 飞鼠操控区：手指位置无意义（陀螺仪在采样），不产生触控板输出
-                      if (AirMouse.instance.active || AirMouse.instance.armed || _airDown) {
+                      // 飞鼠操控区：手指位置本身不产生位移（陀螺仪在采样），
+                      // 只用来决定「这次按下到底算不算按住移动」。
+                      if (AirMouse.instance.active || _airDown) {
+                        if (!_airDown || _airArmed || _airSuppressed) return;
+                        final downAt = _airDownAt;
+                        if (downAt == null) return;
+                        _airTravel += d.distance;
+                        final heldMs =
+                            DateTime.now().difference(downAt).inMilliseconds;
+                        // 延迟 arm：短按（双击候选）永远不进入操控态
+                        if (heldMs > _armDelayMs || _airTravel > _armMovePx) {
+                          _airArmed = true;
+                          _setPressing(true);
+                          HapticFeedback.selectionClick();
+                          AirMouse.instance.arm();
+                        }
                         return;
                       }
                       // 触控态滑动：记录淡蓝轨迹点（飞鼠/滚轮不画）
                       if (_pos.length == 1) _addTrail(evt.localPosition);
-                      final d = evt.localPosition - prev;
 
                       if (_pos.length >= 2) {
                         // 双指滑动 = 滚轮。手指一多就不再是「按住不动」
@@ -204,8 +249,12 @@ class _TouchpadState extends State<Touchpad> {
                       _pos.remove(evt.pointer);
                       if (_pos.isEmpty) _setPressing(false);
                       if (_airDown) {
-                        AirMouse.instance.disarm();
-                        _airDown = false;
+                        final wasShort = !_airArmed &&
+                            !_airSuppressed &&
+                            _airTravel <= _armMovePx;
+                        if (_airArmed) AirMouse.instance.disarm();
+                        if (wasShort) _lastAirUp = DateTime.now();
+                        _airDown = _airArmed = _airSuppressed = false;
                         _resetGesture();
                         return;
                       }
@@ -228,8 +277,8 @@ class _TouchpadState extends State<Touchpad> {
                       _pos.remove(evt.pointer);
                       if (_pos.isEmpty) _setPressing(false);
                       if (_airDown) {
-                        AirMouse.instance.disarm();
-                        _airDown = false;
+                        if (_airArmed) AirMouse.instance.disarm();
+                        _airDown = _airArmed = _airSuppressed = false;
                       }
                       if (_pos.isEmpty) {
                         _cancelHold();
@@ -267,23 +316,12 @@ class _TouchpadState extends State<Touchpad> {
                             ),
                           ),
                         ),
-                        // 顶部状态点
+                        // 顶部状态文字（绿点已移除：状态由文字与边框表达）
                         Positioned(
                           left: 16,
                           top: 14,
                           child: Row(
                             children: [
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: hid.enabled
-                                      ? const Color(0xFF26B36B)
-                                      : const Color(0xFF5E6675),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
                               RichText(
                                 text: TextSpan(
                                   children: [

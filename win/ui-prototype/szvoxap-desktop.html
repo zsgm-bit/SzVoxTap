@@ -114,9 +114,9 @@ h1,h2,h3,p{margin:0}
 .btn-sm{height:27px;padding:0 10px;font-size:11.5px;border-radius:7px}
 .btn-danger{color:var(--bad);border-color:#EFC9C9;background:var(--field-bg)}
 .btn-danger:hover{background:var(--bad-bg)}
-.btn-icon{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#9AA6B8}
+.btn-icon{width:30px;height:30px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--ink-4)}
 .btn-icon svg{width:15px;height:15px}
-.btn-icon:hover{background:rgba(255,255,255,.08);color:#fff}
+.btn-icon:hover{background:var(--gray-bg);color:var(--ink)}
 [data-theme="dark"] .btn{background:#232A36;border-color:#31404F;color:#DCE3ED}
 [data-theme="dark"] .btn:hover{background:#2B3340;border-color:#3D4C5F;color:#fff}
 [data-theme="dark"] .seg button{color:#9BA7B8}
@@ -145,17 +145,19 @@ h1,h2,h3,p{margin:0}
 .sect span{font-size:11.5px;color:var(--ink-3);font-weight:500;white-space:nowrap}
 .sect i{flex:1;height:1px;background:var(--line)}
 
-/* ===== 当前设备横幅（深色） ===== */
-.banner{background:#1A1D23;border:1px solid #262B33;border-radius:16px;padding:13px 18px;
-  display:flex;align-items:center;gap:50px}
-[data-theme="dark"] .banner{background:#12151C;border-color:#232833}
-.banner-shot{height:96px;width:auto;margin-left:30px;padding:3px;border-radius:9px;overflow:hidden;flex-shrink:0;background:#0F1117;
-  border:1px solid #3C434F;box-shadow:0 6px 16px rgba(0,0,0,.4),inset 0 0 0 1px rgba(255,255,255,.05)}
-.banner-shot img{height:100%;width:auto;display:block;border-radius:6px;filter:brightness(1.14) saturate(1.04)}
+/* ===== 当前设备横幅（白底，与卡片同族） ===== */
+.banner{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px 18px;
+  display:flex;align-items:center;gap:44px;box-shadow:var(--sh-sm)}
+.banner-shot{height:120px;margin-left:22px;flex-shrink:0;position:relative;
+  filter:brightness(1.12) saturate(1.04) drop-shadow(0 10px 16px rgba(15,23,35,.24))}
+.banner-shot::after{content:"";position:absolute;left:50%;bottom:-4px;width:80%;height:10px;transform:translateX(-50%);
+  background:radial-gradient(50% 50% at 50% 50%,rgba(15,23,35,.26),rgba(15,23,35,0) 72%)}
+.banner-shot img{height:100%;width:auto;display:block;position:relative;z-index:1}
+[data-theme="dark"] .banner-shot{filter:drop-shadow(0 0 1px rgba(255,255,255,.42)) drop-shadow(0 9px 16px rgba(0,0,0,.6))}
 .banner-meta{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
 .banner-bottom{display:flex;flex-direction:column;gap:6px}
 .banner-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.banner-eyebrow{font-size:14px;color:#939DAC;letter-spacing:.04em}
+.banner-eyebrow{font-size:14px;color:var(--ink-3);letter-spacing:.04em}
 .badge{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:6px;font-size:10.5px;font-weight:500;letter-spacing:.03em}
 .badge::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.9}
 /* 横幅内的状态胶囊整体减半 */
@@ -164,17 +166,20 @@ h1,h2,h3,p{margin:0}
 .t-green{color:var(--ok-text);background:var(--ok-bg)}
 .t-gray{color:var(--gray);background:var(--gray-bg)}
 .t-navy{color:var(--brand);background:var(--brand-soft)}
-.banner-title{font-size:29px;font-weight:700;color:#fff;letter-spacing:.015em;margin-top:1px}
-.banner-hint{font-size:11.5px;color:#7C8798;margin-top:1px;letter-spacing:.02em}
+.banner-title{font-size:29px;font-weight:700;color:var(--ink);letter-spacing:.015em;margin-top:1px}
+.banner-hint{font-size:11.5px;color:var(--ink-4);margin-top:1px;letter-spacing:.02em}
 .banner-actions{display:flex;flex-direction:column;align-items:flex-end;gap:30px;flex-shrink:0;margin-left:auto;align-self:flex-end}
 .banner-actions-top{display:flex;align-items:center;gap:4px}
 .banner-actions .link{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 9px;border-radius:7px;
-  border:none;background:transparent;color:#C9D2DE;font-size:11.5px;letter-spacing:.03em;cursor:pointer}
-.banner-actions .link:hover{background:rgba(255,255,255,.07);color:#fff}
+  border:none;background:transparent;color:var(--ink-2);font-size:11.5px;letter-spacing:.03em;cursor:pointer}
+.banner-actions .link:hover{background:var(--gray-bg);color:var(--ink)}
 .banner-actions .link svg{width:12px;height:12px;opacity:.65}
-.banner-actions .solid{height:32px;padding:0 14px;border-radius:8px;border:1px solid #fff;background:#fff;
-  color:#1B1F27;font-size:12px;font-weight:600;letter-spacing:.03em;cursor:pointer}
-.banner-actions .solid:hover{background:#EFF1F4}
+.banner-actions .solid{height:32px;padding:0 14px;border-radius:8px;border:1px solid #1B1F27;background:#1B1F27;
+  color:#fff;font-size:12px;font-weight:600;letter-spacing:.03em;cursor:pointer}
+.banner-actions .solid:hover{background:#2C323D;border-color:#2C323D}
+[data-theme="dark"] .banner-actions .solid{background:#E5E9F0;border-color:#E5E9F0;color:#1B1F27}
+[data-theme="dark"] .banner-actions .solid:hover{background:#F2F5F9;border-color:#F2F5F9}
+[data-theme="dark"] .banner-shot{filter:drop-shadow(0 8px 16px rgba(0,0,0,.5))}
 
 /* ===== 三张快速卡 ===== */
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(212px,1fr));gap:12px;margin-top:12px}
@@ -209,7 +214,7 @@ h1,h2,h3,p{margin:0}
   .conn-qr{width:176px;height:176px;flex-basis:176px}
   .conn-ft{gap:22px}
   .banner{padding:11px 14px;gap:26px}
-  .banner-shot{height:76px;margin-left:6px}
+  .banner-shot{height:84px;margin-left:6px}
   .banner-title{font-size:26px;white-space:nowrap}
   .banner-eyebrow{font-size:12px}
 }
@@ -407,7 +412,7 @@ h1,h2,h3,p{margin:0}
         <!-- ============ 视图：设备 ============ -->
         <section id="view-device">
           <div class="banner">
-            <div class="banner-shot"><img src="assets/app-page.png" alt="手机端主页"></div>
+            <div class="banner-shot"><img src="assets/device-hero.png" alt="szVoxTap 手机端"></div>
             <div class="banner-meta">
               <div class="banner-row">
                 <span class="banner-eyebrow">当前设备</span>

@@ -27,7 +27,7 @@ class AirMouse extends ChangeNotifier {
     // 输入通道变化（蓝牙 HID ↔ USB/Wi-Fi）会决定光标位置能不能回传：
     // 纯蓝牙 HID 是单向的，拿不到电脑光标坐标。
     HidService.instance.addListener(_syncCursorWatch);
-    CursorLink.instance.onReanchor = reanchor;
+    CursorLink.instance.onReanchor = reanchorEdge;
   }
   static final AirMouse instance = AirMouse._();
 
@@ -46,22 +46,22 @@ class AirMouse extends ChangeNotifier {
   bool _armed = false;
   bool get armed => _armed;
 
-  /// 开始操控：以当前姿态为新零点。
+  /// 开始操控：接近静止时以当前姿态为零点；甩腕中按下则不动零偏（交给静止期回收）。
   void arm() {
     if (!_active || _armed) return;
     _armed = true;
-    _filter.reanchor();
+    _filter.reanchorOnArm();
     _lastSend = null;
     _pxWindow = 0;
     _armElapsed = 0;
     notifyListeners();
   }
 
-  /// 停止操控：立刻锚定当前姿态、清残速与余量；期间的位移全部作废。
+  /// 停止操控：清残速与余量，**不写零偏**（松手常在动作末尾）。
   void disarm() {
     if (!_armed) return;
     _armed = false;
-    _filter.reanchor();
+    _filter.reanchorOnRelease();
     _lastSend = null;
     _pxWindow = 0;
     _armElapsed = 0;
@@ -114,6 +114,9 @@ class AirMouse extends ChangeNotifier {
   double _armElapsed = 0;
   static const armSettleMs = 150;
 
+  /// 未按住期间，累计多久「幅度安静」后开始逐帧回收零偏（毫秒）。
+  static const quietAnchorMs = 1500.0;
+
   void toggle() => _active ? stop() : start();
 
   /// 重新锚定：把手机当前姿态当成新的零点（等价于把有线鼠标抬起来放回垫子中央）。
@@ -121,7 +124,14 @@ class AirMouse extends ChangeNotifier {
   /// 只解决「位置不顺手」，不会把光标从边缘拉回来——那要用
   /// [CursorLink.recenter]（需要电脑端配合 SetCursorPos）。
   void reanchor() {
-    _filter.reanchor();
+    _filter.reanchorManual();
+    _pxWindow = 0;
+    notifyListeners();
+  }
+
+  /// 卡边自动重锚：可能发生在运动中，走限幅低通而不是直写零点。
+  void reanchorEdge() {
+    _filter.reanchorOnEdge();
     _pxWindow = 0;
     notifyListeners();
   }
@@ -237,10 +247,13 @@ class AirMouse extends ChangeNotifier {
       smoothing: s.airSmoothing,
     );
 
-    // 输出限频：攒够 10ms 再发一包，匹配 HID 报告周期。
-    // 未武装（手指没按住操控区）时只学零偏不发位移——pend 在 arm/disarm
-    // 时都会被 reanchor 清零，这里直接 return 即可，不占输出。
-    if (!_armed) return;
+    // 未按住（手指没在操控区）：只学零偏不发位移。
+    // 静止达标后**逐帧**回收零偏（限幅、拉向均值），所以回收节奏是每帧一步，
+    // 不是每 3 秒一步；温漂兜底走同一条路径，不需要额外的定时强制锚定。
+    if (!_armed) {
+      if (_filter.quietMs >= quietAnchorMs) _filter.settleAnchor();
+      return;
+    }
 
     // 起手静默期：按下瞬间的机身抖动不算操控，位移直接丢弃。
     _armElapsed += dt;
