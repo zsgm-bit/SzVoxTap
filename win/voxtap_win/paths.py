@@ -11,8 +11,38 @@ datas 在 spec 里按同样的相对路径铺（`third_party/…`、`voxtap_win/
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+APP_NAME = "szVoxTap"
+
+
+def config_dir() -> Path:
+    """用户配置目录：Windows 兼容旧路径，macOS/Linux 走 platformdirs。
+
+    - `VOXTAP_CONFIG_DIR`：直接指定目录（便于测试与便携部署）。
+    - `APPDATA`：保留旧行为与现有单测的隔离方式，三平台均生效。
+    - 否则 Windows 用 `%APPDATA%\\szVoxTap`，macOS 用
+      `~/Library/Application Support/szVoxTap`，Linux 用 XDG 配置目录。
+    """
+    override = os.environ.get("VOXTAP_CONFIG_DIR")
+    if override:
+        return Path(override).expanduser()
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata).expanduser() / APP_NAME
+    try:
+        from platformdirs import user_config_dir
+        return Path(user_config_dir(
+            APP_NAME, appauthor=False, roaming=(sys.platform == "win32")))
+    except ImportError:  # pragma: no cover - requirements 已声明 platformdirs
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / APP_NAME
+        if sys.platform == "win32":
+            return Path.home() / "AppData" / "Roaming" / APP_NAME
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        return Path(base) / APP_NAME
 
 
 def is_frozen() -> bool:

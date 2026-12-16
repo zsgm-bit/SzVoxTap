@@ -1,16 +1,20 @@
 ﻿import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/air_mouse.dart';
+import '../services/app_config.dart';
 import '../services/app_settings.dart';
 import '../services/audio_service.dart';
 import '../services/ble_service.dart';
 import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
+import '../services/screen_mode.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
+import '../widgets/debug_hud.dart';
 import '../widgets/touchpad.dart';
 import '../services/transport_service.dart';
 import 'settings_page.dart';
@@ -30,47 +34,109 @@ class _PadPageState extends State<PadPage> {
   @override
   void initState() {
     super.initState();
+    // 默认 WIN 竖屏布局；用户手动选择 MAC 后进入整屏横屏触控板。
+    ScreenMode.attach();
+    ScreenMode.setPadVisible(true);
     _bootstrap();
   }
 
+  TransportService? _transport;
+  Timer? _baseTimer;
+  bool _ensuring = false;
+  DateTime _lastEnsure = DateTime.fromMillisecondsSinceEpoch(0);
+
   Future<void> _bootstrap() async {
-    // 只有选择「蓝牙」通道时才广播 BLE；走 TCP（局域网/USB）时静默，
-    // 避免手机在电脑附近一直挂一个可见外设。
+    // HID 与 BLE 语音是基础服务：不管用户当前选择蓝牙、网络还是线缆，
+    // 都常驻自动注册与广播，由原生看门狗与周期保活持续维持。
     _transport = TransportService.instance;
-    TransportService.instance.addListener(_syncBleAdvertising);
-    _syncBleAdvertising();
-    try {
-      await HidService.instance.register();
-      debugPrint('✅ hid.register OK');
-    } catch (e) {
-      debugPrint('❌ hid.register FAILED: $e');
+    TransportService.instance.addListener(_syncBaseServices);
+    // 仅首次进入主页时允许申请一次权限；后续定时/状态触发的保活全部静默，
+    // 绝不从后台再弹权限框（否则会与扫码页的相机权限请求冲突）。
+    await _ensureBaseServices(force: true, silent: false);
+    _baseTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted) return;
+      final hid = HidService.instance;
+      final ble = BleService.instance;
+      final hidMissing = hid.enabled && !hid.registered;
+      final bleMissing = ble.state != BleState.advertising &&
+          ble.state != BleState.connected;
+      if (hidMissing || bleMissing) {
+        unawaited(_ensureBaseServices());
+      }
+    });
+  }
+
+  Future<void> _syncBaseServices() async {
+    final hid = HidService.instance;
+    final ble = BleService.instance;
+    if ((hid.enabled && !hid.registered) ||
+        ble.state == BleState.idle ||
+        ble.state == BleState.error) {
+      await _ensureBaseServices();
     }
   }
 
-  TransportService? _transport;
-
-  void _syncBleAdvertising() {
-    final want = TransportService.instance.transport == Transport.ble;
-    final ble = BleService.instance;
-    if (want) {
-      if (ble.state == BleState.idle) {
-        unawaited(ble.startAdvertising());
-        debugPrint('✅ ble.start OK');
+  Future<void> _ensureBaseServices({bool force = false, bool silent = true}) async {
+    if (_ensuring) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastEnsure).inMilliseconds < 1200) return;
+    _lastEnsure = now;
+    _ensuring = true;
+    try {
+      final hid = HidService.instance;
+      var hidRequested = false;
+      if (hid.enabled && !hid.registered) {
+        hidRequested = true;
+        try {
+          await hid.register(silent: silent);
+          debugPrint('✅ hid.register OK');
+        } catch (e) {
+          debugPrint('❌ hid.register FAILED: $e');
+        }
       }
-    } else if (ble.state != BleState.idle) {
-      unawaited(ble.stop());
-      debugPrint('🛑 ble.stop（当前通道不是蓝牙）');
+      final ble = BleService.instance;
+      if (ble.state == BleState.idle || ble.state == BleState.error) {
+        try {
+          // HID 与 BLE 申请同一组蓝牙权限：HID 已发起过申请时 BLE 必须静默，
+          // 避免被拒后立刻二次弹框；仅 HID 关闭的首次启动由 BLE 申请一次。
+          final bleSilent = silent || hidRequested;
+          await ble.startAdvertising(silent: bleSilent);
+          debugPrint('✅ ble.start OK');
+        } catch (e) {
+          debugPrint('❌ ble.start FAILED: $e');
+        }
+      }
+    } finally {
+      _ensuring = false;
     }
   }
 
   @override
   void dispose() {
-    _transport?.removeListener(_syncBleAdvertising);
+    ScreenMode.setPadVisible(false);
+    _baseTimer?.cancel();
+    _baseTimer = null;
+    _transport?.removeListener(_syncBaseServices);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final settings = AppSettings.instance;
+    return AnimatedBuilder(
+      animation: settings,
+      builder: (context, _) {
+        if (settings.platformMode == 'mac') {
+          return const _MacFullPad();
+        }
+        return _buildWinScaffold(context);
+      },
+    );
+  }
+
+  /// WIN 模式：保留原竖屏布局（顶栏 / 触控板 / 方向键区 / 输入栏 / 底栏 / 三键条）。
+  Widget _buildWinScaffold(BuildContext context) {
+    final settings = AppSettings.instance;
     return Scaffold(
       backgroundColor: const Color(0xFF0D0F13),
       appBar: AppBar(
@@ -102,8 +168,7 @@ class _PadPageState extends State<PadPage> {
                 child: Stack(
                   children: const [
                     Positioned.fill(child: Touchpad()),
-                    // 光标预览窗落在操控区内部（标题行以下），
-                    // 避免按住时把蓝色反馈层的顶边切出一个缺口。
+                    // 光标预览窗落在操控区内部（标题行以下）。
                     Positioned(right: 10, top: 44, child: _CursorMap()),
                     Positioned(left: 10, top: 10, child: _AirHint()),
                   ],
@@ -131,10 +196,315 @@ class _PadPageState extends State<PadPage> {
                   Flexible(child: _ModeHint()),
                 ],
               ),
+              if (settings.debugMode && AppConfig.showDebug) ...[
+                const SizedBox(height: 6),
+                const DebugHud(),
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// MAC 模式全屏触控板：
+///
+/// 隐藏 AppBar / 方向键区 / 输入栏 / 底栏 / 三键条，整屏都是触控板；
+/// 左右边各保留 3 个可配置侧键（在设置中开关与自定义），右上角为
+/// 「切换 WIN / 设置」小胶囊（可在设置中控制显示与透明度）。
+class _MacFullPad extends StatelessWidget {
+  const _MacFullPad();
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = AppSettings.instance;
+    final pad = MediaQuery.of(context).padding;
+    return Scaffold(
+      backgroundColor: const Color(0xFF0D0F13),
+      body: Stack(
+        children: [
+          const Positioned.fill(
+            child: Touchpad(
+              fullscreen: true,
+              showPlatformToggle: false,
+              showMouseButtons: false,
+            ),
+          ),
+          // 飞鼠光标预览 / 提示：不拦截触控板触摸
+          Positioned(
+            left: pad.left + 12,
+            top: pad.top + 12,
+            child: const IgnorePointer(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _CursorMap(),
+                  SizedBox(height: 8),
+                  _AirHint(),
+                ],
+              ),
+            ),
+          ),
+          // 左侧 3 个快捷键
+          Positioned(
+            left: pad.left + 8,
+            top: pad.top + 8,
+            bottom: pad.bottom + 8,
+            child: Center(
+              child: _MacSideColumn(slots: settings.leftSideKeys),
+            ),
+          ),
+          // 右侧 3 个快捷键
+          Positioned(
+            right: pad.right + 8,
+            top: pad.top + 8,
+            bottom: pad.bottom + 8,
+            child: Center(
+              child: _MacSideColumn(slots: settings.rightSideKeys),
+            ),
+          ),
+          // 右上角小型「切换 WIN / 设置」胶囊
+          if (settings.macCapsuleVisible)
+            Positioned(
+              right: pad.right + 12,
+              top: pad.top + 10,
+              child: _MacCapsule(opacity: settings.macCapsuleOpacity),
+            ),
+          // Debug 模式浮层：不拦截触控板触摸
+          if (settings.debugMode && AppConfig.showDebug)
+            Positioned(
+              left: pad.left + 80,
+              right: pad.right + 80,
+              bottom: pad.bottom + 8,
+              child: const IgnorePointer(
+                child: Opacity(opacity: 0.8, child: DebugHud()),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// MAC 全屏右上角胶囊：切换 WIN / 打开设置
+class _MacCapsule extends StatelessWidget {
+  const _MacCapsule({required this.opacity});
+
+  final double opacity;
+
+  void _toWin() {
+    final s = AppSettings.instance;
+    if (s.platformMode == 'win') return;
+    HapticFeedback.selectionClick();
+    unawaited(s.setPlatformMode('win'));
+    unawaited(TransportService.instance.syncPlatformMode());
+  }
+
+  void _openSettings(BuildContext context) {
+    HapticFeedback.selectionClick();
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const SettingsPage()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: opacity.clamp(0.15, 1.0),
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF151922).withValues(alpha: 0.9),
+          borderRadius: BorderRadius.circular(17),
+          border: Border.all(color: const Color(0xFF2A2F3A)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _CapsuleItem(
+              label: '切换 WIN',
+              icon: Icons.desktop_windows_outlined,
+              onTap: _toWin,
+            ),
+            Container(width: 1, height: 15, color: const Color(0xFF2A2F3A)),
+            _CapsuleItem(
+              label: '设置',
+              icon: Icons.settings_outlined,
+              onTap: () => _openSettings(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CapsuleItem extends StatelessWidget {
+  const _CapsuleItem({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: const Color(0xFF9DBBFF)),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFFD5DBE5),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// MAC 全屏左/右侧键列：只显示启用中的槽位（最多 3 个）
+class _MacSideColumn extends StatelessWidget {
+  const _MacSideColumn({required this.slots});
+
+  final List<SideKeySlot> slots;
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[];
+    for (final slot in slots) {
+      if (!slot.enabled) continue;
+      if (children.isNotEmpty) children.add(const SizedBox(height: 10));
+      children.add(_MacSideKey(slot: slot));
+    }
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Column(mainAxisSize: MainAxisSize.min, children: children);
+  }
+}
+
+/// MAC 全屏侧键：触摸按下高亮，抬手发送宏（与主界面 SmartKey 类似的单次触发）
+class _MacSideKey extends StatefulWidget {
+  const _MacSideKey({required this.slot});
+
+  final SideKeySlot slot;
+
+  @override
+  State<_MacSideKey> createState() => _MacSideKeyState();
+}
+
+class _MacSideKeyState extends State<_MacSideKey> with WidgetsBindingObserver {
+  bool _down = false;
+  int? _pointer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 旋转屏幕 / 尺寸变化：取消本次按压，不误发按键。
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_down) setState(() => _down = false);
+      _pointer = null;
+    });
+  }
+
+  void _press(int pointer) {
+    if (_down) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _down = true;
+      _pointer = pointer;
+    });
+  }
+
+  void _release(int pointer, {required bool fire}) {
+    if (!_down || _pointer != pointer) return;
+    if (mounted) setState(() => _down = false);
+    _pointer = null;
+    if (fire) {
+      HapticFeedback.lightImpact();
+      unawaited(HidService.instance.macroKey(widget.slot.action));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: AppSettings.instance,
+      builder: (context, _) {
+        final key = widget.slot.action;
+        final custom = AppSettings.instance.keyLabels[key];
+        final label = (custom != null && custom.isNotEmpty)
+            ? custom
+            : AppSettings.sideKeyLabel(key);
+        final fontSize = label.length >= 4 ? 11.0 : 12.5;
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) => _press(e.pointer),
+          onPointerUp: (e) => _release(e.pointer, fire: true),
+          onPointerCancel: (e) => _release(e.pointer, fire: false),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            width: 72,
+            height: 52,
+            decoration: BoxDecoration(
+              color: _down
+                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
+                  : const Color(0xFF151922).withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: _down ? const Color(0xFF7FA6FF) : const Color(0xFF2A2F3A),
+                width: _down ? 1.5 : 1,
+              ),
+            ),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.w700,
+                      color: _down ? Colors.white : const Color(0xFFC6CEDA),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

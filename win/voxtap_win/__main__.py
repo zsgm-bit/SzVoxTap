@@ -59,8 +59,9 @@ async def run_server(port: int, verbose: bool, bind_all: bool = False):
     from .tcp_server import TcpServer
     from .opus_dec import OpusDecoder
     from .asr import AsrSession, set_logger as set_asr_logger, FRAME_BYTES
-    from .inject import (inject_text, move_cursor, scroll_wheel,
-                         mouse_button, send_macro)
+    from .platform import get_adapter
+
+    adapter = get_adapter()
 
     LOG.info("=" * 56)
     LOG.info("  szVoxTap 电脑端 Server 模式（默认）")
@@ -115,7 +116,7 @@ async def run_server(port: int, verbose: bool, bind_all: bool = False):
         elif ptype == PacketType.TEXT:
             text = payload.decode("utf-8", errors="replace")
             try:
-                ok, how = inject_text(text)
+                ok, how = adapter.inject_text(text)
                 LOG.info("📝 文字注入 %s(%s): %s", "成功" if ok else "失败", how, text)
             except Exception as exc:
                 LOG.warning("文字注入异常: %r", exc)
@@ -131,11 +132,19 @@ async def run_server(port: int, verbose: bool, bind_all: bool = False):
                 LOG.info("INPUT %s", ev)
             try:
                 if k == "move":
-                    move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
+                    adapter.move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
                 elif k == "wheel":
-                    scroll_wheel(int(ev.get("n", 0)))
+                    if "py" in ev or "px" in ev:
+                        adapter.scroll_pixels(float(ev.get("px") or 0.0),
+                                              float(ev.get("py") or 0.0))
+                    n = int(ev.get("n", 0))
+                    h = int(ev.get("h", 0))
+                    if n:
+                        adapter.scroll_wheel(n)
+                    if h:
+                        adapter.scroll_wheel(h, horizontal=True)
                 elif k == "button":
-                    mouse_button(str(ev.get("b", "left")), bool(ev.get("d", False)))
+                    adapter.mouse_button(str(ev.get("b", "left")), bool(ev.get("d", False)))
                 elif k == "macro":
                     from .keymap import get_keymap
                     get_keymap().send(str(ev.get("m", "")))
@@ -182,7 +191,7 @@ async def run_server(port: int, verbose: bool, bind_all: bool = False):
             LOG.info("🔇 识别结果为空")
             return
         # 注入文字（也放 executor）
-        ok, method = await loop.run_in_executor(None, inject_text, text)
+        ok, method = await loop.run_in_executor(None, adapter.inject_text, text)
         LOG.info("✅ 识别: [%s]  →  注入=%s(%s)", text[:60], ok, method)
 
     async def _asr_cancel():
@@ -250,16 +259,22 @@ async def run_server(port: int, verbose: bool, bind_all: bool = False):
 async def run_ble():
     from .ble_client import BleClient
     from .opus_dec import OpusDecoder
+    from .platform import get_adapter
+    from .trackpad import normalize_mode, perform as perform_gesture
 
-    LOG.info("=== BLE 模式（旧）===")
+    LOG.info("=== BLE 模式（手机为外设，电脑主动连接）===")
+    adapter = get_adapter()
+    trackpad_mode = normalize_mode(None, adapter)
     client = BleClient()
     decoder = OpusDecoder()
 
     stats = {"packets": 0, "audio_bytes": 0}
 
     def on_pkt(pkt: bytes):
+        nonlocal trackpad_mode
         parsed = _parse_pkt(pkt)
-        if parsed is None: return
+        if parsed is None:
+            return
         ptype = parsed.type
         payload = parsed.payload
         stats["packets"] += 1
@@ -268,7 +283,57 @@ async def run_ble():
         elif ptype == PacketType.AUDIO_PCM:
             stats["audio_bytes"] += len(payload)
         elif ptype == PacketType.TEXT:
-            LOG.info("TEXT: %s", payload.decode("utf-8", errors="replace"))
+            text = payload.decode("utf-8", errors="replace")
+            try:
+                ok, how = adapter.inject_text(text)
+                LOG.info("TEXT 注入=%s(%s): %s", ok, how, text)
+            except Exception as exc:
+                LOG.warning("文字注入异常: %r", exc)
+        elif ptype == PacketType.CTRL:
+            try:
+                ctrl = parsed.json()
+            except Exception:
+                return
+            cmd = ctrl.get("cmd") or ""
+            if cmd == "platform":
+                mode = normalize_mode(ctrl.get("mode"), adapter)
+                if mode != trackpad_mode:
+                    trackpad_mode = mode
+                    LOG.info("触控板模式切换：%s", mode)
+            elif cmd == "ping":
+                LOG.debug("BLE ping t=%s", ctrl.get("t"))
+        elif ptype == PacketType.INPUT:
+            try:
+                ev = parsed.json()
+            except Exception:
+                return
+            kind = ev.get("k") or ""
+            try:
+                if kind == "move":
+                    adapter.move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
+                elif kind == "wheel":
+                    if "py" in ev or "px" in ev:
+                        adapter.scroll_pixels(float(ev.get("px") or 0.0),
+                                              float(ev.get("py") or 0.0))
+                    n = int(ev.get("n", 0))
+                    h = int(ev.get("h", 0))
+                    if n:
+                        adapter.scroll_wheel(n)
+                    if h:
+                        adapter.scroll_wheel(h, horizontal=True)
+                elif kind == "button":
+                    adapter.mouse_button(str(ev.get("b", "left")),
+                                         bool(ev.get("d", False)))
+                elif kind == "macro":
+                    from .keymap import get_keymap
+                    get_keymap().send(str(ev.get("m", "")))
+                elif kind == "gesture":
+                    perform_gesture(adapter, str(ev.get("g", "")).strip().lower(),
+                                    trackpad_mode)
+            except Exception as exc:
+                LOG.warning("BLE 输入处理异常: %r", exc)
+            if kind not in ("move", "wheel"):
+                LOG.info("INPUT %s", ev)
 
     client._on_packet = on_pkt
 
@@ -293,7 +358,8 @@ def main():
     ap.add_argument("--port", type=int, default=5005, help="Server 模式监听端口")
     ap.add_argument("--bind-all", action="store_true",
                     help="显式监听 0.0.0.0（默认仅主网卡+回环；仅在可信网络使用）")
-    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-v", "--verbose", "--debug", dest="verbose",
+                    action="store_true", help="Debug 模式：输出详细日志")
     args = ap.parse_args()
     _setup_logging(args.verbose)
 

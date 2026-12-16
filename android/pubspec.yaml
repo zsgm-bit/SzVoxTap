@@ -25,3 +25,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/ic_launcher.png
+    - assets/app_config.json

@@ -42,6 +42,15 @@ Thumbs.db
 win/build/
 win/dist/
 
+# 本地二进制依赖（opus.dll 可放在根目录或 third_party/，不入库）
+/opus.dll
+
+# 本地源码压缩备份
+/*.zip
+
 # 本地备份与界面自检截图
 win/backup/
 workspace/
+
+# 导出脚本产物
+/dist/

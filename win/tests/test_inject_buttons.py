@@ -57,3 +57,17 @@ def test_middle_is_not_left(captured):
 def test_unknown_name_falls_back_to_left(captured):
     inject.mouse_button("whatever", True)
     assert [f for f, _ in captured] == [inject.MOUSEEVENTF_LEFTDOWN]
+
+
+def test_scroll_wheel_uses_wheel_delta_units(captured):
+    """上层滚轮档位 ×120 才是 WM_MOUSEWHEEL 的滚动量（1 档 = 120）。"""
+    assert inject.scroll_wheel(2) is True
+    assert inject.scroll_wheel(-1, horizontal=True) is True
+    flags = [f for f, _ in captured]
+    assert flags == [inject.MOUSEEVENTF_WHEEL, inject.MOUSEEVENTF_HWHEEL]
+    assert captured[0][1] & 0xFFFFFFFF == 240
+    assert captured[1][1] & 0xFFFFFFFF == ((-120) & 0xFFFFFFFF)
+    # 不足一档的 0 档位不发空事件
+    captured.clear()
+    assert inject.scroll_wheel(0) is True
+    assert captured == []

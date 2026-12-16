@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import 'air_mouse.dart';
 import 'app_settings.dart';
+import 'ble_service.dart';
 import 'cursor_link.dart';
 import 'hid_service.dart';
 import 'native_bridge.dart';
@@ -164,6 +165,19 @@ class TransportService extends ChangeNotifier {
     }
   }
 
+  /// 把触控板当前 MAC/WIN 模式同步给电脑端（连上时与切换时调用）。
+  Future<void> syncPlatformMode() async {
+    if (!_tcpListening) return;
+    try {
+      await NativeBridge.instance.ctrlSend(jsonEncode({
+        'cmd': 'platform',
+        'mode': AppSettings.instance.platformMode,
+      }));
+    } catch (_) {
+      // 模式仅用于状态与提示，发送失败不影响手势
+    }
+  }
+
   /// 链路断掉时统一的收尾：飞鼠必须停，不能让它在重连后自己又活过来。
   ///
   /// 用户要求「重连后飞鼠保持关闭、要手动开」——如果只靠界面置灰而
@@ -187,6 +201,14 @@ class TransportService extends ChangeNotifier {
     notifyListeners();
     await NativeBridge.instance.invoke<void>(
         'transport.select', {'transport': t.name});
+    // HID / BLE 是基础服务：切换连接方式后若尚未注册/广播，立即自动补齐。
+    // 后台补齐用静默模式，不弹权限框，避免与扫码相机等权限请求冲突。
+    if (HidService.instance.enabled && !HidService.instance.registered) {
+      unawaited(HidService.instance.register(silent: true));
+    }
+    if (BleService.instance.state == BleState.idle) {
+      unawaited(BleService.instance.startAdvertising(silent: true));
+    }
     // TCP 模式：电脑是 Server，手机是 Client——不在此处自动启动监听
     // 用户在设置页手动贴连接码后点"连接"按钮会调 tcp.connectCode
     return Result.ok();
@@ -252,6 +274,14 @@ class TransportService extends ChangeNotifier {
       if (obj['cmd'] == 'keymap' && obj['double'] is List) {
         await AppSettings.instance.setDoubleKeys(
             (obj['double'] as List).whereType<String>().toList());
+        if (obj['labels'] is Map) {
+          await AppSettings.instance
+              .setKeyLabels(Map<String, dynamic>.from(obj['labels'] as Map));
+        }
+        if (obj['sideKeys'] is Map) {
+          await AppSettings.instance
+              .setSideKeys(Map<String, dynamic>.from(obj['sideKeys'] as Map));
+        }
         return;
       }
       if (obj['cmd'] == 'airmouse' && obj['cfg'] is Map) {
@@ -347,7 +377,10 @@ class TransportService extends ChangeNotifier {
       _scheduleKeepAlive(true);
       notifyListeners();
       // 刚连上就先测一次，底栏别停在「延迟 --」
-      if (wasOff) unawaited(_ping());
+      if (wasOff) {
+        unawaited(_ping());
+        unawaited(syncPlatformMode());
+      }
     } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
       _tcpListening = false;
       _tcpAddress = null;

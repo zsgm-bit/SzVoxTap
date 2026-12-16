@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 
+from voxtap_win import runtime
 from voxtap_win.protocol import HEADER_SIZE, MAGIC, VERSION, PacketType, pack
 from voxtap_win.tcp_server import TcpServer
 
@@ -35,6 +37,31 @@ def test_all_wire_frames_are_vx():
     assert frame[:2] == MAGIC == b"VX"
     assert frame[2] == VERSION
     assert len(frame) == HEADER_SIZE + 5
+
+
+def test_adb_subprocess_hidden_no_console_window(monkeypatch):
+    """GUI 调 adb 不能弹出空白控制台窗口：必须带 CREATE_NO_WINDOW 且不继承 stdin。"""
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    rv = runtime._run_adb("adb", ["devices", "-l"], timeout=3)
+    assert rv.returncode == 0
+    assert captured["cmd"] == ["adb", "devices", "-l"]
+    kw = captured["kwargs"]
+    assert kw["capture_output"] is True
+    assert kw["stdin"] is subprocess.DEVNULL
+    assert kw["timeout"] == 3
+    if os.name == "nt":
+        assert kw["creationflags"] & subprocess.CREATE_NO_WINDOW
+        assert kw["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
+        assert kw["startupinfo"].wShowWindow == 0
+    else:
+        assert "creationflags" not in kw
 
 
 def test_token_auth_and_pair_gate():

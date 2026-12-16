@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import __version__
 from .asr import ENGINE_SPECS, AsrSession
-from .inject import inject_text
+from .platform import get_adapter
 from .opus_dec import FRAME_BYTES, OpusDecoder
 from .postproc import PUNCT_MODES, PostProc
 from .protocol import Packet, PacketType
@@ -35,6 +35,7 @@ class Pipeline:
     def __init__(self, args, ble=None):
         self.args = args
         self.ble = ble
+        self.adapter = get_adapter()
         self.decoder = OpusDecoder()
         self.post = PostProc(args.hotwords, args.punctuation)
         self.session: AsrSession | None = None
@@ -87,7 +88,7 @@ class Pipeline:
             log("指标：%s" % metrics)
         if self.args.no_inject:
             return
-        ok, method = inject_text(final)
+        ok, method = self.adapter.inject_text(final)
         log("注入：%s（%s）" % ("成功" if ok else "失败", method))
 
     # ---- 包分发 ---------------------------------------------------
@@ -140,12 +141,10 @@ class Pipeline:
         self._ack(packet.seq)
 
     def _handle_macro(self, name: str) -> None:
-        from . import inject
-
         if self.args.pointer != "gatt":
             log("MACRO %s（HID 模式下由手机直接发送按键）" % name)
             return
-        ok = inject.send_macro(name)
+        ok = self.adapter.send_macro(name)
         log("MACRO %s → 电脑注入%s" % (name, "成功" if ok else "失败"))
 
     def _ack(self, seq: int) -> None:

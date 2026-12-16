@@ -36,10 +36,18 @@ def main() -> int:
     win.show()
     app.processEvents()
 
-    for index, name in enumerate(("device", "keys", "voice", "log")):
+    for index, name in enumerate(
+            ("device", "keys", "touch", "air", "voice", "settings", "log")):
         win._go_page(index)
         app.processEvents()
         win.grab().save(str(out / ("%s.png" % name)))
+        if name == "settings":
+            for key in win._settings_tab_keys[1:]:
+                win._on_settings_tab(key)
+                app.processEvents()
+                win.grab().save(str(out / ("settings_%s.png" % key)))
+            win._on_settings_tab("general")
+            app.processEvents()
     return 0
 
 

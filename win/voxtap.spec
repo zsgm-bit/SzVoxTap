@@ -48,6 +48,7 @@ datas = []
 # 包内资源整目录带上：图标、.ico、手机主页截图（界面横幅用）
 datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
                "voxtap_win/assets")
+datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
                "third_party/DoubaoVoiceIME/app")
 

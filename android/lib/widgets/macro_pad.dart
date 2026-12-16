@@ -1,5 +1,6 @@
 ﻿import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -92,6 +93,7 @@ class MacroPadState extends State<MacroPad> {
   }
 
   Future<void> _trigger(MacroAction macro) async {
+    HapticFeedback.lightImpact();
     if (macro.hidKey != null) {
       final ok = await HidService.instance.macroKey(macro.hidKey!);
       if (!ok) {

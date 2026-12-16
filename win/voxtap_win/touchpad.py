@@ -2,7 +2,7 @@
 """触控板参数（电脑端配置，连接时下发给手机）。
 
 与 `airmouse.py` 同一套思路：每台设备一份文件
-`%APPDATA%\\szVoxTap\\devices\\<id>.touchpad.json`，没存过就用全局默认。
+用户配置目录下的 `devices/<id>.touchpad.json`，没存过就用全局默认。
 
 字段与手机端设置页「手势与指针」一一对应：
 
@@ -11,35 +11,36 @@
   "sensitivity": 2.5,        // 指针速度 0.3 ~ 3.0
   "longPressMs": 500,        // 长按右键判定时长 100 ~ 2000（步进 100）
   "longPressAction": "right",// right / middle / off
-  "twoFingerClick": "off",   // off / middle / right
-  "threeFingerClick": "off"  // off / middle
+  "twoFingerClick": "right", // off / middle / right（默认右键，对齐妙控板）
+  "threeFingerClick": "middle" // off / middle / lookup
 }
 ```
 """
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
+
+from .paths import config_dir as _user_config_dir
 
 DEFAULTS = {
     "sensitivity": 2.5,
     "longPressMs": 500,
     "longPressAction": "right",
-    "twoFingerClick": "off",
-    "threeFingerClick": "off",
+    "twoFingerClick": "right",
+    "threeFingerClick": "middle",
 }
 
 LONG_PRESS_MIN, LONG_PRESS_MAX = 100, 2000
 SENS_MIN, SENS_MAX = 0.3, 3.0
 _ACTIONS = ("right", "middle", "off")
 _TWO = ("off", "middle", "right")
-_THREE = ("off", "middle")
+_THREE = ("off", "middle", "lookup")
 
 
 def config_dir() -> Path:
-    base = os.getenv("APPDATA") or str(Path.home())
-    return Path(base) / "szVoxTap"
+    """兼容原有公开函数；具体目录规则交给 paths.config_dir。"""
+    return _user_config_dir()
 
 
 def _safe_id(device_id: str) -> str:
@@ -66,10 +67,10 @@ def _clamp(d: dict) -> dict:
         out["longPressMs"] = min(LONG_PRESS_MAX, max(LONG_PRESS_MIN, ms))
         act = str(d.get("longPressAction", "right"))
         out["longPressAction"] = act if act in _ACTIONS else "right"
-        two = str(d.get("twoFingerClick", "off"))
-        out["twoFingerClick"] = two if two in _TWO else "off"
-        three = str(d.get("threeFingerClick", "off"))
-        out["threeFingerClick"] = three if three in _THREE else "off"
+        two = str(d.get("twoFingerClick", "right"))
+        out["twoFingerClick"] = two if two in _TWO else "right"
+        three = str(d.get("threeFingerClick", "middle"))
+        out["threeFingerClick"] = three if three in _THREE else "middle"
     except Exception:
         return dict(DEFAULTS)
     return out

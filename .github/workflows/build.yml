@@ -82,6 +82,64 @@ jobs:
           if-no-files-found: error
           compression-level: 9
 
+  macos:
+    name: macOS / pytest + server bundle
+    runs-on: macos-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: win/requirements.txt
+
+      - name: Install dependencies
+        working-directory: win
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run cross-platform tests
+        working-directory: win
+        run: |
+          python -m pytest -q -x --tb=short \
+            tests/test_protocol.py \
+            tests/test_udp_media.py \
+            tests/test_multi_device.py \
+            tests/test_touchpad_cfg.py \
+            tests/test_platform_adapter.py \
+            tests/test_entrypoints.py
+
+      - name: Generate build tag
+        working-directory: win
+        run: echo "VOX_BUILD_TAG=$(date +%Y%m%d%H%M%S)" >> $GITHUB_ENV
+
+      - name: Build macOS backend bundle
+        working-directory: win
+        run: pyinstaller --noconfirm --clean server.spec
+
+      - name: Verify build output
+        run: |
+          set -euo pipefail
+          dir="win/dist/szvoxap-server_v$VOX_BUILD_TAG"
+          test -f "$dir/szvoxap-server_v$VOX_BUILD_TAG"
+          test -f "$dir/webui/index.html"
+          ls -la "$dir" | head -20
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: szvoxap-macos-server
+          path: win/dist/szvoxap-server_v${{ env.VOX_BUILD_TAG }}/
+          if-no-files-found: error
+          compression-level: 9
+
   android:
     name: Android / flutter test + APK
     runs-on: ubuntu-latest
@@ -128,7 +186,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [windows, android]
+    needs: [windows, macos, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -144,6 +202,7 @@ jobs:
           set -euo pipefail
           find artifacts -maxdepth 3 -type f | sort | head -40
           (cd artifacts/szvoxap-windows && zip -q -r ../szvoxap-windows.zip .)
+          (cd artifacts/szvoxap-macos-server && zip -q -r ../szvoxap-macos.zip .)
           cp artifacts/szvoxap-android-debug/app-debug.apk "artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
 
       - name: Publish release
@@ -152,4 +211,5 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/szvoxap-windows.zip
+            artifacts/szvoxap-macos.zip
             artifacts/szvoxap-android-debug-*.apk

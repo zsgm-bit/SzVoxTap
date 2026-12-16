@@ -2,6 +2,12 @@ import 'dart:math' as math;
 
 /// 飞鼠的核心滤波链路（纯 Dart，不依赖 Flutter，方便单测）。
 ///
+/// 参考项目：
+/// - AirMouse（cornradio）https://github.com/cornradio/AirMouse ：陀螺仪飞鼠与微小动作滤除
+/// - AirMouse（Siddz-17）https://github.com/Siddz-17/AirMouse ：动态零偏、连续死区、自适应平滑、弹道曲线与亚像素累积
+/// - VibePad https://github.com/ignatovv/VibePad ：摇杆死区与迟滞、按 press/release 触发的交互设计
+/// - MoteDeck https://github.com/HZDavy/MoteDeck ：按键语义映射与多注入后端的产品参考
+///
 /// 处理顺序：静止判定 → 动态零偏 → 自适应软死区 → dt 无关的指数平滑 →
 /// 弹道增益 → 亚像素累积。外部按固定节拍调用 [take] 取走整数像素，从而把
 /// 「传感器采样率」和「HID 报告率」解耦。

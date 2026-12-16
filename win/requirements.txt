@@ -1,7 +1,13 @@
-bleak>=0.22.0
+# 公共依赖（三平台）
 pytest>=8.0.0
-
-# 桌面 GUI 与打包（.venv 用 Python 3.13 解释器创建）
-PyQt5>=5.15.11
-pyinstaller>=6.22.0
 qrcode>=8.0
+platformdirs>=4.0.0
+
+# 桌面 GUI（Windows 前端；macOS/Linux 用浏览器前端，可不装）
+PyQt5>=5.15.11; sys_platform == "win32"
+bleak>=0.22.0; sys_platform == "win32"
+pyinstaller>=6.22.0; sys_platform == "win32" or sys_platform == "darwin"
+
+# macOS 输入注入（Quartz CGEvent + NSPasteboard）
+pyobjc-framework-Quartz>=9.0; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"

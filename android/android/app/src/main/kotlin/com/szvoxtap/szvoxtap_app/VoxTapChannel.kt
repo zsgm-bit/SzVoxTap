@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
@@ -27,6 +30,7 @@ class VoxTapChannel(
         private const val EVENT_CHANNEL = "szvoxtap/events"
         private const val REQ_BLE = 1001
         private const val REQ_AUDIO = 1002
+        private const val REQ_HID = 1003
 
         private const val TYPE_TEXT = 0x01
         private const val TYPE_AUDIO_OPUS = 0x02
@@ -47,8 +51,17 @@ class VoxTapChannel(
     }
 
     private var sink: EventChannel.EventSink? = null
-    private var pendingAction: (() -> Unit)? = null
+    private var pendingRequest: PendingPerm? = null
+    private val pendingQueue = ArrayDeque<PendingPerm>()
+    private var permDispatching = false
     private var seqCounter = 0
+
+    private class PendingPerm(
+        val permissions: Array<String>,
+        val requestCode: Int,
+        val action: () -> Unit,
+        val onDenied: () -> Unit,
+    )
 
     private val ble = BlePeripheral(activity.applicationContext) { emit(it) }
     private val hid = HidPointer(activity.applicationContext) { emit(it) }
@@ -64,8 +77,6 @@ class VoxTapChannel(
     init {
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
-        // 网络链路通着的时候，别让蓝牙 HID 的重连去抢主线程
-        hid.networkLinkUp = { tcpReady() }
         // 设备身份：电脑端按这个 id 分别保存每台手机的配置（多设备接入）
         TcpClient.deviceId = ensureDeviceId()
         TcpClient.deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
@@ -128,10 +139,15 @@ class VoxTapChannel(
         eventChannel.setStreamHandler(null)
     }
 
-    /** 回到前台时补一次 TCP 连接（系统会在后台掐断长连接） */
+    /** 回到前台时补一次 TCP 连接（HID/BLE 由 Dart 侧静默保活负责，避免打断相机等操作） */
     fun ensureTcp() {
         tcpClient.ensureConnected()
     }
+
+    private fun bluetoothPermissionsGranted(): Boolean =
+        blePermissions().all {
+            activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
 
     // ---------------------------------------------------------------- 输入通道
     // HID 不再绑定蓝牙：蓝牙 HID / IP 直连 / USB 网络（同为 TCP）任一可用即可。
@@ -143,6 +159,7 @@ class VoxTapChannel(
     private fun inputChannel(): String = when {
         hid.isReady -> "bt"
         tcpReady() -> "tcp"
+        ble.isConnected -> "ble"
         else -> "none"
     }
 
@@ -165,25 +182,64 @@ class VoxTapChannel(
     }
 
     /**
-     * 尝试通过网络发送输入事件。
-     * 返回 true = 已发出；false = 应回退到蓝牙 HID。
+     * 把语义输入事件转成 HID 报告（仅蓝牙 HID 在线时有效）。
      */
-    private fun sendInput(obj: JSONObject): Boolean {
-        if (hid.isReady) return false  // 蓝牙 HID 在线时优先（系统级、零延迟）
-        if (!tcpReady()) {
-            if (inputDiag++ % 20 == 1) {
-                Log.w(TAG, "输入丢弃：无可用通道 k=${obj.optString("k")}")
+    private fun tryHid(obj: JSONObject): Boolean {
+        if (!hid.isReady) return false
+        return when (obj.optString("k")) {
+            "move" -> hid.move(obj.optInt("dx", 0), obj.optInt("dy", 0))
+            "wheel" -> when {
+                obj.has("n") -> hid.scroll(obj.optInt("n", 0))
+                obj.has("h") -> hid.scrollHorizontal(obj.optInt("h", 0))
+                // 平滑像素滚动交给 TCP/BLE 链路
+                obj.has("px") || obj.has("py") -> false
+                else -> hid.scroll(0)
             }
-            return false
+            "button" -> hid.button(obj.optString("b", "left"), obj.optBoolean("d", false))
+            "macro" -> hid.macro(obj.optString("m", ""))
+            "gesture" -> hid.shortcut(obj.optString("g", ""), obj.optString("mode", "win"))
+            else -> false
+        }
+    }
+
+    /**
+     * 统一输入分发：蓝牙 HID 优先（零延迟、系统级），失败或不可用时按
+     * TCP（媒体面/控制面）→ BLE GATT → HID 兜底的顺序尝试，避免任何一条
+     * 链路"看起来在线但按键被静默丢弃"。
+     */
+    private fun dispatchInput(obj: JSONObject): Boolean {
+        val kind = obj.optString("k")
+        if (hid.isReady) {
+            if (tryHid(obj)) {
+                if (inputDiag++ % 20 == 1) Log.i(TAG, "输入(HID) k=$kind")
+                return true
+            }
         }
         val pkt = packPacket(TYPE_INPUT, obj.toString().toByteArray(Charsets.UTF_8))
-        // 鼠标移动是高频增量，走媒体面；按键/滚轮/宏要可靠，留在控制面
-        val kind = obj.optString("k")
-        val ok = if (kind == "move") sendMedia(pkt) else sendViaTcp(pkt)
-        if (inputDiag++ % 20 == 1) {
-            Log.i(TAG, "输入 k=${obj.optString("k")} 入队=$ok len=${pkt.size}")
+        if (tcpReady()) {
+            val ok = if (kind == "move") sendMedia(pkt) else sendViaTcp(pkt)
+            if (ok) {
+                if (inputDiag++ % 20 == 1) Log.i(TAG, "输入(TCP) k=$kind len=${pkt.size}")
+                return true
+            }
         }
-        return ok
+        if (ble.isConnected) {
+            val ok = ble.send(pkt)
+            if (ok) {
+                if (inputDiag++ % 20 == 1) Log.i(TAG, "输入(BLE) k=$kind len=${pkt.size}")
+                return true
+            }
+        }
+        if (!hid.isReady && tryHid(obj)) {
+            return true
+        }
+        if (inputDiag++ % 20 == 1) {
+            Log.w(
+                TAG,
+                "输入丢弃：无可用通道 k=$kind hidReady=${hid.isReady} tcp=${tcpReady()} ble=${ble.isConnected}",
+            )
+        }
+        return false
     }
 
     private var inputDiag = 0
@@ -191,9 +247,38 @@ class VoxTapChannel(
     // ---------------------------------------------------------------- 方法
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "ble.start" -> withPermissions(blePermissions(), REQ_BLE) {
-                ble.start()
-                result.success(null)
+            "ble.start" -> {
+                val silent = call.argument<Boolean>("silent") == true
+                if (silent) {
+                    // 静默保活：权限未授予时不弹框，等用户主动授权/下次启动再继续
+                    if (bluetoothPermissionsGranted()) {
+                        ble.start(requestEnable = false)
+                        if (!hid.isRegistered) hid.register()
+                    }
+                    result.success(null)
+                } else {
+                    withPermissions(
+                        blePermissions(),
+                        REQ_BLE,
+                        onDenied = { result.success(null) },
+                    ) {
+                        ble.start(requestEnable = true)
+                        result.success(null)
+                        // Android 12+ 首次授权后才拿到 BLUETOOTH_CONNECT；
+                        // 启动阶段可能因权限未授予而注册失败，这里补一次 HID 注册
+                        if (!hid.isRegistered) hid.register()
+                    }
+                }
+            }
+
+            // 静默保活基础服务：权限已授予时确保 HID 已注册、BLE 在广播
+            "base.ensure" -> {
+                val ok = bluetoothPermissionsGranted()
+                if (ok) {
+                    if (!hid.isRegistered) hid.register()
+                    ble.ensureStarted()
+                }
+                result.success(ok)
             }
 
             "ble.stop" -> {
@@ -252,7 +337,23 @@ class VoxTapChannel(
                 result.success(null)
             }
 
-            "hid.register" -> result.success(hid.register())
+            "hid.register" -> {
+                val silent = call.argument<Boolean>("silent") == true
+                if (silent) {
+                    // 后台保活：未授权直接返回 false，绝不弹权限框（避免与相机权限请求冲突）
+                    result.success(
+                        if (bluetoothPermissionsGranted()) hid.register() else false
+                    )
+                } else {
+                    withPermissions(
+                        blePermissions(),
+                        REQ_HID,
+                        onDenied = { result.success(false) },
+                    ) {
+                        result.success(hid.register())
+                    }
+                }
+            }
 
             "hid.unregister" -> {
                 hid.unregister()
@@ -262,36 +363,50 @@ class VoxTapChannel(
             "hid.move" -> {
                 val dx = call.argument<Int>("dx") ?: 0
                 val dy = call.argument<Int>("dy") ?: 0
-                if (!sendInput(JSONObject().put("k", "move").put("dx", dx).put("dy", dy))) {
-                    hid.move(dx, dy)
-                }
+                dispatchInput(JSONObject().put("k", "move").put("dx", dx).put("dy", dy))
                 result.success(null)
             }
 
             "hid.scroll" -> {
                 val delta = call.argument<Int>("delta") ?: 0
-                if (!sendInput(JSONObject().put("k", "wheel").put("n", delta))) {
-                    hid.scroll(delta)
-                }
+                val horizontal = call.argument<Boolean>("horizontal") ?: false
+                val obj = JSONObject().put("k", "wheel")
+                if (horizontal) obj.put("h", delta) else obj.put("n", delta)
+                dispatchInput(obj)
                 result.success(null)
+            }
+
+            // 平滑滚动：像素增量（浮点），交给电脑端按系统做像素级滚动
+            "hid.scrollPixels" -> {
+                val px = call.argument<Double>("px") ?: 0.0
+                val py = call.argument<Double>("py") ?: 0.0
+                dispatchInput(
+                    JSONObject().put("k", "wheel").put("px", px).put("py", py)
+                )
+                result.success(null)
+            }
+
+            // 触控板语义手势：TCP 下交给电脑端按实际系统翻译；
+            // 蓝牙 HID 下按手机选择的 Mac/Win 模式发快捷键。
+            "input.gesture" -> {
+                val action = call.argument<String>("action") ?: ""
+                val mode = call.argument<String>("mode") ?: "win"
+                val sent = dispatchInput(
+                    JSONObject().put("k", "gesture").put("g", action).put("mode", mode)
+                )
+                result.success(sent)
             }
 
             "hid.button" -> {
                 val btn = call.argument<String>("button") ?: "left"
                 val down = call.argument<Boolean>("down") ?: false
-                if (!sendInput(JSONObject().put("k", "button").put("b", btn).put("d", down))) {
-                    hid.button(btn, down)
-                }
+                dispatchInput(JSONObject().put("k", "button").put("b", btn).put("d", down))
                 result.success(null)
             }
 
             "hid.macro" -> {
                 val macro = call.argument<String>("macro") ?: ""
-                if (sendInput(JSONObject().put("k", "macro").put("m", macro))) {
-                    result.success(true)
-                } else {
-                    result.success(hid.macro(macro))
-                }
+                result.success(dispatchInput(JSONObject().put("k", "macro").put("m", macro)))
             }
 
             // 当前输入通道：bt（蓝牙 HID）/ tcp（IP 直连、USB 网络）/ none
@@ -321,10 +436,20 @@ class VoxTapChannel(
                 }
             }
 
-            "audio.start" -> startAudio(call.argument<Int>("mode") ?: MODE_AUDIO_STREAM, result)
+            "audio.start" -> startAudio(
+                call.argument<Int>("mode") ?: MODE_AUDIO_STREAM,
+                call.argument<Boolean>("alwaysOn") ?: false,
+                result,
+            )
 
             "audio.stop" -> {
                 stopAudio()
+                result.success(null)
+            }
+
+            "audio.always_on" -> {
+                val on = call.argument<Boolean>("on") ?: false
+                sendCtrl("voice_mode", JSONObject().put("always_on", on))
                 result.success(null)
             }
 
@@ -340,6 +465,23 @@ class VoxTapChannel(
                 result.success(null)
             }
 
+            // 用系统浏览器打开外部链接（关于页 GitHub 仓库），仅允许 http/https
+            "open.url" -> {
+                val url = call.argument<String>("url")?.trim().orEmpty()
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    result.error("bad_args", "仅支持 http/https 链接", null)
+                } else {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("open_failed", e.message ?: "无法打开链接", null)
+                    }
+                }
+            }
+
             // 保活：连接期间挂前台服务 + 部分唤醒锁，避免息屏后链路被系统掐掉
             "keepalive.start" -> {
                 result.success(KeepAliveService.start(activity))
@@ -350,11 +492,80 @@ class VoxTapChannel(
                 result.success(true)
             }
 
+            // 读取外部配置文件（正式版通过它打开 Debug 入口，无需重新打包）：
+            // 依次查找应用外部私有目录与内部目录下的 config.json
+            "config.read" -> {
+                val files = listOfNotNull(
+                    activity.getExternalFilesDir(null)?.let { java.io.File(it, "config.json") },
+                    java.io.File(activity.filesDir, "config.json"),
+                )
+                val file = files.firstOrNull { it.isFile }
+                result.success(
+                    try {
+                        file?.readText(Charsets.UTF_8) ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                )
+            }
+
+            // 触控板触感反馈：按 Dart 侧传入的分段时长/幅度波形调用系统振动器
+            "haptic" -> {
+                val durations = (call.argument<List<*>>("durations") ?: emptyList<Any>())
+                    .mapNotNull { (it as? Number)?.toLong() }
+                val amplitudes = (call.argument<List<*>>("amplitudes") ?: emptyList<Any>())
+                    .mapNotNull { (it as? Number)?.toInt() }
+                result.success(doHaptic(durations, amplitudes))
+            }
+
             else -> result.notImplemented()
         }
     }
 
-    private fun startAudio(requestedMode: Int, result: MethodChannel.Result) {
+    /**
+     * 触控板震动反馈。API 26+ 用 VibrationEffect 波形（幅度 0=静音间隔，
+     * -1=系统默认幅度，1~255=指定强度）；低版本退回旧 vibrate。
+     */
+    private fun doHaptic(durations: List<Long>, amplitudes: List<Int>): Boolean {
+        val timings = durations.filter { it > 0 }.toLongArray()
+        if (timings.isEmpty()) return false
+        return try {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = activity.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE)
+                    as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                activity.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val amps = IntArray(timings.size) { i ->
+                    val raw = amplitudes.getOrElse(i) { -1 }.coerceIn(-1, 255)
+                    if (raw < 0) VibrationEffect.DEFAULT_AMPLITUDE else raw
+                }
+                val effect = if (timings.size == 1 && amps[0] == VibrationEffect.DEFAULT_AMPLITUDE) {
+                    VibrationEffect.createOneShot(timings[0], VibrationEffect.DEFAULT_AMPLITUDE)
+                } else {
+                    VibrationEffect.createWaveform(timings, amps, -1)
+                }
+                vibrator.vibrate(effect)
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "震动反馈失败: ${e.message}")
+            false
+        }
+    }
+
+    private fun startAudio(
+        requestedMode: Int,
+        alwaysOn: Boolean,
+        result: MethodChannel.Result,
+    ) {
         mode = requestedMode
         if (mode != MODE_AUDIO_STREAM) {
             emit(
@@ -377,8 +588,12 @@ class VoxTapChannel(
             else -> true  // BLE 始终认为是局域网
         }
         val bruteMode = isTcp && isLanMode
-        withPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO) {
-            sendCtrl("rec_start")
+        withPermissions(
+            arrayOf(Manifest.permission.RECORD_AUDIO),
+            REQ_AUDIO,
+            onDenied = { result.success(false) },
+        ) {
+            sendCtrl("rec_start", JSONObject().put("always_on", alwaysOn))
             val encoder = AudioEncoder(
                 bruteMode = bruteMode,
                 onFrame = { frame, isOpus ->
@@ -426,8 +641,14 @@ class VoxTapChannel(
         return out
     }
 
-    private fun sendCtrl(cmd: String) {
-        val json = JSONObject().put("cmd", cmd).toString().toByteArray()
+    private fun sendCtrl(cmd: String, extra: JSONObject? = null) {
+        val body = JSONObject().put("cmd", cmd)
+        if (extra != null) {
+            for (key in extra.keys()) {
+                body.put(key, extra.get(key))
+            }
+        }
+        val json = body.toString().toByteArray()
         Log.i(TAG, "ctrl $cmd")
         // 不能只走 BLE：IP/USB 直连时蓝牙根本没连，rec_start 发不出去，
         // 电脑端就不会开识别会话，表现就是"按了说话没反应"
@@ -448,7 +669,12 @@ class VoxTapChannel(
         }
     }
 
-    private fun withPermissions(permissions: Array<String>, requestCode: Int, action: () -> Unit) {
+    private fun withPermissions(
+        permissions: Array<String>,
+        requestCode: Int,
+        onDenied: () -> Unit = {},
+        action: () -> Unit,
+    ) {
         val missing = permissions.filter {
             activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
@@ -456,27 +682,62 @@ class VoxTapChannel(
             action()
             return
         }
-        pendingAction = action
-        activity.requestPermissions(missing.toTypedArray(), requestCode)
+        // 串行排队申请权限：多个请求同时到达时依次执行，不互相取消/误判拒绝
+        pendingQueue.addLast(
+            PendingPerm(missing.toTypedArray(), requestCode, action, onDenied)
+        )
+        requestNextPermission()
+    }
+
+    private fun requestNextPermission() {
+        if (pendingRequest != null || permDispatching) return
+        while (pendingQueue.isNotEmpty()) {
+            val req = pendingQueue.removeFirst()
+            val stillMissing = req.permissions.filter {
+                activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (stillMissing.isEmpty()) {
+                req.action()
+                continue
+            }
+            pendingRequest = req
+            activity.requestPermissions(stillMissing.toTypedArray(), req.requestCode)
+            return
+        }
     }
 
     fun onPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        val req = pendingRequest
+        // 不是本 Channel 当前等待的权限请求（例如 mobile_scanner 的相机权限），
+        // 直接忽略，不能清掉我们的 pendingRequest。
+        if (req == null || req.requestCode != requestCode) return
+        pendingRequest = null
         val granted = grantResults.isNotEmpty() && grantResults.all {
             it == PackageManager.PERMISSION_GRANTED
         }
-        val action = pendingAction
-        pendingAction = null
-        if (granted && action != null) {
-            action()
-        } else {
-            emit(
-                mapOf(
-                    "type" to if (requestCode == REQ_AUDIO) "audio" else "ble",
-                    "state" to "error",
-                    "event" to "error",
-                    "message" to "权限被拒绝，请在系统设置里允许蓝牙与麦克风",
+        permDispatching = true
+        try {
+            if (granted) {
+                req.action()
+            } else {
+                req.onDenied()
+                val type = when (requestCode) {
+                    REQ_AUDIO -> "audio"
+                    REQ_HID -> "hid"
+                    else -> "ble"
+                }
+                emit(
+                    mapOf(
+                        "type" to type,
+                        "state" to "error",
+                        "event" to "error",
+                        "message" to "权限被拒绝，请在系统设置里允许蓝牙与麦克风",
+                    )
                 )
-            )
+            }
+        } finally {
+            permDispatching = false
         }
+        requestNextPermission()
     }
 }

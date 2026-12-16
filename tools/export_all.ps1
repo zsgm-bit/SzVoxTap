@@ -1,0 +1,135 @@
+﻿# export_all.ps1 - 友好的一键导出脚本（Android APK + Windows exe）
+#
+# 用法（项目根目录任意位置执行均可）：
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -DebugOnly
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -ReleaseOnly
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -SkipAndroid
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -SkipWin
+#   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -OneDir
+#
+# 产物统一复制到 dist\export_<时间戳>\ 并生成 SHA256SUMS.txt。
+# Android debug 包直接可装；release 包需要已配置签名（android\key.properties 或环境变量）。
+
+param(
+    [switch]$DebugOnly,
+    [switch]$ReleaseOnly,
+    [switch]$SkipAndroid,
+    [switch]$SkipWin,
+    [switch]$OneDir
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$outDir = Join-Path $root ("dist\export_{0}" -f $stamp)
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$wantDebug = -not $ReleaseOnly
+$wantRelease = -not $DebugOnly
+$failures = New-Object System.Collections.Generic.List[string]
+$exported = New-Object System.Collections.Generic.List[string]
+
+function Copy-Artifact([string]$src, [string]$name) {
+    if (-not (Test-Path $src)) {
+        Write-Warning "缺少产物: $src"
+        $script:failures.Add("缺少产物: $name")
+        return
+    }
+    $dst = Join-Path $outDir $name
+    Copy-Item -Force $src $dst
+    $script:exported.Add($dst)
+    $mb = [math]::Round((Get-Item $dst).Length / 1MB, 2)
+    Write-Host ("  [OK] {0,-42} {1,6} MB" -f $name, $mb)
+}
+
+# ---------------------------------------------------------------- Android
+if (-not $SkipAndroid) {
+    Write-Host ""
+    Write-Host "==== Android ===="
+    if ($wantDebug) {
+        Write-Host "-- 构建 debug APK（用于真机调试）..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_debug.ps1')
+        if ($LASTEXITCODE -eq 0) {
+            Copy-Artifact (Join-Path $root 'android\build\app\outputs\flutter-apk\app-debug.apk') ("szVoxTap_{0}_debug.apk" -f $stamp)
+        } else {
+            $failures.Add("Android debug 构建失败")
+        }
+    }
+    if ($wantRelease) {
+        Write-Host "-- 构建 release APK（按 ABI 拆分）..."
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_release.ps1')
+        if ($LASTEXITCODE -eq 0) {
+            $dir = Join-Path $root 'android\build\app\outputs\flutter-apk'
+            foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64')) {
+                $src = Join-Path $dir ("app-{0}-release.apk" -f $abi)
+                if (Test-Path $src) {
+                    Copy-Artifact $src ("szVoxTap_{0}_release_{1}.apk" -f $stamp, $abi)
+                }
+            }
+        } else {
+            $failures.Add("Android release 构建失败（检查签名配置）")
+        }
+    }
+}
+
+# ---------------------------------------------------------------- Windows exe
+if (-not $SkipWin) {
+    Write-Host ""
+    Write-Host "==== Windows exe ===="
+    $pyi = Join-Path $root 'win\.venv\Scripts\pyinstaller.exe'
+    if (-not (Test-Path $pyi)) {
+        Write-Warning "未找到 win\.venv\Scripts\pyinstaller.exe"
+        $failures.Add("缺少 Python 虚拟环境或 PyInstaller")
+    } else {
+        $tag = Get-Date -Format 'yyyyMMddHHmmss'
+        $env:VOX_BUILD_TAG = $tag
+        $onefile = if ($OneDir) { '0' } else { '1' }
+        $env:VOX_ONEFILE = $onefile
+        Push-Location (Join-Path $root 'win')
+        try {
+            & $pyi --noconfirm --clean voxtap.spec
+            $code = $LASTEXITCODE
+        } finally {
+            Pop-Location
+        }
+        if ($code -eq 0) {
+            if ($OneDir) {
+                Write-Warning "OneDir 模式已生成 win\dist\szVoxTap_v$tag\，请手动分发整个目录"
+                Copy-Artifact (Join-Path $root "win\dist\szVoxTap_v${tag}\szVoxTap_v${tag}.exe") ("szVoxTap_{0}_win.exe" -f $stamp)
+            } else {
+                $src = Join-Path $root ("win\dist\szVoxTap_v{0}.exe" -f $tag)
+                Copy-Artifact $src ("szVoxTap_{0}_win.exe" -f $stamp)
+            }
+        } else {
+            $failures.Add("Windows exe 构建失败")
+        }
+    }
+}
+
+# ---------------------------------------------------------------- 校验清单
+$sumFile = Join-Path $outDir 'SHA256SUMS.txt'
+$lines = @()
+foreach ($f in $exported) {
+    $hash = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
+    $lines += ("{0}  {1}" -f $hash, (Split-Path -Leaf $f))
+}
+if ($lines.Count -gt 0) {
+    Set-Content -Path $sumFile -Value $lines -Encoding UTF8
+}
+
+Write-Host ""
+Write-Host "==== 导出结果 ===="
+Write-Host "目录: $outDir"
+if ($lines.Count -gt 0) {
+    $lines | ForEach-Object { Write-Host "  $_" }
+}
+if ($failures.Count -gt 0) {
+    Write-Host ""
+    Write-Host "存在失败项:"
+    $failures | ForEach-Object { Write-Host "  - $_" }
+    exit 1
+}
+Write-Host ""
+Write-Host "全部导出成功。"
+exit 0

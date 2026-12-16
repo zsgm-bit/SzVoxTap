@@ -4,24 +4,33 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'pages/pad_page.dart';
 import 'pages/splash_screen.dart';
+import 'services/app_config.dart';
 import 'services/app_settings.dart';
 import 'services/audio_service.dart';
 import 'services/ble_service.dart';
+import 'services/debug_log.dart';
 import 'services/hid_service.dart';
 import 'services/native_bridge.dart';
+import 'services/screen_mode.dart';
 import 'services/transport_service.dart';
 
 late final String appVersion;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 默认竖屏；MAC 全屏触控板挂载后由 ScreenMode 切到左右横屏并随传感器切换。
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // 调试日志环形缓冲常驻（App 内 Debug 模式打开时展示）
+  DebugLog.instance.install();
+  // 读取配置文件：决定正式版是否显示 Debug 入口
+  await AppConfig.load();
   final pkg = await PackageInfo.fromPlatform();
   appVersion = "${pkg.version}+${pkg.buildNumber}";
   BleService.instance;
   HidService.instance;
   AudioService.instance;
   AppSettings.instance.load();
+  ScreenMode.attach();
   NativeBridge.instance.events.listen((evt) {
     if (evt['type'] == 'tcp') TransportService.instance.onTcpEvent(evt);
   });
@@ -89,7 +98,17 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    ScreenMode.reapply();
     TransportService.instance.ensureConnected().catchError((_) {});
+    // 回到前台时自动补齐基础服务：HID 注册 / BLE 广播 / TCP 重连。
+    // 这里用静默模式：权限未授予时不弹框，避免打断用户当前操作（如扫码相机权限）。
+    if (HidService.instance.enabled && !HidService.instance.registered) {
+      HidService.instance.register(silent: true).catchError((_) {});
+    }
+    final ble = BleService.instance;
+    if (ble.state == BleState.idle || ble.state == BleState.error) {
+      ble.startAdvertising(silent: true).catchError((_) {});
+    }
   }
 
   @override

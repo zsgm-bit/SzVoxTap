@@ -9,23 +9,53 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import sys
 import threading
+import time
 from typing import Callable, Optional
 
 from .asr import AsrSession, set_logger as set_asr_logger
-from .inject import (center_cursor, cursor_snapshot, inject_text, move_cursor,
-                     mouse_button, scroll_wheel, send_macro)
+# 输入/光标能力全部经平台适配器调用（Win32 / Quartz / Linux 占位）。
+# 保留模块级名字仅为兼容旧调用点；业务代码一律走 self.adapter。
+from .platform import PlatformAdapter, get_adapter
 from .keymap import get_keymap
-from .opus_dec import OpusDecoder
+from .opus_dec import OpusDecoder, OpusError
 from .protocol import PacketType, StreamParser, pack
 from .tcp_server import TcpServer
+from .trackpad import normalize_mode, perform as perform_gesture
+from .voice_stream import UtteranceSegmenter, VoiceStreamConfig
 
 AUDIO_TYPES = (PacketType.AUDIO_OPUS, PacketType.AUDIO_PCM)
+LOG = logging.getLogger("voxtap.runtime")
 
 
 # ---------------------------------------------------------------- USB 通道
+def hidden_subprocess_kwargs() -> dict:
+    """Windows 下隐藏子进程控制台窗口，避免 GUI 调用 adb 时弹出空白黑框。
+
+    GUI（pythonw / PyInstaller windowed exe）本身没有控制台，直接拉起控制台
+    程序（adb.exe / cmd.exe）时系统会给子进程新建可见控制台窗口并持续闪现。
+    """
+    if os.name != "nt":
+        return {}
+    import subprocess
+
+    kwargs: dict = {}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if flags:
+        kwargs["creationflags"] = flags
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0
+        kwargs["startupinfo"] = si
+    except Exception:
+        pass
+    return kwargs
+
+
 def find_adb() -> Optional[str]:
-    import os
     import shutil
 
     cand = shutil.which("adb")
@@ -39,6 +69,11 @@ def find_adb() -> Optional[str]:
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk"),
         r"C:\Android\Sdk",
         r"C:\dev\android-sdk",
+        os.path.expanduser("~/Library/Android/sdk"),
+        os.path.expanduser("~/Android/Sdk"),
+        os.path.expanduser("~/.android/sdk"),
+        "/opt/android-sdk",
+        "/usr/local/share/android-sdk",
     ]
     for base in bases:
         if not base:
@@ -49,26 +84,87 @@ def find_adb() -> Optional[str]:
     return None
 
 
-def setup_usb_channel(port: int, token: str = "") -> Optional[str]:
-    """adb reverse：把电脑端口映射到手机 127.0.0.1，返回 USB 连接码。"""
+def _run_adb(adb: str, args: list[str], timeout: float = 6.0):
     import subprocess
 
+    return subprocess.run(
+        [adb, *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        **hidden_subprocess_kwargs(),
+    )
+
+
+def list_adb_devices(adb: Optional[str] = None) -> list[dict]:
+    """列出 adb 设备（serial/state/model）；找不到 adb 或执行失败返回空列表。"""
+    adb = adb or find_adb()
+    if not adb:
+        return []
+    try:
+        out = _run_adb(adb, ["devices", "-l"])
+    except Exception:
+        return []
+    text = out.stdout.decode("utf-8", "replace")
+    devices: list[dict] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("List of devices") or line.startswith("*"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        info = {"serial": parts[0], "state": parts[1], "model": ""}
+        for tok in parts[2:]:
+            if tok.startswith("model:"):
+                info["model"] = tok[len("model:"):]
+        devices.append(info)
+    return devices
+
+
+def probe_usb_channel(port: int, token: str = "") -> dict:
+    """检测数据线（adb）并按需建立 adb reverse 通道。
+
+    返回：{"adb": 是否找到 adb, "devices": [...], "connected": 是否可用,
+           "code": USB 连接码, "error": 人类可读原因}
+    """
+    result = {"adb": False, "devices": [], "connected": False,
+              "code": "", "error": ""}
     adb = find_adb()
     if not adb:
-        return None
+        result["error"] = "未找到 adb（请安装 Android SDK platform-tools）"
+        return result
+    result["adb"] = True
     try:
-        out = subprocess.run([adb, "devices"], capture_output=True, timeout=8)
-        lines = out.stdout.decode("utf-8", "replace").splitlines()[1:]
-        if not any(line.strip().endswith("device") for line in lines):
-            return None
-        rv = subprocess.run([adb, "reverse", f"tcp:{port}", f"tcp:{port}"],
-                            capture_output=True, timeout=8)
+        devices = list_adb_devices(adb)
+        result["devices"] = devices
+        online = [d for d in devices if d.get("state") == "device"]
+        if not online:
+            if devices:
+                result["error"] = "USB 设备未授权或离线（请在手机上允许 USB 调试）"
+            else:
+                result["error"] = "未检测到数据线连接的手机"
+            return result
+        rv = _run_adb(adb, ["reverse", f"tcp:{port}", f"tcp:{port}"])
         if rv.returncode != 0:
-            return None
-        return (f"szvoxtap://connect?host=127.0.0.1&port={port}"
-                f"&uuid=szvoxtap-lan-2026&mode=usb&token={token}")
-    except Exception:
-        return None
+            msg = (rv.stderr or rv.stdout).decode("utf-8", "replace").strip()
+            result["error"] = "adb reverse 失败：%s" % (msg or rv.returncode)
+            return result
+        result["connected"] = True
+        result["code"] = (
+            f"szvoxtap://connect?host=127.0.0.1&port={port}"
+            f"&uuid=szvoxtap-lan-2026&mode=usb&token={token}"
+        )
+        return result
+    except Exception as exc:
+        result["error"] = "检测 USB 失败：%r" % exc
+        return result
+
+
+def setup_usb_channel(port: int, token: str = "") -> Optional[str]:
+    """adb reverse：把电脑端口映射到手机 127.0.0.1，返回 USB 连接码。"""
+    res = probe_usb_channel(port, token)
+    return res["code"] if res.get("connected") else None
 
 
 def _parse_pkt(pkt: bytes):
@@ -81,11 +177,23 @@ class ServerRuntime:
     """一个可启动/停止的电脑端服务实例。"""
 
     def __init__(self, port: int = 5005, engine: str = "doubao_api",
-                 inject: bool = True, bind_all: bool = False):
+                 inject: bool = True, bind_all: bool = False,
+                 adapter: PlatformAdapter | None = None,
+                 channel: str = "lan", lang: str = "mix",
+                 inject_mode: str = "type",
+                 record_transcripts: bool = False):
         self.port = port
         self.engine = engine
         self.inject = inject
+        self.lang = lang or "mix"
+        self.inject_mode = inject_mode if inject_mode in ("paste", "type") else "type"
+        # 识别记录加密保存开关：默认关闭，GUI 中开启后才记录
+        self.record_transcripts = bool(record_transcripts)
         self.bind_all = bind_all
+        self.channel = channel if channel in ("lan", "usb", "bt") else "lan"
+        self.error = ""
+        self.adapter = adapter or get_adapter()
+        self.trackpad_mode = normalize_mode(None, self.adapter)
 
         # 事件回调（GUI / CLI 注入）
         self.on_log: Optional[Callable[[str], None]] = None
@@ -93,6 +201,8 @@ class ServerRuntime:
         self.on_stats: Optional[Callable[[dict], None]] = None
         self.on_partial: Optional[Callable[[str], None]] = None
         self.on_text: Optional[Callable[[str, bool, str], None]] = None
+        self.on_input: Optional[Callable[[dict, str], None]] = None
+        self.on_debug: Optional[Callable[[list, str], None]] = None
 
         self.listening = False
         self.connected = False
@@ -113,10 +223,19 @@ class ServerRuntime:
         self._stats = {"packets": 0, "audio_bytes": 0, "input": 0}
         self._asr: Optional[AsrSession] = None
         self._asr_lock: Optional[asyncio.Lock] = None
-        self._decoder = OpusDecoder()
+        # 语音常开：连续音频流在本地按静音切句，逐句识别注入
+        self._voice_always_on = False
+        self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
+        self._voice_queue: Optional[asyncio.Queue] = None
+        self._voice_worker: Optional[asyncio.Task] = None
+        self._voice_end_lock: Optional[asyncio.Lock] = None
+        # 延迟初始化：缺 libopus 时服务仍可启动（PCM 帧可用），避免构造即崩溃
+        self._decoder: OpusDecoder | None = None
+        self._decoder_error: str | None = None
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ready = threading.Event()
+        self._stop_event: Optional[asyncio.Event] = None
         self._last_status = None
         self._last_writer = None
         # device_id -> 接入时间：多设备接入/重连时用来判断「要不要重新下发配置」
@@ -124,6 +243,20 @@ class ServerRuntime:
         self._last_device_id = ""
         # 光标位置回传任务（手机开飞鼠时启动，15Hz）
         self._cursor_task: Optional[asyncio.Task] = None
+        # 蓝牙 BLE GATT 客户端：仅在电脑端选择「蓝牙」通道时启动扫描与连接，
+        # 输入事件（INPUT）、语音（AUDIO/CTRL）与 TCP 走同一套 _on_packet。
+        self.ble_enabled = (os.getenv("VOX_BLE", "1") != "0") and sys.platform == "win32"
+        self.ble_connected = False
+        self.ble_peer = ""
+        self.ble_state = "idle"      # idle / scanning / connecting / connected / error / disabled
+        self.ble_error = ""
+        self._ble_client = None
+        self._ble_task: Optional[asyncio.Task] = None
+        # USB 有线通道（adb reverse）：选择「有线」时后台轮询设备并自动重连
+        self.usb_state = "idle"      # idle / connected / no_device / no_adb / error
+        self.usb_error = ""
+        self.usb_devices: list[dict] = []
+        self._usb_task: Optional[asyncio.Task] = None
 
     # -------------------------------------------------- 工具
     def log(self, message: str) -> None:
@@ -142,6 +275,7 @@ class ServerRuntime:
             "peer": self.peer,
             "port": self.port,
             "engine": self.engine,
+            "trackpad_mode": self.trackpad_mode,
             "usb": bool(self.usb_code),
             "pair_pin": self.pair_pin,
             # 媒体面是否已打通（有设备在走 UDP）
@@ -149,6 +283,15 @@ class ServerRuntime:
                         and any(c.has_udp for c in self._server.clients)),
             "devices": (self._server.devices if self._server is not None
                         else []),
+            "channel": self.channel,
+            "error": self.error,
+            "ble": self.ble_connected,
+            "ble_peer": self.ble_peer,
+            "ble_state": self.ble_state,
+            "ble_error": self.ble_error,
+            "usb_state": self.usb_state,
+            "usb_error": self.usb_error,
+            "usb_devices": list(self.usb_devices),
         }
         if snap == self._last_status:
             return
@@ -208,7 +351,14 @@ class ServerRuntime:
     async def serve(self) -> None:
         """在当前事件循环里跑服务（CLI 用 await，GUI 用线程）。"""
         self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event()
         self._asr_lock = asyncio.Lock()
+        self._voice_end_lock = asyncio.Lock()
+        self._voice_always_on = False
+        self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
+        self._voice_queue = None
+        self._voice_worker = None
+        self.error = ""
         set_asr_logger(self.log)
 
         server = TcpServer(
@@ -216,7 +366,17 @@ class ServerRuntime:
             on_event=self._on_server_event,
         )
         server._on_packet = self._on_packet
-        info = await server.start()
+        try:
+            info = await server.start()
+        except Exception as exc:
+            self.error = "服务启动失败：%s" % exc
+            self.listening = False
+            self.connected = False
+            self.log(self.error)
+            LOG.error("服务启动失败: %r", exc)
+            self._emit_status()
+            self._ready.set()
+            return
         self._server = server
         self.port = info.port          # port=0 时以系统实际分配为准
         self.udp_port = info.udp_port
@@ -236,25 +396,279 @@ class ServerRuntime:
             self.log("UDP 媒体通道不可用，全部走 TCP")
         self.log("配对页 PIN：%s（浏览器扫码时需输入，App 扫码无需）"
                  % self.pair_pin)
-        self.usb_code = setup_usb_channel(info.port, self.token) or ""
-        if self.usb_code:
-            self.log("USB 通道已建立（adb reverse）")
         self._emit_status()
         self._ready.set()
 
         stats_task = asyncio.create_task(self._tick())
+        await self._apply_channel(announce=False)
+        run_task = asyncio.create_task(server.run_forever())
+        stop_task = asyncio.create_task(self._stop_event.wait())
         try:
-            await server.run_forever()
+            await asyncio.wait({run_task, stop_task},
+                               return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
             pass
         finally:
+            for task in (run_task, stop_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(run_task, stop_task, return_exceptions=True)
             self.listening = False
             self.connected = False
             self._stop_cursor_watch()
             stats_task.cancel()
+            try:
+                await stats_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            await self._stop_channel_services()
             await server.stop()
             self._emit_status()
             self._ready.set()
+
+    # -------------------------------------------------- 通道管理
+    @staticmethod
+    def _channel_label(channel: str) -> str:
+        return {"lan": "网络", "usb": "有线", "bt": "蓝牙"}.get(channel, "网络")
+
+    def set_channel(self, channel: str) -> None:
+        """线程安全切换连接通道：自动启动/停止对应服务。"""
+        channel = channel if channel in ("lan", "usb", "bt") else "lan"
+        if channel == self.channel:
+            return
+        self.channel = channel
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._apply_channel()))
+        except RuntimeError:
+            pass
+
+    async def _apply_channel(self, announce: bool = True) -> None:
+        if self.channel == "bt":
+            await self._stop_usb_task()
+            self._ensure_ble_task()
+            if announce:
+                self.log("已切换到「蓝牙」通道，正在自动扫描并连接手机蓝牙…")
+        elif self.channel == "usb":
+            await self._stop_ble_task()
+            self._ensure_usb_task()
+            if announce:
+                self.log("已切换到「有线」通道，正在自动检测数据线并建立通道…")
+        else:
+            await self._stop_ble_task()
+            await self._stop_usb_task()
+            if announce:
+                self.log("已切换到「网络」通道，TCP 服务保持监听")
+        self._emit_status()
+
+    async def _stop_channel_services(self) -> None:
+        await self._stop_ble_task()
+        await self._stop_usb_task()
+
+    # -------------------------------------------------- BLE 通道
+    def _ensure_ble_task(self) -> None:
+        if not self.ble_enabled:
+            self.ble_state = "disabled"
+            self.ble_error = "当前环境不支持 BLE（仅 Windows 可用）"
+            return
+        if self._ble_task is None or self._ble_task.done():
+            self._ble_task = asyncio.create_task(self._ble_loop())
+
+    async def _stop_ble_task(self) -> None:
+        task = self._ble_task
+        self._ble_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        client = self._ble_client
+        self._ble_client = None
+        was = self.ble_connected
+        self.ble_connected = False
+        self.ble_peer = ""
+        self.ble_state = "idle"
+        self.ble_error = ""
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        if was:
+            LOG.info("BLE 通道已停止")
+            self._emit_status()
+
+    async def _ble_loop(self) -> None:
+        """后台扫描并连接手机的 BLE GATT 外设，断线自动重连。"""
+        from .ble_client import BleClient
+
+        loop = asyncio.get_running_loop()
+        last_err_log = 0.0
+        last_scan_log = 0.0
+        while self.channel == "bt":
+            client = None
+            try:
+                client = BleClient()
+
+                def on_pkt(pkt: bytes) -> None:
+                    # bleak 回调线程不一定是事件循环线程，统一切回 loop
+                    try:
+                        running = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running = None
+                    if running is loop:
+                        self._on_packet(pkt, "ble")
+                    else:
+                        loop.call_soon_threadsafe(self._on_packet, pkt, "ble")
+
+                client._on_packet = on_pkt
+                self.ble_state = "scanning"
+                self.ble_error = ""
+                self._emit_status()
+                now = time.monotonic()
+                if now - last_scan_log >= 20.0:
+                    last_scan_log = now
+                    LOG.debug("BLE 扫描手机中（每 4 秒一轮，未发现会持续重试）")
+                matches = await client.scan(timeout=4.0)
+                if self.channel != "bt":
+                    break
+                if not matches:
+                    await asyncio.sleep(1.5)
+                    continue
+                dev = matches[0]
+                name = getattr(dev, "name", "") or getattr(dev, "address", "手机")
+                addr = getattr(dev, "address", "")
+                self.ble_peer = name
+                self.ble_state = "connecting"
+                self.ble_error = ""
+                self._emit_status()
+                self.log("发现手机蓝牙 %s（%s），正在连接…" % (name, addr))
+                info = await client.connect(device=dev, timeout=10.0)
+                if self.channel != "bt":
+                    break
+                self._ble_client = client
+                self.ble_connected = True
+                self.ble_peer = info.name or info.address or name
+                self.ble_state = "connected"
+                self.ble_error = ""
+                LOG.info("BLE 已连接 %s mtu=%s", self.ble_peer, info.mtu)
+                self.log("蓝牙 BLE 已连接：%s（输入/语音走 GATT）" % self.ble_peer)
+                self._emit_status()
+                while client.connected and self.channel == "bt":
+                    await asyncio.sleep(0.5)
+                if self.channel == "bt":
+                    self.log("蓝牙 BLE 已断开，正在自动重连…")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                now = time.monotonic()
+                self.ble_state = "error"
+                self.ble_error = str(exc)
+                self._emit_status()
+                if now - last_err_log >= 8.0:
+                    last_err_log = now
+                    LOG.warning("BLE 连接失败: %s", exc)
+                    self.log("蓝牙连接失败：%s（自动重试中）" % exc)
+            finally:
+                self.ble_connected = False
+                self._ble_client = None
+                if client is not None:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+                if self.channel == "bt" and self.ble_state == "connected":
+                    self.ble_state = "scanning"
+                    self.ble_peer = ""
+                self._emit_status()
+            if self.channel != "bt":
+                break
+            await asyncio.sleep(1.5)
+        self.ble_state = "idle"
+        self.ble_peer = ""
+        self.ble_error = ""
+        self._emit_status()
+
+    # -------------------------------------------------- USB 有线通道
+    def _ensure_usb_task(self) -> None:
+        if self._usb_task is None or self._usb_task.done():
+            self._usb_task = asyncio.create_task(self._usb_loop())
+
+    async def _stop_usb_task(self) -> None:
+        task = self._usb_task
+        self._usb_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        changed = (self.usb_state != "idle" or bool(self.usb_code)
+                   or bool(self.usb_devices))
+        self.usb_state = "idle"
+        self.usb_error = ""
+        self.usb_devices = []
+        self.usb_code = ""
+        if changed:
+            self._emit_status()
+
+    async def _usb_loop(self) -> None:
+        """轮询数据线（adb devices）并自动建立/重连 adb reverse 通道。"""
+        last_sig = None
+        last_log_at = 0.0
+        while self.channel == "usb":
+            try:
+                res = await asyncio.to_thread(
+                    probe_usb_channel, self.port, self.token)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                res = {"adb": False, "devices": [], "connected": False,
+                       "code": "", "error": "检测 USB 失败：%r" % exc}
+            if self.channel != "usb":
+                break
+            devices = res.get("devices") or []
+            if res.get("connected"):
+                state, err = "connected", ""
+            elif not res.get("adb"):
+                state, err = "no_adb", res.get("error") or ""
+            else:
+                state, err = "no_device", res.get("error") or ""
+            self.usb_devices = devices
+            self.usb_state = state
+            self.usb_error = err
+            self.usb_code = ((res.get("code") or "")
+                             if state == "connected" else "")
+            sig = (state, tuple(
+                (d.get("serial"), d.get("state")) for d in devices))
+            now = time.monotonic()
+            if sig != last_sig and (last_sig is None or now - last_log_at >= 0.2):
+                last_sig = sig
+                last_log_at = now
+                if state == "connected":
+                    names = ", ".join(
+                        d.get("model") or d.get("serial") or "手机"
+                        for d in devices if d.get("state") == "device")
+                    self.log("USB 数据线已连接（%s），adb reverse 通道已自动建立"
+                             % (names or "手机"))
+                elif state == "no_adb":
+                    self.log("未找到 adb：有线通道需要 Android platform-tools（自动重试中）")
+                elif devices:
+                    self.log("检测到 USB 设备但未就绪（%s），请在手机上允许 USB 调试（自动重试中）"
+                             % (err or "未授权"))
+                else:
+                    self.log("未检测到数据线连接的手机（自动重试中）")
+                self._emit_status()
+            await asyncio.sleep(2.0)
+        self.usb_state = "idle"
+        self.usb_error = ""
+        self.usb_devices = []
+        self.usb_code = ""
+        self._emit_status()
 
     async def _tick(self) -> None:
         while True:
@@ -267,8 +681,8 @@ class ServerRuntime:
                 logging.getLogger(__name__).warning("心跳异常: %r", exc)
 
     async def _tick_once(self) -> None:
+        tcp_peer = ""
         if self._server is not None:
-            now = bool(self._server.connected)
             # 有新设备接入就给这一台下发它自己的配置（多设备各一份参数）。
             # 用 device_id 集合判断，而不是「writer 变了」——后者在多设备下
             # 会把 A 的连接当成「变化」，给所有人重发一遍。
@@ -287,15 +701,25 @@ class ServerRuntime:
             for d in gone:
                 self._known_devices.pop(d, None)
                 self.log("设备离开：%s" % d[:8])
-            if now != self.connected:
-                self.connected = now
-                if not now:
-                    self._stop_cursor_watch()
-                self._emit_status()
-                self.log("手机已连接" if now else "手机已断开")
             self._last_device_id = (self._server._last_device_id or "")
-            self.peer = ", ".join(
+            tcp_peer = ", ".join(
                 "%s(%s)" % (c.label, c.peer) for c in self._server.clients)
+
+        ble_now = bool(self.ble_connected)
+        tcp_now = bool(self._server is not None and self._server.connected)
+        now = tcp_now or ble_now
+        peers = []
+        if tcp_peer:
+            peers.append(tcp_peer)
+        if ble_now:
+            peers.append("BLE:%s" % self.ble_peer)
+        self.peer = "、".join(peers)
+        if now != self.connected:
+            self.connected = now
+            if not now:
+                self._stop_cursor_watch()
+            self._emit_status()
+            self.log("手机已连接" if now else "手机已断开")
         self._emit_stats()
         # 每秒补一次状态：UDP 打通、设备名变化这类事件没有专门的触发点，
         # 靠这里兜底（_emit_status 内部按快照比对，没变不会打扰界面）。
@@ -330,13 +754,31 @@ class ServerRuntime:
             await self._send_ctrl(
                 {"cmd": "touchpad", "cfg": touch_to_phone(load_touch(did))}, did)
 
-        # 告诉手机哪些按键配了「双击」——只有这些键才启用 250ms 双击窗口
-        try:
-            doubles = get_keymap().double_buttons()
-        except Exception:
-            doubles = []
-        await self._send_ctrl({"cmd": "keymap", "double": doubles}, device_id)
+        # 告诉手机哪些按键配了「双击」/ 需要显示自定义键名
+        await self._push_keymap(device_id)
         self.log("参数已下发" if ok else "参数下发失败")
+
+    async def _push_keymap(self, device_id: str | None = None) -> None:
+        try:
+            km = get_keymap()
+            doubles = km.double_buttons()
+            labels = km.custom_labels()
+            side_keys = km.side_keys_payload()
+        except Exception:
+            doubles, labels, side_keys = [], {}, {}
+        await self._send_ctrl(
+            {"cmd": "keymap", "double": doubles, "labels": labels,
+             "sideKeys": side_keys}, device_id)
+
+    def push_keymap_now(self, device_id: str | None = None) -> None:
+        """GUI 修改按键映射后调用（任意线程安全），让手机立即更新键面名称。"""
+        loop = self._loop
+        if loop is None or loop.is_closed() or not self.connected:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._push_keymap(device_id), loop)
+        except Exception:
+            pass
 
     async def _send_ctrl(self, obj: dict, device_id: str | None = None) -> bool:
         """向手机发一行 JSON（行尾 \\n，手机端按行切分）。
@@ -374,7 +816,7 @@ class ServerRuntime:
         if device_id is None and self._server is not None:
             device_id = self._last_device_id or None
         if ctrl.get("set") == "center":
-            ok = center_cursor()
+            ok = self.adapter.center_cursor()
             self.log("光标已回中" if ok else "光标回中失败（可能被前台程序锁定）")
             asyncio.ensure_future(self._push_cursor(device_id))
             return
@@ -427,7 +869,7 @@ class ServerRuntime:
     async def _push_cursor(self, device_id: str | None = None) -> None:
         if self._server is None or not self._server.connected:
             return
-        snap = cursor_snapshot()
+        snap = self.adapter.cursor_snapshot()
         if not snap:
             return
         data = {"cmd": "cursor", **snap}
@@ -484,7 +926,16 @@ class ServerRuntime:
             return
         loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._shutdown()))
 
+    def stop_and_wait(self, timeout: float = 3.0) -> None:
+        """停服务并等待工作线程退出（确保端口释放后再重启）。"""
+        self.stop()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout)
+
     async def _shutdown(self) -> None:
+        if self._stop_event is not None:
+            self._stop_event.set()
         if self._asr is not None:
             try:
                 self._asr.cancel()
@@ -492,8 +943,20 @@ class ServerRuntime:
             except Exception:
                 pass
             self._asr = None
-        if self._server is not None:
-            await self._server.stop()
+        self._voice_always_on = False
+        try:
+            self._voice_segmenter.reset()
+        except Exception:
+            pass
+        worker = self._voice_worker
+        self._voice_worker = None
+        self._voice_queue = None
+        if worker is not None and not worker.done():
+            worker.cancel()
+            try:
+                await worker
+            except (asyncio.CancelledError, Exception):
+                pass
 
     # -------------------------------------------------- 收包处理
     def _on_packet(self, pkt: bytes, device_id: str | None = None) -> None:
@@ -509,28 +972,69 @@ class ServerRuntime:
             cmd = ctrl.get("cmd") or ctrl.get("ptt") or ctrl.get("action") or ""
             if cmd == "cursor":
                 self._on_cursor(ctrl, device_id)
+            elif cmd == "platform":
+                mode = normalize_mode(ctrl.get("mode"), self.adapter)
+                if mode != self.trackpad_mode:
+                    self.trackpad_mode = mode
+                    self.log("触控板模式切换：%s" % ("Mac" if mode == "mac" else "Windows"))
+                    self._emit_status()
             elif cmd == "ping":
                 # 原样把 t 打回去，手机端用差值算 RTT（底栏「延迟 xx ms」）
                 asyncio.ensure_future(
                     self._send_ctrl({"cmd": "pong", "t": ctrl.get("t")},
                                     device_id))
+            elif cmd == "voice_mode":
+                self._set_voice_always_on(bool(ctrl.get("always_on")))
             elif cmd in ("start", "rec_start", "start_recording", "begin"):
-                asyncio.ensure_future(self._asr_start())
+                if bool(ctrl.get("always_on")):
+                    self._set_voice_always_on(True)
+                else:
+                    if self._voice_always_on:
+                        self._set_voice_always_on(False)
+                    asyncio.ensure_future(self._asr_start())
             elif cmd in ("end", "stop", "rec_stop", "stop_recording", "finish"):
-                asyncio.ensure_future(self._asr_finish_and_inject())
+                if self._voice_always_on:
+                    self._set_voice_always_on(False)
+                else:
+                    asyncio.ensure_future(self._asr_finish_and_inject())
             elif cmd in ("cancel", "rec_cancel"):
-                asyncio.ensure_future(self._asr_cancel())
+                if self._voice_always_on:
+                    self._voice_always_on = False
+                    asyncio.ensure_future(self._always_on_cancel())
+                else:
+                    asyncio.ensure_future(self._asr_cancel())
+            elif cmd == "debug":
+                self._on_debug_ctrl(ctrl, device_id)
 
         elif ptype in AUDIO_TYPES:
-            if self._asr is None:
+            if self._asr is None and not self._voice_always_on:
                 asyncio.ensure_future(self._asr_start())
             pcm = payload
             if ptype == PacketType.AUDIO_OPUS:
-                pcm = self._decoder.decode(payload)
-                self._stats["audio_bytes"] += len(pcm)
+                if self._decoder is None and self._decoder_error is None:
+                    try:
+                        self._decoder = OpusDecoder()
+                    except Exception as exc:
+                        self._decoder_error = str(exc)
+                        self.log("Opus 解码器不可用：%s（改用 PCM 直传链路）" % exc)
+                if self._decoder is not None:
+                    try:
+                        pcm = self._decoder.decode(payload)
+                    except Exception as exc:
+                        self.log("Opus 解码失败：%r" % exc)
+                        return
+                    self._stats["audio_bytes"] += len(pcm)
+                else:
+                    return  # 无解码器，丢弃 Opus 帧，不喂给 ASR
             else:
                 self._stats["audio_bytes"] += len(payload)
-            if self._asr is not None:
+            if self._voice_always_on:
+                try:
+                    for utterance in self._voice_segmenter.feed(pcm):
+                        self._enqueue_voice(utterance)
+                except Exception as exc:
+                    self.log("常开分段异常：%r" % exc)
+            elif self._asr is not None:
                 try:
                     self._asr.push(pcm)
                 except Exception as exc:
@@ -542,11 +1046,11 @@ class ServerRuntime:
                 self._emit_text(text, True, "disabled")
                 return
             try:
-                ok, how = inject_text(text)
+                ok, how = self.adapter.inject_text(text, self.inject_mode)
             except Exception as exc:
                 self.log("文字注入异常: %r" % exc)
                 ok, how = False, "error"
-            self.log("文字注入%s：%s" % ("成功" if ok else "失败", text))
+            self.log("文字注入%s（%d 字）" % ("成功" if ok else "失败", len(text)))
             self._emit_text(text, ok, how)
 
         elif ptype == PacketType.INPUT:
@@ -556,19 +1060,34 @@ class ServerRuntime:
                 return
             k = ev.get("k") or ""
             self._stats["input"] = self._stats.get("input", 0) + 1
-            logging.getLogger("voxtap.input").info("INPUT %s", ev)
+            logging.getLogger("voxtap.input").debug("INPUT %s", ev)
             # 鼠标移动/滚轮量太大，只在调试级别输出；按键类事件留在 INFO 便于排查
             if k not in ("move", "wheel"):
                 logging.getLogger(__name__).info("INPUT %s", ev)
+                self._emit_input(ev, device_id)
             try:
                 if k == "move":
-                    move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
+                    self.adapter.move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
                 elif k == "wheel":
-                    scroll_wheel(int(ev.get("n", 0)))
+                    if "py" in ev or "px" in ev:
+                        scroll_px = getattr(self.adapter, "scroll_pixels", None)
+                        if scroll_px is not None:
+                            scroll_px(float(ev.get("px") or 0.0),
+                                      float(ev.get("py") or 0.0))
+                    n = int(ev.get("n", 0))
+                    h = int(ev.get("h", 0))
+                    if n:
+                        self.adapter.scroll_wheel(n)
+                    if h:
+                        self.adapter.scroll_wheel(h, horizontal=True)
                 elif k == "button":
-                    mouse_button(str(ev.get("b", "left")), bool(ev.get("d", False)))
+                    self.adapter.mouse_button(str(ev.get("b", "left")), bool(ev.get("d", False)))
                 elif k == "macro":
                     get_keymap().send(str(ev.get("m", "")))
+                elif k == "gesture":
+                    action = str(ev.get("g", "")).strip().lower()
+                    if not perform_gesture(self.adapter, action, self.trackpad_mode):
+                        logging.getLogger(__name__).info("未知/不支持的触控板手势：%s", action)
             except Exception as exc:
                 self.log("input apply error: %r" % exc)
 
@@ -578,6 +1097,33 @@ class ServerRuntime:
                 self.on_text(text, ok, how)
             except Exception:
                 pass
+
+    def _emit_input(self, ev: dict, device_id: str | None) -> None:
+        if self.on_input:
+            try:
+                self.on_input(ev, device_id or "")
+            except Exception:
+                pass
+
+    def _on_debug_ctrl(self, ctrl: dict, device_id: str | None) -> None:
+        """手机端转发的调试日志（CTRL {"cmd":"debug","lines":[...]}）。"""
+        lines = ctrl.get("lines")
+        if isinstance(lines, str):
+            lines = lines.splitlines()
+        if not isinstance(lines, list):
+            return
+        clean = [str(x)[:1200] for x in lines if str(x).strip()][:200]
+        if not clean:
+            return
+        if self.on_debug:
+            try:
+                self.on_debug(clean, device_id or "")
+                return
+            except Exception:
+                pass
+        # 无 GUI 回调（CLI 场景）：截取前几条写进普通日志
+        for line in clean[:10]:
+            self.log("手机调试[%s] %s" % ((device_id or "phone")[:6], line))
 
     # -------------------------------------------------- ASR
     async def _asr_start(self) -> None:
@@ -591,7 +1137,7 @@ class ServerRuntime:
                 except Exception:
                     pass
             asr = AsrSession(engine_name=self.engine, verbose=False,
-                             on_partial=self._emit_partial)
+                             on_partial=self._emit_partial, lang=self.lang)
             try:
                 asr.open()
                 self._asr = asr
@@ -625,21 +1171,176 @@ class ServerRuntime:
         if not text:
             self.log("识别结果为空")
             return
+        await self._inject_recognized_text(text)
 
+    def _record_transcript(self, text: str, ok: bool, how: str) -> None:
+        """识别结果只做后台加密记录，不写明文日志；记录开关关闭时直接跳过。"""
+        if not self.record_transcripts:
+            return
+        try:
+            from .transcripts import get_store
+            get_store().add(text, engine=self.engine, ok=ok, how=how)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("识别记录写入失败：%r", exc)
+
+    async def _inject_recognized_text(self, text: str) -> None:
+        """把一句识别结果交给 OpenMexia 或注入光标处（普通/常开共用）。"""
+        loop = asyncio.get_running_loop()
         # 联动 OpenMexia：开启后先把这句话交给米家；识别成设备指令就不再打字
         if self.openmexia_voice:
             from .openmexia import get_openmexia
-            ok_mi, res = await loop.run_in_executor(None, get_openmexia().say, text)
+            try:
+                ok_mi, res = await loop.run_in_executor(
+                    None, get_openmexia().say, text)
+            except Exception as exc:
+                ok_mi, res = False, repr(exc)
             if ok_mi:
-                self.log("米家已执行：%s" % text)
+                self.log("米家已执行（%d 字）" % len(text))
+                self._record_transcript(text, True, "openmexia")
                 self._emit_text(text, True, "openmexia")
                 return
             self.log("米家未执行（%s），按普通文字注入" % (res,))
 
-        ok, how = await loop.run_in_executor(None, inject_text, text) \
-            if self.inject else (True, "disabled")
-        self.log("识别：%s" % text)
+        if self.inject:
+            try:
+                ok, how = await loop.run_in_executor(
+                    None, self.adapter.inject_text, text, self.inject_mode)
+            except Exception as exc:
+                self.log("文字注入异常: %r" % exc)
+                ok, how = False, "error"
+        else:
+            ok, how = True, "disabled"
+        self._record_transcript(text, ok, how)
+        self.log("识别完成（%d 字，%s，注入方式 %s）" % (
+            len(text),
+            "已加密记录" if self.record_transcripts else "识别记录未开启",
+            how))
         self._emit_text(text, ok, how)
+
+    # -------------------------------------------------- 语音常开（连续识别）
+    def _set_voice_always_on(self, on: bool) -> None:
+        """切换语音常开（由 CTRL voice_mode / rec_start 驱动，运行在事件循环）。"""
+        if on:
+            if self._voice_always_on:
+                return
+            self._voice_always_on = True
+            self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
+            # 连续流会取代当前普通按住说话会话
+            sess = self._asr
+            self._asr = None
+            if sess is not None:
+                try:
+                    sess.cancel()
+                    sess.close()
+                except Exception:
+                    pass
+            self._voice_queue = asyncio.Queue()
+            self._voice_worker = asyncio.ensure_future(
+                self._voice_worker_loop(self._voice_queue))
+            self.log("语音常开已开启：连续识别，按静音自动分句")
+            return
+
+        if not self._voice_always_on:
+            return
+        self._voice_always_on = False
+        try:
+            for utterance in self._voice_segmenter.flush():
+                self._enqueue_voice(utterance)
+        except Exception as exc:
+            self.log("常开收尾异常：%r" % exc)
+        self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
+        # 队列放结束标记：worker 处理完已切出的句子后自然退出
+        if self._voice_queue is not None:
+            self._enqueue_voice(None)
+        self.log("语音常开已结束")
+
+    def _enqueue_voice(self, pcm: Optional[bytes]) -> None:
+        q = self._voice_queue
+        if q is None:
+            return
+        try:
+            q.put_nowait(pcm)
+        except Exception:
+            pass
+
+    async def _voice_worker_loop(self, queue: asyncio.Queue) -> None:
+        try:
+            while True:
+                pcm = await queue.get()
+                if pcm is None:
+                    break
+                try:
+                    await self._identify_and_inject_pcm(pcm)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.log("常开识别异常：%r" % exc)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._voice_worker is asyncio.current_task():
+                self._voice_worker = None
+                if self._voice_queue is queue:
+                    self._voice_queue = None
+
+    async def _identify_and_inject_pcm(self, pcm: bytes) -> None:
+        """把切出的一句 PCM 走一次独立的 ASR 会话并立即注入。"""
+        if not pcm:
+            return
+        loop = asyncio.get_running_loop()
+        sess = AsrSession(engine_name=self.engine, verbose=False,
+                          on_partial=None, lang=self.lang)
+        try:
+            await loop.run_in_executor(None, sess.open)
+            await loop.run_in_executor(None, sess.push, pcm)
+            text = await loop.run_in_executor(None, sess.finish, 20.0)
+        except asyncio.CancelledError:
+            try:
+                sess.cancel()
+                sess.close()
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            self.log("常开识别失败：%s" % exc)
+            try:
+                sess.close()
+            except Exception:
+                pass
+            return
+        try:
+            sess.close()
+        except Exception:
+            pass
+        text = (text or "").strip()
+        if not text:
+            return
+        await self._inject_recognized_text(text)
+
+    async def _always_on_cancel(self) -> None:
+        """取消常开：丢弃未识别片段并停止 worker。"""
+        self._voice_always_on = False
+        queue = self._voice_queue
+        worker = self._voice_worker
+        self._voice_queue = None
+        self._voice_worker = None
+        try:
+            self._voice_segmenter.reset()
+        except Exception:
+            pass
+        if queue is not None:
+            while True:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+        if worker is not None and not worker.done():
+            worker.cancel()
+            try:
+                await worker
+            except (asyncio.CancelledError, Exception):
+                pass
+        self.log("语音常开已取消")
 
     async def _asr_cancel(self) -> None:
         if self._asr_lock is None:

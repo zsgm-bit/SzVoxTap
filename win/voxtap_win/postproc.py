@@ -42,12 +42,15 @@ def format_text(text: str, punctuation: str = "keep_all") -> str:
     text = (text or "").strip()
     if not text or punctuation not in PUNCT_MODES:
         return text
+    if punctuation == "keep_all":
+        return text
     if punctuation == "remove_period":
         return "\n".join(_TRAIL_PERIOD_RE.sub(r"\1", line.rstrip())
                          for line in text.split("\n")).strip()
     if punctuation == "remove_trailing":
-        return "\n".join(_TRAIL_PUNCT_RE.sub(r"\1", line.rstrip())
+        return "\n".join(_TRAIL_PERIOD_RE.sub(r"\1", line.rstrip())
                          for line in text.split("\n")).strip()
+    # space_replace：把标点替换为空格
     text = text.translate({ord(ch): " " for ch in _REPLACE_PUNCT})
     text = re.sub(r"[ \t]+", " ", text)
     text = "\n".join(line.strip() for line in text.split("\n"))

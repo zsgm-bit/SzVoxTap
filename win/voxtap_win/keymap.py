@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """按键适配（v2）：手机主界面每个按键 × 单击 / 双击 / 长按 → 电脑端按键。
 
-配置文件：%APPDATA%\\szVoxTap\\keymap.json
+同一按键的单击/双击/长按语义映射参考了 MoteDeck 的按键映射设计：
+https://github.com/HZDavy/MoteDeck
+
+配置文件：用户配置目录下的 `keymap.json`（Windows 仍为 `%APPDATA%\\szVoxTap`）
 
 ```json
 {
@@ -18,10 +21,10 @@ v1（扁平 `{"home": [36]}`）会自动迁移成 v2 的 tap 绑定。
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
-from .inject import send_macro, send_vk_sequence, vk_display
+from .paths import config_dir
+from .platform import get_adapter
 
 # 手机主界面按键（id, 中文名），顺序即 GUI 里的展示顺序
 BUTTONS: list[tuple[str, str]] = [
@@ -55,7 +58,9 @@ PRESSES: list[tuple[str, str]] = [
 VK_SHIFT = 0x10
 VK_CONTROL = 0x11
 VK_RETURN = 0x0D
+VK_BACK = 0x08
 VK_SPACE = 0x20
+VK_F4 = 0x73
 
 DEFAULTS: dict[str, dict[str, list[int]]] = {
     "home": {"tap": [0x24]},
@@ -67,8 +72,8 @@ DEFAULTS: dict[str, dict[str, list[int]]] = {
     "right": {"tap": [0x27]},
     "ok": {"tap": [VK_RETURN]},
     "esc": {"tap": [0x1B]},
-    "custom1": {"tap": [0x0D]},
-    "custom2": {"tap": [0x09]},
+    "custom1": {"tap": [VK_F4]},
+    "custom2": {"tap": [VK_BACK]},
     "tab": {"tap": [0x09]},
     "custom3": {"tap": [0xB3]},
     "voice": {"tap": []},
@@ -76,6 +81,39 @@ DEFAULTS: dict[str, dict[str, list[int]]] = {
     "volumedown": {"tap": [0xAE]},
     "mediaback": {"tap": [0xB1]},
     "mediaforward": {"tap": [0xB0]},
+}
+
+# MAC 全屏触控板左右各 3 个侧键（与 AppSettings.sideKeyActions 对应）
+SIDE_KEY_ACTIONS: list[tuple[str, str]] = [
+    ("home", "主页"),
+    ("esc", "退出"),
+    ("tab", "Tab"),
+    ("space", "空格"),
+    ("ok", "回车"),
+    ("up", "上"),
+    ("down", "下"),
+    ("left", "左"),
+    ("right", "右"),
+    ("custom1", "F4"),
+    ("custom2", "Backspace"),
+    ("custom3", "自定义3"),
+    ("volumeup", "音量+"),
+    ("volumedown", "音量-"),
+    ("mediaback", "上一首"),
+    ("mediaforward", "下一首"),
+]
+SIDE_KEY_ACTION_KEYS = {key for key, _label in SIDE_KEY_ACTIONS}
+SIDE_KEY_DEFAULTS: dict[str, list[dict]] = {
+    "left": [
+        {"enabled": True, "action": "home"},
+        {"enabled": True, "action": "custom1"},
+        {"enabled": True, "action": "space"},
+    ],
+    "right": [
+        {"enabled": True, "action": "esc"},
+        {"enabled": True, "action": "custom2"},
+        {"enabled": True, "action": "tab"},
+    ],
 }
 
 # 旧版按钮 id → 新版按钮 id（v1 配置迁移用）
@@ -86,10 +124,16 @@ _LEGACY = {
     "tab": "custom2",
 }
 
+# 当前配置版本：v4 增加 MAC 全屏侧键配置；v3 把 Cus1/Cus2 默认键从 Enter/Tab 改成 F4/Backspace
+DATA_VERSION = 4
+_OLD_DEFAULT_PATCHES = {
+    "custom1": ([VK_RETURN], [VK_F4]),
+    "custom2": ([0x09], [VK_BACK]),
+}
+
 
 def _config_path() -> Path:
-    base = os.getenv("APPDATA") or str(Path.home())
-    return Path(base) / "szVoxTap" / "keymap.json"
+    return config_dir() / "keymap.json"
 
 
 def _empty_binding() -> dict[str, list[int]]:
@@ -100,7 +144,16 @@ class KeyMap:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or _config_path()
         self.bindings: dict[str, dict[str, list[int]]] = self._defaults()
+        self.mac_side_keys: dict[str, list[dict]] = self._default_side_keys()
+        self.show_mac_side_keys: bool = True
         self.load()
+
+    @staticmethod
+    def _default_side_keys() -> dict[str, list[dict]]:
+        return {
+            side: [dict(slot) for slot in slots]
+            for side, slots in SIDE_KEY_DEFAULTS.items()
+        }
 
     @staticmethod
     def _defaults() -> dict[str, dict[str, list[int]]]:
@@ -120,6 +173,7 @@ class KeyMap:
         if not isinstance(data, dict):
             return
 
+        version = int(data.get("version") or 1) if isinstance(data.get("version"), (int, str)) else 1
         raw = data.get("bindings") if isinstance(data.get("bindings"), dict) else None
         if raw is None:
             # v1：扁平结构 {action: [vk, ...]}
@@ -137,15 +191,88 @@ class KeyMap:
                 if isinstance(vks, list) and all(isinstance(x, int) for x in vks):
                     self.bindings[bid][press] = list(vks)
 
+        # v2 → v3：只迁移仍保持旧默认值（Enter / Tab）的 Cus1 / Cus2，
+        # 用户手工改过的绑定原样保留。
+        if version < DATA_VERSION:
+            changed = False
+            if version < 3:
+                for bid, (old, new) in _OLD_DEFAULT_PATCHES.items():
+                    if self.bindings.get(bid, {}).get("tap") == old:
+                        self.bindings[bid]["tap"] = list(new)
+                        changed = True
+            if changed:
+                self.save()
+
+        # MAC 侧键配置（缺省用默认左右各 3 个）
+        raw_side = data.get("macSideKeys")
+        if isinstance(raw_side, dict):
+            if isinstance(raw_side.get("visible"), bool):
+                self.show_mac_side_keys = raw_side["visible"]
+            for side in ("left", "right"):
+                arr = raw_side.get(side)
+                if not isinstance(arr, list) or len(arr) != 3:
+                    continue
+                parsed: list[dict] = []
+                valid = True
+                for item in arr:
+                    if not isinstance(item, dict):
+                        valid = False
+                        break
+                    action = str(item.get("action") or "")
+                    if action not in SIDE_KEY_ACTION_KEYS:
+                        valid = False
+                        break
+                    parsed.append({"enabled": bool(item.get("enabled", True)),
+                                   "action": action})
+                if valid:
+                    self.mac_side_keys[side] = parsed
+
     def save(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"version": 2, "bindings": self.bindings}
+            payload = {
+                "version": DATA_VERSION,
+                "bindings": self.bindings,
+                "macSideKeys": {
+                    "visible": bool(self.show_mac_side_keys),
+                    "left": self.mac_side_keys["left"],
+                    "right": self.mac_side_keys["right"],
+                },
+            }
             self.path.write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2),
                 encoding="utf-8")
         except Exception:
             pass
+
+    # ---------------------------------------------------------- MAC 侧键
+    def side_keys(self, side: str) -> list[dict]:
+        return [dict(slot) for slot in self.mac_side_keys.get(side, [])]
+
+    def set_side_key(self, side: str, index: int, enabled: bool | None = None,
+                     action: str | None = None) -> None:
+        if side not in self.mac_side_keys or not (0 <= index < 3):
+            return
+        slot = self.mac_side_keys[side][index]
+        if enabled is not None:
+            slot["enabled"] = bool(enabled)
+        if action is not None and action in SIDE_KEY_ACTION_KEYS:
+            slot["action"] = action
+        self.save()
+
+    def reset_side_keys(self) -> None:
+        self.mac_side_keys = self._default_side_keys()
+        self.save()
+
+    def set_show_mac_side_keys(self, visible: bool) -> None:
+        self.show_mac_side_keys = bool(visible)
+        self.save()
+
+    def side_keys_payload(self) -> dict:
+        return {
+            "left": self.side_keys("left"),
+            "right": self.side_keys("right"),
+        }
 
     # ---------------------------------------------------------- 查询 / 修改
     def keys(self, button: str, press: str = "tap") -> list[int]:
@@ -157,7 +284,25 @@ class KeyMap:
 
     def label(self, button: str, press: str = "tap") -> str:
         keys = self.keys(button, press)
-        return " + ".join(vk_display(k) for k in keys) if keys else "未设置"
+        if not keys:
+            return "未设置"
+        adapter = get_adapter()
+        return " + ".join(adapter.vk_display(k) for k in keys)
+
+    def custom_labels(self) -> dict[str, str]:
+        """需要显示自定义键名的按键：Cus1/Cus2 始终显示实际映射，
+        其余按键仅在单击绑定改过默认值时显示映射名（方向键左右等随之变化）。"""
+        out: dict[str, str] = {}
+        for bid, _ in BUTTONS:
+            if bid in ("fn", "voice"):
+                continue
+            keys = self.keys(bid, "tap")
+            if not keys:
+                continue
+            customized = keys != DEFAULTS.get(bid, {}).get("tap", [])
+            if bid in ("custom1", "custom2") or customized:
+                out[bid] = self.label(bid, "tap")
+        return out
 
     def set(self, button: str, press: str, vks: list[int]) -> None:
         if button not in self.bindings or press not in ("tap", "double", "long"):
@@ -181,7 +326,15 @@ class KeyMap:
         self.save()
 
     def export(self) -> dict:
-        return {"version": 2, "bindings": self.bindings}
+        return {
+            "version": DATA_VERSION,
+            "bindings": self.bindings,
+            "macSideKeys": {
+                "visible": bool(self.show_mac_side_keys),
+                "left": self.side_keys("left"),
+                "right": self.side_keys("right"),
+            },
+        }
 
     def import_data(self, data: dict) -> bool:
         if not isinstance(data, dict):
@@ -190,6 +343,8 @@ class KeyMap:
         try:
             self.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             self.bindings = self._defaults()
+            self.mac_side_keys = self._default_side_keys()
+            self.show_mac_side_keys = True
             self.load()
             self.save()
             return True
@@ -214,10 +369,11 @@ class KeyMap:
             if not vks:
                 return False
 
+        adapter = get_adapter()
         # 仍等于默认绑定且是单击时，走原来的语义宏实现
-        if press == "tap" and vks == DEFAULTS.get(button, {}).get("tap") and send_macro(button):
+        if press == "tap" and vks == DEFAULTS.get(button, {}).get("tap") and adapter.send_macro(button):
             return True
-        return send_vk_sequence(vks)
+        return adapter.send_vk_sequence(vks)
 
 
 _instance: KeyMap | None = None

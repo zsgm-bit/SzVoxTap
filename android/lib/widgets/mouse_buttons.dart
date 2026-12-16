@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/haptic_service.dart';
 import '../services/hid_service.dart';
 
 /// 鼠标三键条：左 40% / 中 20% / 右 40%（flex 4:2:4）。
@@ -92,7 +92,7 @@ class _MouseButtonState extends State<_MouseButton> {
   Future<void> _press(bool down) async {
     if (_down == down) return;
     setState(() => _down = down);
-    if (down) HapticFeedback.selectionClick();
+    if (down) unawaited(HapticService.instance.feedback());
     await HidService.instance.button(widget.name, down);
   }
 

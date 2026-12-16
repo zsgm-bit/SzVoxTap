@@ -134,10 +134,10 @@ class _SendButton extends StatelessWidget {
   }
 }
 
-/// 语音按钮：一套按键两种用法
-///
-/// - **按住说话（PPT）**：按下变绿开始录音，松手立刻停止并上屏
-/// - **长按 2 秒**：变红进入「锁定录音」，松手也不会停；红色状态下点一下才关闭
+/// 语音按钮：
+/// - 点按（短按抬起）：开启 / 关闭「语音常开」，电脑端持续分段识别；
+/// - 长按（按住 ≥300ms）：语音条输入，按下即说、松手发送；
+/// - 语音常开或录音中轻点：结束当前会话。
 class _MicButton extends StatefulWidget {
   const _MicButton();
 
@@ -148,65 +148,95 @@ class _MicButton extends StatefulWidget {
 class _MicButtonState extends State<_MicButton> {
   static const _green = Color(0xFF26B36B);
   static const _red = Color(0xFFE5484D);
+  static const _holdDelay = Duration(milliseconds: 300);
+  static const _moveSlop = 16.0;
 
+  int? _pointer;
+  Offset? _downPos;
   Timer? _holdTimer;
-  bool _pressed = false;
-  bool _locked = false;
+  bool _holding = false;
 
-  Future<void> _startRec() async {
-    if (!AudioService.instance.recording) {
-      await AudioService.instance.start();
-    }
+  void _startHold() {
+    if (_holding) return;
+    _holding = true;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    HapticFeedback.selectionClick();
+    unawaited(AudioService.instance.beginHold());
+    if (mounted) setState(() {});
   }
 
-  Future<void> _stopRec() async {
-    if (AudioService.instance.recording) {
-      await AudioService.instance.stop();
-    }
+  void _clearPress() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    _pointer = null;
+    _downPos = null;
+    _holding = false;
   }
 
-  void _down() {
+  void _down(PointerDownEvent event) {
+    final audio = AudioService.instance;
     HapticFeedback.lightImpact();
-    // 红色（已锁定）：这次点击是「关闭」
-    if (_locked) {
-      _locked = false;
-      _pressed = false;
-      _stopRec();
-      setState(() {});
+    if (audio.alwaysOn) {
+      // 常开中：轻点一下结束常开
+      _clearPress();
+      unawaited(audio.setAlwaysOn(false));
       return;
     }
-    _pressed = true;
-    _startRec();
+    if (audio.recording) {
+      // 五指点按开启的单次录音：再点一下结束
+      _clearPress();
+      unawaited(audio.stopAll());
+      return;
+    }
+    _pointer = event.pointer;
+    _downPos = event.localPosition;
+    _holding = false;
     _holdTimer?.cancel();
-    _holdTimer = Timer(const Duration(seconds: 2), () {
-      if (!mounted || !_pressed) return;
-      setState(() => _locked = true);
-      HapticFeedback.mediumImpact();
-    });
-    setState(() {});
+    // 未到长按阈值前不启动录音：短按抬起走「语音常开」，走权限流程时也不会被 pointer cancel 打断
+    _holdTimer = Timer(_holdDelay, _startHold);
   }
 
-  void _up() {
-    _holdTimer?.cancel();
-    _holdTimer = null;
-    if (!_pressed) return;
-    _pressed = false;
-    // 已锁定：松手继续录，等下一次点击关闭
-    if (!_locked) _stopRec();
-    setState(() {});
+  void _move(PointerMoveEvent event) {
+    if (_pointer != event.pointer || _holding) return;
+    final start = _downPos;
+    if (start != null && (event.localPosition - start).distance > _moveSlop) {
+      // 还没到长按时长就明显拖动：直接进入按住说话，避免误触常开
+      _startHold();
+    }
   }
 
-  void _cancel() {
-    _holdTimer?.cancel();
-    _holdTimer = null;
-    if (_pressed && !_locked) _stopRec();
-    _pressed = false;
-    setState(() {});
+  void _up(PointerEvent event) {
+    if (_pointer != event.pointer) return;
+    final wasHolding = _holding;
+    _clearPress();
+    if (wasHolding) {
+      // 语音条输入：松手结束并发送
+      unawaited(AudioService.instance.endHold());
+    } else {
+      // 点按：切换语音常开（持续录音，电脑端边说边分句上屏）
+      unawaited(AudioService.instance.setAlwaysOn(true));
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _cancel(PointerEvent event) {
+    if (_pointer != event.pointer) return;
+    final wasHolding = _holding;
+    _clearPress();
+    if (wasHolding) {
+      unawaited(AudioService.instance.endHold());
+    }
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _holdTimer?.cancel();
+    if (_holding) {
+      _holding = false;
+      unawaited(AudioService.instance.endHold());
+    }
     super.dispose();
   }
 
@@ -217,7 +247,8 @@ class _MicButtonState extends State<_MicButton> {
       animation: audio,
       builder: (context, _) {
         final recording = audio.recording;
-        final locked = _locked;
+        final locked = audio.alwaysOn;
+        final holding = audio.holding;
         final active = locked || recording;
         final bg = locked
             ? _red
@@ -226,12 +257,18 @@ class _MicButtonState extends State<_MicButton> {
             ? const Color(0xFFFF9AA0)
             : (recording ? const Color(0xFF7BE0AE) : const Color(0xFF2C323D));
         final label = locked
-            ? '锁定中 · 点一下结束'
-            : (recording ? '松手发送…' : '按住 说话');
-        return GestureDetector(
-          onTapDown: (_) => _down(),
-          onTapUp: (_) => _up(),
-          onTapCancel: _cancel,
+            ? '语音常开中 · 点一下结束'
+            : (holding
+                ? '语音条输入 · 松手发送'
+                : (recording
+                    ? '录音中 · 点一下结束'
+                    : '点按语音常开 · 长按语音条'));
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _down,
+          onPointerMove: _move,
+          onPointerUp: _up,
+          onPointerCancel: _cancel,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             width: double.infinity,
@@ -244,6 +281,8 @@ class _MicButtonState extends State<_MicButton> {
             child: Center(
               child: Text(
                 label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,

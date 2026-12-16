@@ -21,7 +21,7 @@ RX_UUID = "5f0a0002-1b2c-4d3e-8f90-a1b2c3d4e5f6"  # Notify：手机→电脑 音
 TX_UUID = "5f0a0003-1b2c-4d3e-8f90-a1b2c3d4e5f6"  # Write：电脑→手机 控制指令
 
 # 协议头统一定义在 protocol.py：MAGIC=b"VX"，8 字节头，与 Android protocol.dart / VoxTapChannel.kt 一致
-from .protocol import HEADER_SIZE, MAGIC, VERSION  # noqa: F401（供旧代码引用）
+from .protocol import HEADER_SIZE, MAGIC, VERSION, StreamParser, pack  # noqa: F401（供旧代码引用）
 
 
 @dataclass
@@ -49,21 +49,55 @@ class BleClient:
         self._mtu = 23
         self._rx_char = None
         self._tx_char = None
+        # 手机端一次 Notify 只发一个分包（MTU 默认 23 → 20 字节），
+        # 必须用持久 StreamParser 把半包拼成完整 VX 包再交给上层。
+        self._parser = StreamParser()
 
     @property
     def connected(self) -> bool:
         return self._connected
 
     async def scan(self, timeout: float = 10.0) -> list[bleak.BLEDevice]:
-        """扫描 BLE 设备，返回名字以 SzVoxTap 开头的所有设备。"""
-        LOG.info("扫描 BLE %s 秒…", timeout)
-        devices = await BleakScanner.discover(timeout=timeout)
-        matches = [d for d in devices if (d.name or "").startswith(self._prefix)]
+        """扫描 BLE 设备，返回名称以 SzVoxTap 开头或广播了本程序 GATT 服务 UUID 的设备。
+
+        手机端为了不改蓝牙名（避免重启蓝牙栈导致 HID 断开），广播里以
+        Service UUID 为准，所以这里同时按 UUID 匹配。
+        """
+        LOG.debug("扫描 BLE %s 秒…", timeout)
+        near_miss: list = []
+        try:
+            raw = await BleakScanner.discover(timeout=timeout, return_adv=True)
+        except TypeError:
+            raw = await BleakScanner.discover(timeout=timeout)
+
+        if isinstance(raw, dict):
+            items = list(raw.values())
+        else:
+            items = [(d, None) for d in raw]
+
+        matches: list[bleak.BLEDevice] = []
+        for item in items:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                dev, adv = item[0], item[1]
+            else:
+                dev, adv = item, None
+            name = dev.name or ""
+            uuids: list[str] = []
+            if adv is not None:
+                for attr in ("service_uuids", "uuids"):
+                    val = getattr(adv, attr, None)
+                    if val:
+                        uuids = [str(u).lower() for u in val]
+                        break
+            if len(near_miss) < 12:
+                near_miss.append((name or "<noname>", getattr(dev, "address", ""), uuids[:3]))
+            if name.startswith(self._prefix) or SERVICE_UUID in uuids:
+                matches.append(dev)
         if not matches:
-            LOG.warning("未发现名字以 %s 开头的 BLE 设备", self._prefix)
-            LOG.info("附近设备: %s", [(d.name, d.address) for d in devices[:10]])
+            LOG.debug("未发现 szVoxTap BLE 设备（按服务 UUID / 名称前缀匹配）；附近设备: %s",
+                      near_miss)
         for d in matches:
-            LOG.info("发现 szVoxTap 候选: %s (%s)", d.name, d.address)
+            LOG.info("发现 szVoxTap BLE 候选: %s (%s)", d.name or "<noname>", d.address)
         return matches
 
     async def connect(self, device: Optional[bleak.BLEDevice | str] = None,
@@ -81,7 +115,9 @@ class BleClient:
                 raise RuntimeError("未发现 szVoxTap 手机，请确认 App 已启动且蓝牙已开启")
             device = matches[0]
 
-        LOG.info("连接 %s (%s)…", device.name, device.address)
+        name = getattr(device, "name", "") or ""
+        addr = getattr(device, "address", "")
+        LOG.info("连接 %s (%s)…", name, addr)
         self._on_state("connecting")
 
         self._client = BleakClient(
@@ -97,43 +133,59 @@ class BleClient:
             raise
 
         self._connected = True
+        self._parser.reset()
         LOG.info("BLE 已连接")
 
-        # 列出服务（调试用）
-        services = self._client.services
-        LOG.debug("GATT services: %s", [s.uuid for s in services])
-
-        gatt_service = services.get_service(SERVICE_UUID)
-        if gatt_service is None:
-            # 某些 Bleak 版本用字符串 UUID
-            gatt_service = services.get_service(SERVICE_UUID.lower())
-        if gatt_service is None:
-            raise RuntimeError(f"手机未暴露 UUID={SERVICE_UUID} 的服务")
-
-        self._rx_char = gatt_service.get_characteristic(RX_UUID) or gatt_service.get_characteristic(RX_UUID.lower())
-        self._tx_char = gatt_service.get_characteristic(TX_UUID) or gatt_service.get_characteristic(TX_UUID.lower())
-
-        if self._rx_char is None or self._tx_char is None:
-            raise RuntimeError("GATT 特征发现失败，手机端版本可能不兼容")
-
-        LOG.info("订阅 RX Notify …")
-        await self._client.start_notify(self._rx_char, self._on_rx)
-
-        # 请求 MTU 提升（Bleak 3.x 自动协商，拿当前值）
         try:
-            self._mtu = self._client.mtu_size or 23
-        except Exception:
-            self._mtu = 23
-        LOG.info("协商 MTU=%d", self._mtu)
+            # 列出服务（调试用）
+            services = self._client.services
+            LOG.debug("GATT services: %s", [s.uuid for s in services])
 
-        info = ConnectionInfo(address=device.address, name=device.name or "", rssi=0, mtu=self._mtu)
+            gatt_service = services.get_service(SERVICE_UUID)
+            if gatt_service is None:
+                # 某些 Bleak 版本用字符串 UUID
+                gatt_service = services.get_service(SERVICE_UUID.lower())
+            if gatt_service is None:
+                raise RuntimeError(
+                    "手机未暴露 UUID=%s 的服务" % SERVICE_UUID)
+
+            self._rx_char = (gatt_service.get_characteristic(RX_UUID)
+                             or gatt_service.get_characteristic(RX_UUID.lower()))
+            self._tx_char = (gatt_service.get_characteristic(TX_UUID)
+                             or gatt_service.get_characteristic(TX_UUID.lower()))
+
+            if self._rx_char is None or self._tx_char is None:
+                raise RuntimeError("GATT 特征发现失败，手机端版本可能不兼容")
+
+            LOG.info("订阅 RX Notify …")
+            await self._client.start_notify(self._rx_char, self._on_rx)
+
+            # 请求 MTU 提升（Bleak 3.x 自动协商，拿当前值）
+            try:
+                self._mtu = self._client.mtu_size or 23
+            except Exception:
+                self._mtu = 23
+            LOG.info("协商 MTU=%d", self._mtu)
+        except Exception:
+            # 连接/服务发现失败必须断开，否则残留连接会让下次重连失败
+            try:
+                await self._client.disconnect()
+            except Exception:
+                pass
+            self._connected = False
+            self._client = None
+            raise
+
+        info = ConnectionInfo(address=addr, name=name, rssi=0, mtu=self._mtu)
         self._on_state("connected", info)
         return info
 
     def _on_rx(self, sender, data: bytearray):
-        """收到手机的 Notify。"""
+        """收到手机的 Notify：按流式协议重组成完整包后逐个交付。"""
         try:
-            self._on_packet(bytes(data))
+            for packet in self._parser.feed(bytes(data)):
+                # 上层回调按「完整 VX 包字节串」约定（与 TCP/UDP 出包一致）
+                self._on_packet(pack(packet.type, packet.seq, packet.payload))
         except Exception as exc:
             LOG.exception("处理包失败: %s", exc)
 
@@ -157,14 +209,21 @@ class BleClient:
         await self.send_bytes(cmd.encode("utf-8"))
 
     async def disconnect(self):
-        if self._client and self._connected:
+        if self._client is not None:
             try:
-                if self._rx_char:
+                if self._rx_char and self._connected:
                     await self._client.stop_notify(self._rx_char)
             except Exception:
                 pass
-            await self._client.disconnect()
-            LOG.info("已断开")
+            try:
+                if getattr(self._client, "is_connected", False):
+                    await self._client.disconnect()
+                    LOG.info("已断开")
+            except Exception:
+                pass
+            self._client = None
+            self._rx_char = None
+            self._tx_char = None
         self._connected = False
         self._on_state("disconnected")
 

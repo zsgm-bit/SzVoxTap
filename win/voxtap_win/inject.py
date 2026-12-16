@@ -2,6 +2,11 @@
 """Windows 全局文字注入：优先剪贴板 + Ctrl+V，失败降级为 Unicode 逐字。
 
 只依赖 ctypes，不引入 pywin32；剪贴板只备份/恢复文本内容。
+
+参考项目：
+- DoubaoVoiceIME https://github.com/yc-2018/DoubaoVoiceIME （剪贴板兜底、注入校验、Qt 窗口整段粘贴）
+- tranvoice https://github.com/d0odLe/tranvoice （Windows 剪贴板粘贴与 macOS 注入路径）
+- MoteDeck https://github.com/HZDavy/MoteDeck （多注入后端与按键语义映射）
 """
 from __future__ import annotations
 
@@ -157,14 +162,35 @@ def type_unicode(text: str) -> bool:
     return True
 
 
+def type_text_slowly(text: str, interval: float = 0.012) -> bool:
+    """逐字注入：每个字符单独按下/抬起，字符间留出间隔，模拟逐字输入。"""
+    for ch in text:
+        raw = ch.encode("utf-16-le")
+        items: list[INPUT] = []
+        for i in range(0, len(raw), 2):
+            code = int.from_bytes(raw[i:i + 2], "little")
+            items.append(_key_event(scan=code, flags=KEYEVENTF_UNICODE))
+            items.append(_key_event(scan=code,
+                                    flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+        if not _send(items):
+            return False
+        if interval > 0:
+            time.sleep(interval)
+    return True
+
+
 def inject_text(text: str, method: str = "auto") -> tuple[bool, str]:
     """把 text 注入当前焦点窗口。
 
-    method: auto | paste | unicode
+    method: auto | paste | type（逐字输入，兼容 type/char/unicode 别名）
     返回 (是否成功, 实际使用的方式)。
     """
     if not text:
         return False, "empty"
+    if method in ("type", "char", "unicode"):
+        if type_text_slowly(text):
+            return True, "type"
+        return False, "type"
     hwnd_before = user32.GetForegroundWindow()
     if method in ("auto", "paste"):
         backup = get_clipboard()
@@ -195,6 +221,7 @@ MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_XDOWN = 0x0080
 MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x01000
 
 # 三个主键的按下/抬起标志；side 键（back/forward）走 XBUTTON 通道
 _MOUSE_BUTTON_FLAGS = {
@@ -340,8 +367,14 @@ def cursor_snapshot() -> dict | None:
     return {"x": pos[0] - vx, "y": pos[1] - vy, "w": vw, "h": vh}
 
 
-def scroll_wheel(delta: int) -> bool:
-    return _send([_mouse_event(MOUSEEVENTF_WHEEL, data=delta)])
+def scroll_wheel(delta: int, horizontal: bool = False) -> bool:
+    flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+    # 上层 delta 以滚轮档位为单位（40px 手指位移 = 1 档），
+    # Windows WM_MOUSEWHEEL 以 120 为一档，这里换算成系统滚动量。
+    units = int(round(float(delta) * 120.0))
+    if not units:
+        return True
+    return _send([_mouse_event(flag, data=units)])
 
 
 def mouse_button(name: str, down: bool) -> bool:

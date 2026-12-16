@@ -33,9 +33,14 @@ class NativeBridge {
     }
   }
 
+  /// 静默保活基础服务（HID 注册 / BLE 广播）：权限未授予时不弹框、返回 false
+  Future<bool> baseEnsure() async =>
+      await invoke<bool>('base.ensure') ?? false;
+
   // ---- BLE ------------------------------------------------------
-  Future<void> bleStart(String deviceName) =>
-      invoke<void>('ble.start', {'name': deviceName});
+  /// [silent] 为 true 时不弹系统权限框：未授权直接返回。
+  Future<void> bleStart(String deviceName, {bool silent = false}) =>
+      invoke<void>('ble.start', {'name': deviceName, 'silent': silent});
 
   Future<void> bleStop() => invoke<void>('ble.stop');
 
@@ -43,16 +48,22 @@ class NativeBridge {
       invoke<void>('ble.send', {'data': data});
 
   // ---- HID ------------------------------------------------------
-  Future<bool> hidRegister() async =>
-      await invoke<bool>('hid.register') ?? false;
+  /// [silent] 为 true 时只在已授权时注册，不主动申请蓝牙权限。
+  Future<bool> hidRegister({bool silent = false}) async =>
+      await invoke<bool>('hid.register', {'silent': silent}) ?? false;
 
   Future<void> hidUnregister() => invoke<void>('hid.unregister');
 
   Future<void> hidMove(int dx, int dy) =>
       invoke<void>('hid.move', {'dx': dx, 'dy': dy});
 
-  Future<void> hidScroll(int delta) =>
-      invoke<void>('hid.scroll', {'delta': delta});
+  Future<void> hidScroll(int delta, {bool horizontal = false}) =>
+      invoke<void>('hid.scroll', {'delta': delta, 'horizontal': horizontal});
+
+  /// 平滑滚动：像素增量（正方向与 hidScroll 正档位一致），由电脑端按系统做
+  /// 像素级或折算档位的平滑滚动。
+  Future<void> hidScrollPixels({required double px, required double py}) =>
+      invoke<void>('hid.scrollPixels', {'px': px, 'py': py});
 
   Future<void> hidButton(String button, bool down) =>
       invoke<void>('hid.button', {'button': button, 'down': down});
@@ -64,6 +75,11 @@ class NativeBridge {
   Future<String> inputChannel() async =>
       await invoke<String>('input.channel') ?? 'none';
 
+  /// 触控板语义手势：TCP 下交给电脑端翻译，蓝牙 HID 下按 mode 发快捷键。
+  Future<bool> inputGesture(String action, {String mode = 'mac'}) async =>
+      await invoke<bool>('input.gesture',
+          {'action': action, 'mode': mode}) ?? false;
+
   /// 把文字发到电脑端（注入到当前光标处）
   Future<bool> textSend(String text) async =>
       await invoke<bool>('text.send', {'text': text}) ?? false;
@@ -73,12 +89,33 @@ class NativeBridge {
       await invoke<bool>('ctrl.send', {'json': json}) ?? false;
 
   // ---- 音频 -----------------------------------------------------
-  Future<bool> audioStart({int mode = 3}) async =>
-      await invoke<bool>('audio.start', {'mode': mode}) ?? false;
+  Future<bool> audioStart({int mode = 3, bool alwaysOn = false}) async =>
+      await invoke<bool>('audio.start',
+          {'mode': mode, 'alwaysOn': alwaysOn}) ?? false;
 
   Future<void> audioStop() => invoke<void>('audio.stop');
 
+  Future<void> audioSetAlwaysOn(bool on) =>
+      invoke<void>('audio.always_on', {'on': on});
+
+  // ---- 触感反馈 -------------------------------------------------
+  /// 自定义强度/节奏的震动反馈：durations / amplitudes 为等长的分段波形
+  /// （amplitudes 0=静音间隔、-1=系统默认幅度、1~255=指定幅度）。
+  Future<bool> haptic({
+    required List<int> durations,
+    required List<int> amplitudes,
+  }) async =>
+      await invoke<bool>('haptic', {
+        'durations': durations,
+        'amplitudes': amplitudes,
+      }) ??
+      false;
+
   // ---- 设置 -----------------------------------------------------
+  /// 用系统浏览器打开外部链接（仅 http/https）；无法打开时抛出 NativeException。
+  Future<bool> openUrl(String url) async =>
+      await invoke<bool>('open.url', {'url': url}) ?? false;
+
   Future<void> setMode(int mode) => invoke<void>('mode.set', {'mode': mode});
 }
 

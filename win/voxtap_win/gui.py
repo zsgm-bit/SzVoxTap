@@ -12,27 +12,31 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     from PyQt5.QtCore import (
-        QObject, QRectF, QSize, Qt, QTimer, pyqtSignal,
+        QObject, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal,
     )
     from PyQt5.QtGui import (
-        QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
+        QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,
+        QPainterPath, QPen, QPixmap,
     )
     from PyQt5.QtWidgets import (
-        QAbstractButton, QApplication, QButtonGroup, QColorDialog, QComboBox,
-        QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout,
-        QHBoxLayout, QInputDialog,
-        QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-        QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget,
+        QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
+        QColorDialog, QComboBox, QDialog, QFileDialog, QFrame,
+        QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView,
+        QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+        QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+        QSlider, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
         QTextBrowser, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
@@ -42,27 +46,63 @@ except ImportError:  # pragma: no cover
     raise SystemExit(2)
 
 from .keymap import BUTTONS, PRESSES, get_keymap
-from .paths import package_asset
-from .runtime import ServerRuntime
+from .paths import config_dir, package_asset
+from .runtime import ServerRuntime, hidden_subprocess_kwargs
 from .tcp_server import get_local_ips
 from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
 APP_VERSION = "0.5.0"
+GITHUB_URL = "https://github.com/zsgm-bit/SzVoxTap"
 ICON_PATH = package_asset("app.png")
-LOG_DIR = Path(os.getenv("APPDATA") or str(Path.home())) / "szVoxTap"
+LOG_DIR = config_dir()
 
 # 侧栏导航：(图标名, 中文名, 页面标题, 副标题)
 NAV = [
     ("device", "设备", "设备", "遥控器、服务与启动行为"),
     ("keys", "映射", "映射", "手机按键 → 电脑按键"),
-    ("voice", "语音", "语音", "识别引擎、指针与飞鼠"),
+    ("touch", "触控", "触控", "触控板与手势"),
+    ("air", "飞鼠", "飞鼠", "体感鼠标参数"),
+    ("voice", "语音", "语音", "识别引擎、注入与识别记录"),
+    ("settings", "设置", "设置", "通用、外部程序与 Debug"),
     ("log", "日志", "日志", "最近的连接、按键与语音记录"),
 ]
 
 LOG_LIMIT = 5000
 LOG_COUNTS = [50, 100, 200, 500]
-LOG_PAGE = 3
+DEVICE_PAGE = 0
+KEYS_PAGE = 1
+TOUCH_PAGE = 2
+AIR_PAGE = 3
+VOICE_PAGE = 4
+SETTINGS_PAGE = 5
+LOG_PAGE = 6
+LOG_FILE_NAMES = ("voxtap.log", "diag.log", "phone_debug.log")
+LOG_RETENTION_OPTIONS = [("保留 7 天", 7), ("保留 30 天", 30),
+                         ("保留 90 天", 90), ("永久保留", 0)]
+# 日志等级：Debug 页可选择记录等级，日志行按 [DEBUG]/[INFO]/[WARN]/[ERROR] 分类
+LOG_LEVEL_OPTIONS = [("DEBUG（全部）", "DEBUG"), ("INFO", "INFO"),
+                     ("WARN", "WARN"), ("ERROR", "ERROR")]
+LOG_LEVEL_WEIGHT = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+_LEVEL_ALIASES = {
+    "DEBUG": "DEBUG", "INFO": "INFO", "WARNING": "WARN", "WARN": "WARN",
+    "ERROR": "ERROR", "CRITICAL": "ERROR",
+}
+
+
+def normalize_log_level(name: object) -> str:
+    key = str(name or "").strip().upper()
+    return _LEVEL_ALIASES.get(key, "INFO")
+
+
+def classify_log_message(msg: str) -> tuple[str, str]:
+    """把一条日志拆成 (等级, 正文)：识别行首的 DEBUG/INFO/WARN/WARNING/ERROR。"""
+    text = str(msg or "")
+    head, sep, rest = text.partition(" ")
+    key = _LEVEL_ALIASES.get(head.strip().upper())
+    if sep and key:
+        return key, rest
+    return "INFO", text
 
 # 手机主界面布局：左列四键 / 中间圆盘 / 右列四键（顺序即手机上从上到下）
 # 原型：Home/Cus1/Fn/Space 与 Esc/Del/Cus2/P/P/Tab，与 App 端 control_cluster 一致
@@ -86,7 +126,7 @@ MONO_STACK = 'Consolas,"Cascadia Mono",monospace'
 
 # ================================================================ 配置读写
 def load_ui_config() -> dict:
-    """读 %APPDATA%\\szVoxTap\\ui.json，读不到就返回空字典。"""
+    """读用户配置目录下的 ui.json，读不到就返回空字典。"""
     try:
         data = json.loads(UI_FILE.read_text(encoding="utf-8"))
     except Exception:
@@ -172,6 +212,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "bannerMuted": "#8A95A5", "bannerHint": "#7C8798",
         "scroll": "#D5D9E0", "phoneBg": "#F7F8FA",
         "switchKnob": "#FFFFFF", "switchOff": "#EDF1F6",
+        "winLine": "#C5CDDA",
     },
     "dark": {
         "canvas": "#0F1116", "surface": "#151821", "surface2": "#1B2029",
@@ -191,6 +232,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "bannerMuted": "#8A95A5", "bannerHint": "#7C8798",
         "scroll": "#2B323E", "phoneBg": "#1B2029",
         "switchKnob": "#E9EFF8", "switchOff": "#232833",
+        "winLine": "#303849",
     },
 }
 
@@ -201,8 +243,9 @@ QLabel { background:transparent; }
 QToolTip { background:@surface; color:@ink; border:1px solid @line;
            padding:5px 8px; border-radius:6px; font-size:11px; }
 
-QWidget#shell { background:@canvas; }
-QFrame#nav { background:@navBg; border-right:1px solid @line; }
+QWidget#shell { background:transparent; }
+QFrame#nav { background:@navBg; border-right:1px solid @line;
+             border-top-left-radius:12px; border-bottom-left-radius:12px; }
 QLabel#brandName { font-size:13px; font-weight:700; color:@navInk; }
 QLabel#navTip { font-size:10px; color:@navInk2; }
 
@@ -488,6 +531,12 @@ def icon_path(name: str) -> QPainterPath:
             p.lineTo(21, y)
             p.moveTo(3.5, y)
             p.lineTo(3.6, y)
+    elif name == "settings":
+        # 三条滑杆（tune/sliders）：设置页入口
+        for y, kx in ((6, 9), (12, 15), (18, 8)):
+            p.moveTo(3, y)
+            p.lineTo(21, y)
+            p.addEllipse(QRectF(kx - 2, y - 2, 4, 4))
     elif name == "help":
         p.arcMoveTo(QRectF(8.4, 5.6, 7.2, 7.2), 200)
         p.arcTo(QRectF(8.4, 5.6, 7.2, 7.2), 200, -260)
@@ -559,6 +608,33 @@ def icon_path(name: str) -> QPainterPath:
         p.moveTo(12, 5)
         p.lineTo(19, 12)
         p.lineTo(12, 19)
+    elif name == "touch":
+        # 触控板指针
+        p.moveTo(6, 3)
+        p.lineTo(6, 18)
+        p.lineTo(9.7, 14.6)
+        p.lineTo(12.6, 20.5)
+        p.lineTo(15, 19.2)
+        p.lineTo(12.1, 13.4)
+        p.lineTo(17, 12.8)
+        p.closeSubpath()
+    elif name == "air":
+        # 飞鼠：中心点 + 两侧感应弧
+        p.addEllipse(QRectF(10, 10, 4, 4))
+        p.arcMoveTo(QRectF(5, 5, 14, 14), 40)
+        p.arcTo(QRectF(5, 5, 14, 14), 40, 70)
+        p.arcMoveTo(QRectF(5, 5, 14, 14), 220)
+        p.arcTo(QRectF(5, 5, 14, 14), 220, 70)
+    elif name == "exit":
+        p.moveTo(10, 4)
+        p.lineTo(5, 4)
+        p.lineTo(5, 20)
+        p.lineTo(10, 20)
+        p.moveTo(9, 12)
+        p.lineTo(20, 12)
+        p.moveTo(16, 8)
+        p.lineTo(20, 12)
+        p.lineTo(16, 16)
     return p
 
 
@@ -1034,8 +1110,13 @@ class MainWindow(QWidget):
         self.setObjectName("shell")
         self.setWindowTitle("szVoxTap · 电脑端")
         self.setWindowIcon(app_icon())
+        # 无边框 / 无系统标题栏：左下角自带「退出」按钮，空白处可拖动窗口
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        # 透明顶层 + 自绘 12px 圆角底板，四角露出桌面形成圆角外框
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.resize(980, 690)
         self.setMinimumSize(820, 600)
+        self._drag_offset = None
 
         self.runtime: ServerRuntime | None = None
         self._closing = False
@@ -1052,9 +1133,34 @@ class MainWindow(QWidget):
         self._switches: list[Switch] = []
 
         self._prefs = load_ui_config()
+        # 旧版默认识别语言是「中文」；升级后一次性迁移到新默认「中英混合」，
+        # 已显式保存过“中英混合/英文”的不受影响。
+        if not self._prefs.get("langMigrated"):
+            if (not self._prefs.get("lang")
+                    or self._prefs.get("lang") == "zh"):
+                self._prefs["lang"] = "mix"
         self._theme_setting = load_theme()
         self._theme = resolve_theme(self._theme_setting)
         self.setStyleSheet(build_qss(self._theme))
+        # Debug 功能是否可见：正式版隐藏，ui.json 中 "show_debug": true 打开
+        self._debug_visible = (
+            "--debug" in sys.argv
+            or "-v" in sys.argv
+            or os.getenv("VOX_DEBUG", "") not in ("", "0")
+            or bool(self._prefs.get("show_debug", False))
+            or bool(self._prefs.get("debug", False))
+        )
+        self._phone_debug_lines: list[str] = []
+        self._rec_rows: list[dict] = []
+        self._detecting = False
+        self._debug_view_pending = False
+        self._prune_timer: QTimer | None = None
+        # 日志记录与识别记录默认都关闭，由用户显式开启后才写入 / 展示
+        self._log_enabled = bool(self._prefs.get("logEnabled", False))
+        self._transcript_enabled = bool(
+            self._prefs.get("transcriptEnabled", False))
+        self._log_level_name = normalize_log_level(
+            self._prefs.get("logLevel", "INFO"))
 
         try:
             LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1063,15 +1169,29 @@ class MainWindow(QWidget):
 
         self.bridge = Bridge()
         self.bridge.log.connect(self._append_log)
+        self.bridge.py_log.connect(self._append_py_log)
         self.bridge.status.connect(self._on_status)
         self.bridge.stats.connect(self._on_stats)
         self.bridge.text.connect(self._on_text)
         self.bridge.partial.connect(self._on_partial)
+        self.bridge.phone_debug.connect(self._on_phone_debug)
+        self.bridge.input.connect(self._on_phone_input)
+        self._py_log_handler = None
+        self._debug = False
 
         self._build_ui()
         self._set_offline()
         self.lbl_version.setText("v%s" % APP_VERSION)
         self._refresh_keys()
+        self._load_phone_debug_file()
+        self._refresh_phone_debug_view()
+        # Debug 模式优先级：--debug / VOX_DEBUG=1 / 上次设置页开关
+        want_debug = (
+            "--debug" in sys.argv
+            or os.getenv("VOX_DEBUG", "") not in ("", "0")
+            or bool(self._prefs.get("debug", False))
+        )
+        self.set_debug_mode(want_debug, persist=False)
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh_codes)
@@ -1082,6 +1202,12 @@ class MainWindow(QWidget):
         self._net_timer.timeout.connect(self._watch_network)
         self._net_timer.start(15000)
 
+        # 后台日志保留期清理：启动时执行一次，之后每 6 小时一次
+        self._prune_timer = QTimer(self)
+        self._prune_timer.timeout.connect(self._prune_logs)
+        self._prune_timer.start(6 * 3600 * 1000)
+        QTimer.singleShot(300, self._prune_logs)
+
         # 「启动程序时自动运行服务」默认开；截图自检时默认不抢端口
         shots = os.getenv("VOX_UI_SHOT")
         if self._prefs.get("autostart", True) and (not shots
@@ -1091,16 +1217,19 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------ 骨架
     def _build_ui(self) -> None:
         root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(1, 1, 1, 1)
         root.setSpacing(0)
         root.addWidget(self._build_sidebar())
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("stack")
-        self.stack.addWidget(self._device_page())
-        self.stack.addWidget(self._keys_page())
-        self.stack.addWidget(self._voice_page())
-        self.stack.addWidget(self._log_page())
+        self.stack.addWidget(self._device_page())        # 0 设备
+        self.stack.addWidget(self._keys_page())          # 1 映射
+        self.stack.addWidget(self._touch_page())         # 2 触控
+        self.stack.addWidget(self._airmouse_page())      # 3 飞鼠
+        self.stack.addWidget(self._voice_page())         # 4 语音
+        self.stack.addWidget(self._settings_page())      # 5 设置
+        self.stack.addWidget(self._log_page())           # 6 日志
         root.addWidget(self.stack, 1)
 
         self.stack.setCurrentIndex(0)
@@ -1165,6 +1294,13 @@ class MainWindow(QWidget):
                                     "版本与项目信息")
         lay.addWidget(btn_about)
 
+        # 无边框窗口的唯一退出入口：左下角「退出」
+        lay.addSpacing(4)
+        btn_exit = self._side_link("exit", "退出", self._quit_app,
+                                   "退出 szVoxTap（结束服务并关闭窗口）")
+        btn_exit.setObjectName("sideExit")
+        lay.addWidget(btn_exit)
+
         status = QWidget()
         status.setVisible(False)  # 原型把连接状态收进横幅，侧栏不再占一行
         status_lay = QHBoxLayout(status)
@@ -1209,6 +1345,9 @@ class MainWindow(QWidget):
                 btn.setChecked(i == index)
             if index == LOG_PAGE:
                 self._refresh_log_view()
+            elif index == VOICE_PAGE:
+                # 识别记录不再实时展示：进入语音页时再解密刷新表格
+                self._refresh_transcript_view()
 
     # ------------------------------------------------------------ 通用零件
     def c(self, name: str) -> str:
@@ -1345,10 +1484,6 @@ class MainWindow(QWidget):
         gap1.setFixedHeight(12)
         lay.addWidget(gap1)
         lay.addWidget(self._connection_panel())
-        gap2 = QWidget()
-        gap2.setFixedHeight(12)
-        lay.addWidget(gap2)
-        lay.addWidget(self._general_card())
         lay.addStretch(1)
         return self._scroll(content)
 
@@ -1552,6 +1687,7 @@ class MainWindow(QWidget):
 
         qr_col = QWidget()
         qr_col.setFixedWidth(212)
+        self.qr_col = qr_col
         self.lbl_qr = QLabel("启动后显示二维码")
         self.lbl_qr.setObjectName("qrBox")
         self.lbl_qr.setFixedSize(212, 212)
@@ -1568,27 +1704,26 @@ class MainWindow(QWidget):
         info = QVBoxLayout(info_box)
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(13)
-        # 连体页签「网络 / 有线 / 蓝牙」
+        # 连体页签「网络 / 有线 / 蓝牙」（默认网络，选择会持久化）
         self.seg_channel = ChoiceBox(
             [("网络", "lan"), ("有线", "usb"), ("蓝牙", "bt")],
             segmented=True)
         self.seg_channel.on_change = self._on_channel_changed
-        self.seg_channel.set_value("lan")
+        saved_channel = self._prefs.get("channel", "lan")
+        if saved_channel not in ("lan", "usb", "bt"):
+            saved_channel = "lan"
+        self.seg_channel.set_value(saved_channel)
         info.addWidget(self.seg_channel, 0, Qt.AlignLeft)
 
-        rows = QVBoxLayout()
-        rows.setContentsMargins(0, 0, 0, 0)
-        rows.setSpacing(0)
-
-        def conn_row(key_text: str, value: QWidget, last: bool = False) -> None:
+        def conn_row(key_text: str, value: QWidget, last: bool = False) -> QWidget:
             """一行「键 + 值」，底部 1px 分隔线（原型 .conn-row）。"""
             holder = QWidget()
             holder.setObjectName("connRow")
             col = QVBoxLayout(holder)
             col.setContentsMargins(0, 0, 0, 0)
             col.setSpacing(0)
-            body = QWidget()
-            line = QHBoxLayout(body)
+            row_body = QWidget()
+            line = QHBoxLayout(row_body)
             line.setContentsMargins(0, 0, 0, 6)
             line.setSpacing(14)
             key = QLabel(key_text)
@@ -1596,14 +1731,29 @@ class MainWindow(QWidget):
             line.addWidget(key, 0, Qt.AlignVCenter)
             line.addStretch(1)
             line.addWidget(value, 0, Qt.AlignVCenter)
-            col.addWidget(body)
+            col.addWidget(row_body)
             if not last:
                 sep = QFrame()
                 sep.setObjectName("cellLine")
                 sep.setFixedHeight(1)
                 col.addWidget(sep)
                 col.addSpacing(6)
-            rows.addWidget(holder)
+            return holder
+
+        def rows_box(rows: list[QWidget],
+                     hint: QLabel | None = None) -> QWidget:
+            box = QWidget()
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+            for row in rows:
+                lay.addWidget(row)
+            if hint is not None:
+                hint.setObjectName("note")
+                hint.setWordWrap(True)
+                lay.addSpacing(8)
+                lay.addWidget(hint)
+            return box
 
         self.cb_ip = QComboBox()
         self.cb_ip.setFixedSize(150, 26)
@@ -1620,7 +1770,6 @@ class MainWindow(QWidget):
         btn_ip_refresh.setFixedSize(26, 26)
         btn_ip_refresh.clicked.connect(self._fill_ips)
         ip_lay.addWidget(btn_ip_refresh, 0, Qt.AlignVCenter)
-        conn_row("IP 地址", ip_row)
 
         # 端口：可直接编辑（原型是右对齐纯文本，这里做成无边框数字框）
         self.sp_port = QSpinBox()
@@ -1633,7 +1782,6 @@ class MainWindow(QWidget):
         self.sp_port.setFixedSize(76, 22)
         self.sp_port.setToolTip("可直接修改（1024-65535），改完自动重新监听")
         self.sp_port.valueChanged.connect(self._on_port_changed)
-        conn_row("端口", self.sp_port)
 
         self.lbl_pin = QLabel("676036")
         self.lbl_pin.setObjectName("connValue")
@@ -1646,10 +1794,52 @@ class MainWindow(QWidget):
         tail = QLabel("（浏览器需输入）")
         tail.setObjectName("note")
         pin_lay.addWidget(tail, 0, Qt.AlignVCenter)
-        conn_row("配对 PIN", pin_row, last=True)
-        info.addLayout(rows)
 
-        code_row = QHBoxLayout()
+        # 网络通道：二维码 + IP / 端口 / 配对 PIN + 连接码
+        self.rows_lan = rows_box([
+            conn_row("IP 地址", ip_row),
+            conn_row("端口", self.sp_port),
+            conn_row("配对 PIN", pin_row, last=True),
+        ])
+        info.addWidget(self.rows_lan)
+
+        # 有线通道：只显示数据线 / adb / 反向通道信息，不显示二维码与网络参数
+        self.lbl_usb_state = QLabel("未启动服务")
+        self.lbl_usb_state.setObjectName("connValue")
+        self.lbl_usb_devices = QLabel("—")
+        self.lbl_usb_devices.setObjectName("connValue")
+        self.lbl_usb_channel = QLabel("—")
+        self.lbl_usb_channel.setObjectName("connValue")
+        usb_hint = QLabel(
+            "数据线连接手机并开启 USB 调试后，电脑端会自动检测设备并建立 "
+            "adb reverse 通道；断线后自动重连，切换到此页签即自动启动服务。")
+        self.rows_usb = rows_box([
+            conn_row("数据线状态", self.lbl_usb_state),
+            conn_row("USB 设备", self.lbl_usb_devices),
+            conn_row("反向通道", self.lbl_usb_channel, last=True),
+        ], usb_hint)
+        info.addWidget(self.rows_usb)
+
+        # 蓝牙通道：显示电脑蓝牙适配器、BLE 扫描连接与手机设备信息
+        self.lbl_bt_adapter = QLabel("未启动服务")
+        self.lbl_bt_adapter.setObjectName("connValue")
+        self.lbl_bt_state = QLabel("—")
+        self.lbl_bt_state.setObjectName("connValue")
+        self.lbl_bt_peer = QLabel("—")
+        self.lbl_bt_peer.setObjectName("connValue")
+        bt_hint = QLabel(
+            "手机与电脑在系统蓝牙里配对后由系统接管 HID 键鼠；语音与触控输入由本程序"
+            "自动扫描手机 BLE 并连接，断线后自动重连，无需二维码/IP。")
+        self.rows_bt = rows_box([
+            conn_row("蓝牙适配器", self.lbl_bt_adapter),
+            conn_row("BLE 连接", self.lbl_bt_state),
+            conn_row("手机设备", self.lbl_bt_peer, last=True),
+        ], bt_hint)
+        info.addWidget(self.rows_bt)
+
+        self.code_row_wrap = QWidget()
+        code_row = QHBoxLayout(self.code_row_wrap)
+        code_row.setContentsMargins(0, 0, 0, 0)
         code_row.setSpacing(8)
         self.ed_code = QPlainTextEdit()
         self.ed_code.setObjectName("codeArea")
@@ -1666,7 +1856,7 @@ class MainWindow(QWidget):
         self.btn_copy.setFixedHeight(34)
         self.btn_copy.clicked.connect(self._copy_addr)
         code_row.addWidget(self.btn_copy, 0, Qt.AlignVCenter)
-        info.addLayout(code_row)
+        info.addWidget(self.code_row_wrap)
 
         body.addWidget(info_box, 1)
         root.addLayout(body)
@@ -1705,6 +1895,7 @@ class MainWindow(QWidget):
         stat("运行时长", self.lbl_uptime)
         foot.addStretch(1)
         root.addWidget(foot_wrap)
+        self._apply_channel_view()
         return panel
 
     def _fill_ips(self) -> None:
@@ -1743,6 +1934,8 @@ class MainWindow(QWidget):
         """当前地址（或网卡列表变化）没被监听时，按新地址重开一次服务。"""
         if self.runtime is None or not hasattr(self, "cb_ip"):
             return
+        if self._channel() != "lan":
+            return                      # 有线/蓝牙通道不依赖网卡 IP，别打断当前服务
         bound = set(getattr(self.runtime, "bound_hosts", []) or [])
         if not bound:
             return                      # 还在启动中，等绑完再说
@@ -1774,9 +1967,9 @@ class MainWindow(QWidget):
             preview = self._preview_addr()
             self.ed_code.setPlainText(preview)
             self._set_qr(preview)
-        self._refresh_codes()
+        self._refresh_channel_view()
         # 已启动：换网卡地址要立刻按新地址重绑，否则二维码指向没人听的 IP
-        if self.runtime is not None:
+        if self.runtime is not None and self._channel() == "lan":
             self._append_log("IP 地址切换为 %s，正在重新监听…"
                              % self.cb_ip.currentText())
             self._restart_runtime()
@@ -1797,16 +1990,19 @@ class MainWindow(QWidget):
             return code
 
     def _on_port_changed(self, value: int) -> None:
-        """端口改完立刻生效：运行中按新端口重开监听。"""
+        """端口改完立刻生效：运行中按新端口重开监听（网络/有线通道）。"""
         self._last_code = ""
-        if self.runtime is not None:
+        self._last_usb_code = ""
+        if self.runtime is not None and self._channel() in ("lan", "usb"):
             self._append_log("端口改为 %d，正在重新监听…" % value)
             self._restart_runtime()
             return
-        if hasattr(self, "ed_code") and self._channel() == "lan":
+        if hasattr(self, "ed_code") and self._channel() == "lan" \
+                and self.runtime is None:
             preview = self._preview_addr()
             self.ed_code.setPlainText(preview)
             self._set_qr(preview)
+        self._refresh_channel_view()
 
     def _edit_port(self) -> None:
         """兼容旧入口：直接把焦点给端口输入框。"""
@@ -1883,6 +2079,67 @@ class MainWindow(QWidget):
         root.addWidget(grid_holder)
         return card
 
+    def _effective_log_level(self) -> str:
+        """Debug 模式下记录全部 DEBUG，否则用 Debug 页选择的日志等级。"""
+        return "DEBUG" if getattr(self, "_debug", False) else self._log_level_name
+
+    def _effective_log_weight(self) -> int:
+        return LOG_LEVEL_WEIGHT.get(self._effective_log_level(), 20)
+
+    def _apply_logger_level(self) -> None:
+        name = self._effective_log_level()
+        py_level = getattr(logging, "WARNING" if name == "WARN" else name,
+                           logging.INFO)
+        if self._py_log_handler is not None:
+            self._py_log_handler.setLevel(py_level)
+        root_logger = logging.getLogger()
+        if self._py_log_handler is not None and self._py_log_handler not in root_logger.handlers:
+            root_logger.addHandler(self._py_log_handler)
+        root_logger.setLevel(py_level)
+
+    def _on_debug_toggled(self, checked: bool) -> None:
+        self.set_debug_mode(bool(checked))
+
+    def _on_log_level_changed(self, *_args) -> None:
+        if not hasattr(self, "cb_log_level"):
+            return
+        self._log_level_name = normalize_log_level(
+            self.cb_log_level.currentData())
+        self._apply_logger_level()
+        self._save_prefs()
+        if self._debug and hasattr(self, "chk_debug"):
+            pass  # Debug 模式固定记录 DEBUG，避免被下拉框悄悄降级
+        self._refresh_log_view()
+
+    def set_debug_mode(self, on: bool, persist: bool = True) -> None:
+        """切换 Debug 模式：默认关；打开后记录 DEBUG 级日志并转发到日志页。"""
+        self._debug = bool(on)
+        root_logger = logging.getLogger()
+        if self._py_log_handler is None:
+            handler = _BridgeLogHandler(self.bridge)
+            handler.setFormatter(logging.Formatter(
+                "%(levelname)s %(name)s: %(message)s"))
+            self._py_log_handler = handler
+        self._apply_logger_level()
+        chk = getattr(self, "chk_debug", None)
+        if chk is not None and chk.isChecked() != self._debug:
+            chk.blockSignals(True)
+            chk.setChecked(self._debug)
+            chk.blockSignals(False)
+        if persist:
+            self._save_prefs()
+        if hasattr(self, "_log_lines") and (persist or self._debug):
+            level = self._effective_log_level()
+            self._append_log(
+                "调试模式已%s（记录等级 %s，日志文件 %s）"
+                % ("开启" if self._debug else "关闭", level,
+                   (LOG_DIR / "voxtap.log")), level="INFO")
+
+    def _append_py_log(self, message: str) -> None:
+        # Python logging 自带「级别 + logger 名」，拆出等级后分类写入
+        level, body = classify_log_message(message)
+        self._append_log(body, level=level)
+
     def _assist_card(self) -> QWidget:
         card = QFrame()
         card.setObjectName("setCard")
@@ -1903,7 +2160,7 @@ class MainWindow(QWidget):
         btn_export = self._btn("导出日志", "btnLink")
         btn_export.clicked.connect(self._export_log)
         row.addWidget(btn_export)
-        self.chk_diag = self._mk_switch(bool(self._prefs.get("diag", True)))
+        self.chk_diag = self._mk_switch(bool(self._prefs.get("diag", False)))
         self.chk_diag.toggled.connect(self._save_prefs)
         row.addWidget(self.chk_diag, 0, Qt.AlignVCenter)
 
@@ -1943,6 +2200,25 @@ class MainWindow(QWidget):
         # 原型 .keys-foot：紧跟键盘预览下方（margin-top 14），不是贴窗口底
         lay.addSpacing(14)
         lay.addLayout(self._keys_bottom_bar())
+        lay.addSpacing(12)
+        lay.addWidget(self._mac_side_panel())
+        # 按键检测就地展示最近收到的手机输入（不再跳到日志页）
+        detect = QFrame()
+        detect.setObjectName("panel")
+        detect_lay = QVBoxLayout(detect)
+        detect_lay.setContentsMargins(14, 10, 14, 10)
+        detect_lay.setSpacing(2)
+        detect_title = QLabel("按键检测")
+        detect_title.setObjectName("setTitle")
+        detect_lay.addWidget(detect_title)
+        self.lbl_detect = QLabel(
+            "点上方「检测按键」后按一下手机上的按键，收到的动作会显示在这里")
+        self.lbl_detect.setObjectName("setDesc")
+        self.lbl_detect.setWordWrap(True)
+        self.lbl_detect.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        detect_lay.addWidget(self.lbl_detect)
+        lay.addSpacing(12)
+        lay.addWidget(detect)
         lay.addStretch(1)
 
         outer.addWidget(self._scroll(content), 1)
@@ -2115,20 +2391,32 @@ class MainWindow(QWidget):
     def _refresh_keys(self) -> None:
         """刷新手机面板的键面 / 选中态，以及右侧详情面板的数值。"""
         km = get_keymap()
+        custom = km.custom_labels()
         for button, btn in self._phone_keys.items():
             name = self._button_names.get(button, button)
             value = km.label(button, "tap")
             selected = button == self._current_key
             object_name = self._key_object_name(button, selected)
+            # 改过绑定的键（含方向键左右、Cus1/Cus2）直接显示自定义键名，
+            # 未改过的方向键保留箭头图标。
+            custom_name = custom.get(button)
 
             if button in ("up", "down", "left", "right"):
-                btn.setIcon(make_icon(button, self.c("ink") if selected
-                                      else self.c("ink2"), 16, 2.0))
+                if custom_name:
+                    btn.setIcon(QIcon())
+                    btn.setText(self._elide(custom_name, 5))
+                else:
+                    btn.setText("")
+                    btn.setIcon(make_icon(button, self.c("ink") if selected
+                                          else self.c("ink2"), 16, 2.0))
             elif button == "voice":
+                btn.setText("")
                 btn.setIcon(make_icon("voice", self.c("ink") if selected
                                       else self.c("ink2"), 20, 1.7))
             else:
-                btn.setText(PHONE_GLYPH.get(button) or self._elide(name, 6))
+                btn.setText(custom_name
+                            or PHONE_GLYPH.get(button)
+                            or self._elide(name, 6))
 
             btn.setToolTip("%s · 单击 %s" % (name, value))
             if btn.objectName() != object_name:
@@ -2137,12 +2425,15 @@ class MainWindow(QWidget):
 
         name = self._button_names.get(self._current_key, self._current_key)
         if hasattr(self, "lbl_key_name"):
-            # 详情标题同键面：英文缩写（Home/Cus1/…），方向键保留中文名
+            # 详情标题同键面：英文缩写（Home/Cus1/…），方向键保留中文名；
+            # 改过绑定时附带当前自定义键名。
             key = self._current_key
             glyph = PHONE_GLYPH.get(key)
-            self.lbl_key_name.setText(
-                glyph if glyph and key not in ("up", "down", "left", "right",
-                                               "voice") else name)
+            title = (glyph if glyph and key not in ("up", "down", "left", "right",
+                                                    "voice") else name)
+            if custom.get(key):
+                title = "%s · %s" % (title, custom[key])
+            self.lbl_key_name.setText(title)
         for press, _press_label in PRESSES:
             lbl = self._detail_values.get(press)
             if lbl is not None:
@@ -2153,6 +2444,7 @@ class MainWindow(QWidget):
                 if lbl.objectName() != target:
                     lbl.setObjectName(target)
                     _repolish(lbl)
+        self._refresh_mac_side_widgets()
 
     def _select_key(self, button: str) -> None:
         if button not in self._button_names:
@@ -2190,6 +2482,125 @@ class MainWindow(QWidget):
         row.addWidget(lbl_path, 0, Qt.AlignVCenter)
         return row
 
+    def _mac_side_panel(self) -> QWidget:
+        """MAC 全屏触控板左右各 3 个侧键的自定义配置（显示开关 + 左右两列）。"""
+        from .keymap import SIDE_KEY_ACTIONS
+        km = get_keymap()
+        panel = QFrame()
+        panel.setObjectName("panel")
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(14, 10, 14, 12)
+        outer.setSpacing(6)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("MAC 全屏侧键")
+        title.setObjectName("setTitle")
+        head.addWidget(title, 0, Qt.AlignVCenter)
+        tip = QLabel("左右边各 3 个，启用 / 动作可分别自定义，修改后立即下发手机")
+        tip.setObjectName("setDesc")
+        head.addWidget(tip, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        lbl_show = QLabel("显示自定义")
+        lbl_show.setObjectName("setDesc")
+        head.addWidget(lbl_show, 0, Qt.AlignVCenter)
+        self.chk_mac_side = self._mk_switch(bool(km.show_mac_side_keys))
+        self.chk_mac_side.setToolTip("在映射页显示或隐藏 MAC 全屏侧键自定义配置")
+        self.chk_mac_side.toggled.connect(self._on_mac_side_toggle)
+        head.addWidget(self.chk_mac_side, 0, Qt.AlignVCenter)
+        outer.addLayout(head)
+
+        self._mac_side_body = QWidget()
+        grid = QGridLayout(self._mac_side_body)
+        grid.setContentsMargins(0, 4, 0, 0)
+        grid.setHorizontalSpacing(22)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        self._mac_side_widgets: dict[tuple[str, int], tuple] = {}
+        for col, (side, side_label) in enumerate((("left", "左侧"),
+                                                   ("right", "右侧"))):
+            cap = QLabel(side_label)
+            cap.setObjectName("note")
+            grid.addWidget(cap, 0, col)
+            for i in range(3):
+                slot = km.side_keys(side)[i]
+                row_w = QWidget()
+                row = QHBoxLayout(row_w)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(8)
+                lbl = QLabel("%s %d" % (side_label, i + 1))
+                lbl.setObjectName("setDesc")
+                lbl.setFixedWidth(44)
+                row.addWidget(lbl, 0, Qt.AlignVCenter)
+                sw = self._mk_switch(bool(slot.get("enabled", True)))
+                sw.setToolTip("是否在 MAC 全屏触控板显示该侧键")
+                sw.toggled.connect(
+                    lambda checked, s=side, idx=i:
+                    self._on_mac_side_changed(s, idx, enabled=bool(checked)))
+                row.addWidget(sw, 0, Qt.AlignVCenter)
+                cb = QComboBox()
+                for key, label in SIDE_KEY_ACTIONS:
+                    cb.addItem(label, key)
+                idx_action = cb.findData(slot.get("action") or "home")
+                cb.setCurrentIndex(idx_action if idx_action >= 0 else 0)
+                cb.setFixedWidth(124)
+                cb.currentIndexChanged.connect(
+                    lambda _i, s=side, idx=i, box=cb:
+                    self._on_mac_side_changed(s, idx,
+                                              action=box.currentData()))
+                row.addWidget(cb, 1)
+                self._mac_side_widgets[(side, i)] = (sw, cb)
+                grid.addWidget(row_w, i + 1, col)
+        outer.addWidget(self._mac_side_body)
+        self._mac_side_body.setVisible(bool(km.show_mac_side_keys))
+        return panel
+
+    def _on_mac_side_toggle(self, checked: bool) -> None:
+        get_keymap().set_show_mac_side_keys(bool(checked))
+        if hasattr(self, "_mac_side_body"):
+            self._mac_side_body.setVisible(bool(checked))
+        self._append_log("MAC 侧键自定义已%s" % ("显示" if checked else "隐藏"))
+
+    def _on_mac_side_changed(self, side: str, index: int,
+                             enabled: bool | None = None,
+                             action: str | None = None) -> None:
+        get_keymap().set_side_key(side, index, enabled=enabled, action=action)
+        self._push_keymap_now()
+        side_label = "左" if side == "left" else "右"
+        self._append_log("MAC 侧键 %s侧 %d 已更新" % (side_label, index + 1))
+
+    def _refresh_mac_side_widgets(self) -> None:
+        widgets = getattr(self, "_mac_side_widgets", None)
+        if not widgets:
+            return
+        km = get_keymap()
+        for (side, i), (sw, cb) in widgets.items():
+            slot = km.side_keys(side)[i]
+            sw.blockSignals(True)
+            sw.setChecked(bool(slot.get("enabled", True)))
+            sw.blockSignals(False)
+            cb.blockSignals(True)
+            idx = cb.findData(slot.get("action") or "home")
+            cb.setCurrentIndex(idx if idx >= 0 else 0)
+            cb.blockSignals(False)
+        if hasattr(self, "chk_mac_side"):
+            self.chk_mac_side.blockSignals(True)
+            self.chk_mac_side.setChecked(bool(km.show_mac_side_keys))
+            self.chk_mac_side.blockSignals(False)
+        if hasattr(self, "_mac_side_body"):
+            self._mac_side_body.setVisible(bool(km.show_mac_side_keys))
+
+    def _push_keymap_now(self) -> None:
+        """映射变更后立即下发给手机，让键面名称同步刷新。"""
+        rt = self.runtime
+        if rt is None:
+            return
+        try:
+            rt.push_keymap_now()
+        except Exception:
+            pass
+
     def _capture_key(self, button: str, press: str) -> None:
         name = self._button_names.get(button, button)
         press_label = dict(PRESSES).get(press, press)
@@ -2198,11 +2609,13 @@ class MainWindow(QWidget):
         if dlg.exec_() == QDialog.Accepted and dlg.vks:
             get_keymap().set(button, press, dlg.vks)
             self._refresh_keys()
+            self._push_keymap_now()
             self._append_log("已保存 · %s · %s" % (name, press_label))
 
     def _clear_key(self, button: str, press: str) -> None:
         get_keymap().set(button, press, [])
         self._refresh_keys()
+        self._push_keymap_now()
         name = self._button_names.get(button, button)
         self._append_log("已清除 · %s · %s"
                          % (name, dict(PRESSES).get(press, press)))
@@ -2210,14 +2623,18 @@ class MainWindow(QWidget):
     def _reset_current_key(self) -> None:
         get_keymap().reset(self._current_key)
         self._refresh_keys()
+        self._push_keymap_now()
         self._append_log("已恢复该键默认 · %s"
                          % self._button_names.get(self._current_key,
                                                   self._current_key))
 
     def _reset_all_keys(self) -> None:
-        get_keymap().reset_all()
+        km = get_keymap()
+        km.reset_all()
+        km.reset_side_keys()
         self._refresh_keys()
-        self._append_log("按键映射已全部恢复默认")
+        self._push_keymap_now()
+        self._append_log("按键映射与 MAC 侧键已全部恢复默认")
 
     def _import_keys(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2232,6 +2649,7 @@ class MainWindow(QWidget):
         ok = get_keymap().import_data(data)
         self._refresh_keys()
         if ok:
+            self._push_keymap_now()
             QMessageBox.information(self, "导入按键配置", "配置已导入并生效。")
         else:
             QMessageBox.warning(self, "导入按键配置", "配置格式不正确，未导入。")
@@ -2252,48 +2670,138 @@ class MainWindow(QWidget):
         self._append_log("按键配置已导出：%s" % self._elide(path, 60))
 
     def _detect_key(self) -> None:
-        QMessageBox.information(
-            self, "检测按键",
-            "请按一下手机上的按键。\n收到的动作会显示在「运行日志」页里。")
-        self._go_page(LOG_PAGE)
+        self._detecting = True
+        if hasattr(self, "lbl_detect"):
+            self.lbl_detect.setText(
+                "等待按键… 请按一下手机上的按键（发送后立即显示，不需要跳转页面）")
+        self._status("正在等待手机按键…")
 
-    # ------------------------------------------------------------ 页面 3：语音
+    # ------------------------------------------------------------ 触控 / 飞鼠一级页
+    def _touch_page(self) -> QWidget:
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(20, 18, 20, 26)
+        lay.setSpacing(0)
+        lay.addWidget(self._touchpad_panel())
+        lay.addStretch(1)
+        return self._scroll(content)
+
+    def _airmouse_page(self) -> QWidget:
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(20, 18, 20, 26)
+        lay.setSpacing(0)
+        lay.addWidget(self._airmouse_panel())
+        lay.addStretch(1)
+        return self._scroll(content)
+
+    # ------------------------------------------------------------ 页面 5：语音（原页面 3）
     def _voice_page(self) -> QWidget:
         content = QWidget()
         lay = QVBoxLayout(content)
         lay.setContentsMargins(20, 18, 20, 26)
         lay.setSpacing(0)
 
+        # 语音页只保留识别设置与加密识别记录
         for index, builder in enumerate((
-                self._engine_panel, self._touchpad_panel,
-                self._airmouse_panel, self._external_panel,
-                self._result_panel)):
+                self._engine_panel, self._result_panel)):
             if index:
                 lay.addSpacing(12)
             lay.addWidget(builder())
         lay.addStretch(1)
         return self._scroll(content)
 
+    # ------------------------------------------------------------ 页面 6：设置（二级页签）
+    def _settings_page(self) -> QWidget:
+        """设置页：顶部二级页签（通用 / 外部程序 / Debug 仅配置文件打开时显示）。"""
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(20, 18, 20, 26)
+        lay.setSpacing(0)
+
+        tab_defs = [("通用", "general"), ("外部程序", "external")]
+        panels = [self._general_card(), self._external_panel()]
+        if self._debug_visible:
+            tab_defs.append(("Debug", "debug"))
+            panels.append(self._debug_panel())
+
+        self._settings_tabs = ChoiceBox(tab_defs, segmented=True)
+        self._settings_tabs.setToolTip("选择要调整的设置分类")
+        self._settings_tab_keys = [key for _label, key in tab_defs]
+        self._debug_tab_index = (self._settings_tab_keys.index("debug")
+                                 if "debug" in self._settings_tab_keys else -1)
+        self._settings_tabs.on_change = self._on_settings_tab
+        self._settings_tabs.set_value("general")
+        lay.addWidget(self._settings_tabs, 0, Qt.AlignLeft)
+
+        gap = QWidget()
+        gap.setFixedHeight(12)
+        lay.addWidget(gap)
+
+        self._settings_stack = QStackedWidget()
+        self._settings_stack.setObjectName("settingsStack")
+        for panel in panels:
+            holder = QWidget()
+            holder_lay = QVBoxLayout(holder)
+            holder_lay.setContentsMargins(0, 0, 0, 0)
+            holder_lay.setSpacing(0)
+            holder_lay.addWidget(panel)
+            holder_lay.addStretch(1)
+            self._settings_stack.addWidget(holder)
+        lay.addWidget(self._settings_stack)
+        lay.addStretch(1)
+        return self._scroll(content)
+
+    def _on_settings_tab(self, value: str) -> None:
+        keys = getattr(self, "_settings_tab_keys", [])
+        if value not in keys or not hasattr(self, "_settings_stack"):
+            return
+        index = keys.index(value)
+        self._settings_stack.setCurrentIndex(index)
+        if hasattr(self, "_settings_tabs"):
+            self._settings_tabs.set_value(value)
+        if value == "debug":
+            self._refresh_phone_debug_view()
+
     def _engine_panel(self) -> QWidget:
         panel, lay = self._panel()
         head, _title = self._panel_header("识别设置")
+        btn_manage = self._btn("编辑引擎…", "btnSm")
+        btn_manage.setToolTip(
+            "编辑内置豆包 API 等引擎（协议/地址/密钥/模型），或新增标准 API / MCP / 本地引擎")
+        btn_manage.clicked.connect(self._open_engine_manager)
+        head.addWidget(btn_manage, 0, Qt.AlignVCenter)
         lay.addLayout(head)
 
         self.cb_engine = QComboBox()
-        for label, key in ENGINES:
+        for label, key in engine_choices():
             self.cb_engine.addItem(label, key)
-        self.cb_engine.setToolTip("决定语音识别走哪个服务")
+        saved_engine = self._prefs.get("engine") or "doubao_api"
+        idx = self.cb_engine.findData(saved_engine)
+        if idx >= 0:
+            self.cb_engine.setCurrentIndex(idx)
+        self.cb_engine.setToolTip("决定语音识别走哪个服务；可点右上角管理自定义引擎")
         self.cb_engine.currentIndexChanged.connect(self._apply_engine)
 
         self.cb_lang = QComboBox()
         for label, key in LANGUAGES:
             self.cb_lang.addItem(label, key)
-        self.cb_lang.setToolTip("影响识别准确率与标点")
+        lang_idx = self.cb_lang.findData(self._prefs.get("lang") or "mix")
+        if lang_idx >= 0:
+            self.cb_lang.setCurrentIndex(lang_idx)
+        self.cb_lang.setToolTip("影响识别准确率与标点；默认中英混合")
+        self.cb_lang.currentIndexChanged.connect(self._on_voice_pref_changed)
 
         self.cb_inject_mode = QComboBox()
         for label, key in INJECT_MODES:
             self.cb_inject_mode.addItem(label, key)
-        self.cb_inject_mode.setToolTip("识别结果如何送到当前窗口")
+        inj_idx = self.cb_inject_mode.findData(
+            self._prefs.get("injectMode") or "type")
+        if inj_idx >= 0:
+            self.cb_inject_mode.setCurrentIndex(inj_idx)
+        self.cb_inject_mode.setToolTip(
+            "逐字注入：按字符逐个输入，兼容性更好；剪贴板粘贴：整段粘贴，速度更快")
+        self.cb_inject_mode.currentIndexChanged.connect(self._on_voice_pref_changed)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -2313,12 +2821,46 @@ class MainWindow(QWidget):
         lay.addSpacing(4)
 
         self.chk_inject = self._mk_switch(True)
-        self.chk_inject.setToolTip("关闭后只显示识别结果，不输入到电脑")
+        self.chk_inject.setToolTip("关闭后只加密记录识别结果，不输入到电脑")
         lay.addWidget(self._set_cell("自动输入", "识别完成后输入到光标处",
                                      self.chk_inject, line=False,
                                      pad=(0, 0, 0, 4)))
         lay.setContentsMargins(16, 16, 16, 10)
         return panel
+
+    def _open_engine_manager(self) -> None:
+        current = (self.cb_engine.currentData()
+                   if hasattr(self, "cb_engine") else "doubao_api")
+        dlg = EngineDialog(self, select_engine=current)
+        dlg.exec_()
+        self._reload_engine_choices()
+        if self.runtime is not None:
+            self.runtime.engine = (self.cb_engine.currentData()
+                                   if hasattr(self, "cb_engine")
+                                   else "doubao_api")
+
+    def _reload_engine_choices(self, keep: str | None = None) -> None:
+        if not hasattr(self, "cb_engine"):
+            return
+        current = keep or self.cb_engine.currentData() or "doubao_api"
+        self.cb_engine.blockSignals(True)
+        self.cb_engine.clear()
+        for label, key in engine_choices():
+            self.cb_engine.addItem(label, key)
+        idx = self.cb_engine.findData(current)
+        self.cb_engine.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cb_engine.blockSignals(False)
+        self._apply_engine(self.cb_engine.currentIndex())
+
+    def _on_voice_pref_changed(self, *_args) -> None:
+        if hasattr(self, "cb_lang"):
+            self._save_prefs()
+        rt = self.runtime
+        if rt is not None:
+            if hasattr(self, "cb_lang"):
+                rt.lang = self.cb_lang.currentData() or "mix"
+            if hasattr(self, "cb_inject_mode"):
+                rt.inject_mode = self.cb_inject_mode.currentData() or "type"
 
     def _touchpad_panel(self) -> QWidget:
         """与手机端「手势与指针」一一对应，按设备保存并下发。"""
@@ -2381,7 +2923,8 @@ class MainWindow(QWidget):
                                       pad=(16, 13, 0, 13)), 0, 1)
 
         self.cb_touch_three = QComboBox()
-        for label, val in (("关闭", "off"), ("中键", "middle")):
+        for label, val in (("关闭", "off"), ("中键", "middle"),
+                           ("查词", "lookup")):
             self.cb_touch_three.addItem(label, val)
         self.cb_touch_three.setCurrentIndex(
             max(0, self.cb_touch_three.findData(cfg["threeFingerClick"])))
@@ -2645,21 +3188,360 @@ class MainWindow(QWidget):
         lay.setContentsMargins(16, 16, 16, 8)
         return panel
 
-    def _result_panel(self) -> QWidget:
+    def _debug_panel(self) -> QWidget:
+        """Debug 二级页：仅当 Debug 功能可见时构建（ui.json show_debug / --debug）。"""
         panel, lay = self._panel()
-        head, _title = self._panel_header("识别结果")
-        self.lbl_live = QLabel("实时结果")
+        head, _title = self._panel_header("Debug 与日志管理")
+        lay.addLayout(head)
+
+        self.chk_debug = self._mk_switch(bool(self._prefs.get("debug", False)))
+        self.chk_debug.setToolTip("默认关闭；打开后记录 DEBUG 级详细诊断日志")
+        self.chk_debug.toggled.connect(self._on_debug_toggled)
+        lay.addWidget(self._set_cell(
+            "Debug 模式", "默认关闭；打开后记录 DEBUG 详细日志并接收手机转发的调试日志",
+            self.chk_debug, line=False, badge="开发调试"))
+
+        lay.addLayout(self._sect("日志等级与后台记录"))
+
+        self.cb_log_level = QComboBox()
+        for label, key in LOG_LEVEL_OPTIONS:
+            self.cb_log_level.addItem(label, key)
+        lvl_idx = self.cb_log_level.findData(self._log_level_name)
+        self.cb_log_level.setCurrentIndex(lvl_idx if lvl_idx >= 0 else 1)
+        self.cb_log_level.setFixedWidth(150)
+        self.cb_log_level.setToolTip(
+            "日志按 [DEBUG]/[INFO]/[WARN]/[ERROR] 分类记录；低于该等级的日志不落盘")
+        self.cb_log_level.currentIndexChanged.connect(self._on_log_level_changed)
+        lay.addWidget(self._set_cell(
+            "日志记录等级", "Debug 模式打开时固定记录全部 DEBUG，关闭时按此等级过滤",
+            self.cb_log_level))
+
+        self.chk_diag = self._mk_switch(bool(self._prefs.get("diag", False)))
+        self.chk_diag.setToolTip("写入 %s" % (LOG_DIR / "diag.log"))
+        self.chk_diag.toggled.connect(self._save_prefs)
+        lay.addWidget(self._set_cell(
+            "诊断日志", "记录连接、按键与语音排查信息到本地 diag.log",
+            self.chk_diag))
+
+        self.cb_log_days = QComboBox()
+        try:
+            days_current = int(self._prefs.get("logDays", 30) or 0)
+        except (TypeError, ValueError):
+            days_current = 30
+        for label, val in LOG_RETENTION_OPTIONS:
+            self.cb_log_days.addItem(label, val)
+        idx = self.cb_log_days.findData(days_current)
+        self.cb_log_days.setCurrentIndex(idx if idx >= 0 else 1)
+        self.cb_log_days.setFixedWidth(130)
+        self.cb_log_days.setToolTip("后台定期清理超过保留期的日志行")
+        self.cb_log_days.currentIndexChanged.connect(self._on_log_days_changed)
+        lay.addWidget(self._set_cell(
+            "日志保留期", "启动时与每 6 小时自动清理过期的日志行",
+            self.cb_log_days, line=False))
+
+        lay.addSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        btn_clean = self._btn("立即清理过期日志", "btnSm")
+        btn_clean.clicked.connect(self._prune_logs)
+        row.addWidget(btn_clean)
+        btn_export = self._btn("导出 Debug 日志", "btnSm")
+        btn_export.clicked.connect(lambda: self._export_log(debug=True))
+        row.addWidget(btn_export)
+        btn_dir = self._btn("打开日志目录", "btnSm")
+        btn_dir.clicked.connect(self._open_log_dir)
+        row.addWidget(btn_dir)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        lay.addLayout(self._sect("手机调试日志（App 转发）"))
+        self.lbl_phone_debug = QLabel("共 0 条 · 等待 App 开启「转发调试日志到电脑」")
+        self.lbl_phone_debug.setObjectName("note")
+        self.lbl_phone_debug.setWordWrap(True)
+        lay.addWidget(self.lbl_phone_debug)
+        lay.addSpacing(6)
+        self.txt_phone_debug = QPlainTextEdit()
+        self.txt_phone_debug.setObjectName("logView")
+        self.txt_phone_debug.setReadOnly(True)
+        self.txt_phone_debug.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.txt_phone_debug.setFont(QFont("Consolas", 10))
+        self.txt_phone_debug.setMinimumHeight(150)
+        self.txt_phone_debug.setMaximumHeight(240)
+        self.txt_phone_debug.setPlaceholderText(
+            "在 App「设置 → 调试」中打开「转发调试日志到电脑」，日志会显示在这里")
+        lay.addWidget(self.txt_phone_debug)
+        lay.addSpacing(6)
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        btn_pd_refresh = self._btn("刷新", "btnSm")
+        btn_pd_refresh.clicked.connect(self._refresh_phone_debug_view)
+        row2.addWidget(btn_pd_refresh)
+        btn_pd_clear = self._btn("清空手机调试日志", "btnSm")
+        btn_pd_clear.clicked.connect(self._clear_phone_debug)
+        row2.addWidget(btn_pd_clear)
+        row2.addStretch(1)
+        lbl_file = QLabel("文件：%s" % (LOG_DIR / "phone_debug.log"))
+        lbl_file.setObjectName("note")
+        row2.addWidget(lbl_file)
+        lay.addLayout(row2)
+
+        lay.addSpacing(10)
+        hint = QLabel(
+            "正式版默认隐藏 Debug 页签：在配置文件 %s 中加入 \"show_debug\": true "
+            "后重新启动程序即可打开。" % (LOG_DIR / "ui.json"))
+        hint.setObjectName("note")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        lay.setContentsMargins(16, 16, 16, 12)
+        return panel
+
+    def _result_panel(self) -> QWidget:
+        """识别记录：后台加密保存，这里按需搜索 / 查看 / 导出 / 删除。"""
+        panel, lay = self._panel()
+        head, _title = self._panel_header("识别记录")
+        self.lbl_live = QLabel(
+            "加密保存在本机 · 记录功能已开启" if self._transcript_enabled
+            else "加密保存在本机 · 记录功能已关闭")
         self.lbl_live.setObjectName("note")
         head.addWidget(self.lbl_live, 0, Qt.AlignVCenter)
         lay.addLayout(head)
 
-        self.txt_result = QPlainTextEdit()
-        self.txt_result.setReadOnly(True)
-        self.txt_result.setMinimumHeight(88)
-        self.txt_result.setMaximumBlockCount(200)
-        self.txt_result.setPlaceholderText("等待语音…")
-        lay.addWidget(self.txt_result)
+        self.chk_recording = self._mk_switch(self._transcript_enabled)
+        self.chk_recording.setToolTip(
+            "默认关闭；开启后才把识别结果加密保存在本机，界面仍不实时展示")
+        self.chk_recording.toggled.connect(self._on_transcript_toggled)
+        lay.addWidget(self._set_cell(
+            "保存识别记录", "默认关闭；开启后识别结果仅在后台加密保存，可搜索/导出/删除",
+            self.chk_recording, line=False, pad=(0, 0, 0, 6)))
+
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        self.ed_rec_search = QLineEdit()
+        self.ed_rec_search.setPlaceholderText("搜索识别记录（内容 / 引擎 / 注入方式）")
+        self.ed_rec_search.setClearButtonEnabled(True)
+        self.ed_rec_search.textChanged.connect(self._on_rec_search_changed)
+        tools.addWidget(self.ed_rec_search, 1)
+
+        btn_refresh = self._btn("刷新", "btnSm")
+        btn_refresh.setToolTip("重新读取并解密本机识别记录")
+        btn_refresh.clicked.connect(self._refresh_transcript_view)
+        tools.addWidget(btn_refresh)
+
+        btn_export = self._btn("导出", "btnSm")
+        btn_export.setToolTip("把当前筛选结果导出为文本文件")
+        btn_export.clicked.connect(self._export_transcripts)
+        tools.addWidget(btn_export)
+
+        btn_del = self._btn("删除所选", "btnSm")
+        btn_del.clicked.connect(self._delete_selected_transcripts)
+        tools.addWidget(btn_del)
+
+        btn_clear = self._btn("清空", "btnSm")
+        btn_clear.clicked.connect(self._clear_transcripts)
+        tools.addWidget(btn_clear)
+        lay.addLayout(tools)
+        lay.addSpacing(8)
+
+        self.tbl_transcripts = QTableWidget(0, 4)
+        self.tbl_transcripts.setHorizontalHeaderLabels(
+            ["时间", "引擎", "方式", "识别内容"])
+        self.tbl_transcripts.verticalHeader().setVisible(False)
+        self.tbl_transcripts.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_transcripts.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tbl_transcripts.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_transcripts.setMinimumHeight(170)
+        self.tbl_transcripts.setMaximumHeight(320)
+        header = self.tbl_transcripts.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.tbl_transcripts.setColumnWidth(0, 136)
+        self.tbl_transcripts.setColumnWidth(1, 112)
+        self.tbl_transcripts.setColumnWidth(2, 82)
+        self.tbl_transcripts.cellDoubleClicked.connect(self._show_transcript_row)
+        lay.addWidget(self.tbl_transcripts)
+
+        self.lbl_rec_footer = QLabel("共 0 条 · 双击查看完整内容 · 识别结果不会实时显示")
+        self.lbl_rec_footer.setObjectName("note")
+        lay.addSpacing(6)
+        lay.addWidget(self.lbl_rec_footer)
         return panel
+
+    # ------------------------------------------------------------ 识别记录操作
+    @staticmethod
+    def _transcript_store():
+        from .transcripts import get_store
+        return get_store()
+
+    def _on_rec_search_changed(self, _text: str) -> None:
+        self._refresh_transcript_view()
+
+    def _on_transcript_toggled(self, checked: bool) -> None:
+        self._transcript_enabled = bool(checked)
+        rt = self.runtime
+        if rt is not None:
+            try:
+                rt.record_transcripts = self._transcript_enabled
+            except Exception:
+                pass
+        self._save_prefs()
+        if hasattr(self, "lbl_live"):
+            self.lbl_live.setText(
+                "加密保存在本机 · 记录功能已开启" if self._transcript_enabled
+                else "加密保存在本机 · 记录功能已关闭")
+        self._refresh_transcript_view()
+        self._append_log("识别记录保存已%s" % (
+            "开启" if self._transcript_enabled else "关闭"))
+
+    def _refresh_transcript_view(self, *_args) -> None:
+        if not hasattr(self, "tbl_transcripts"):
+            return
+        keyword = self.ed_rec_search.text().strip() if hasattr(
+            self, "ed_rec_search") else ""
+        try:
+            store = self._transcript_store()
+            rows = store.search(keyword) if keyword else store.load()
+            total = len(store.load())
+        except Exception:
+            rows, total = [], 0
+        rows = list(reversed(rows))
+        shown = rows[:500]
+        self._rec_rows = shown
+        self.tbl_transcripts.setRowCount(len(shown))
+        for r, row in enumerate(shown):
+            try:
+                ts = time.strftime("%Y-%m-%d %H:%M:%S",
+                                   time.localtime(float(row.get("ts") or 0)))
+            except Exception:
+                ts = ""
+            values = [ts, str(row.get("engine") or "—"),
+                      str(row.get("how") or "—"), str(row.get("text") or "")]
+            for c, val in enumerate(values):
+                item = QTableWidgetItem(val)
+                if c == 3:
+                    item.setToolTip(val)
+                self.tbl_transcripts.setItem(r, c, item)
+        if hasattr(self, "lbl_rec_footer"):
+            state = ("保存已开启" if self._transcript_enabled
+                     else "保存已关闭 · 不再记录新识别结果")
+            self.lbl_rec_footer.setText(
+                "显示 %d / 共 %d 条 · %s · 双击查看完整内容 · 不实时显示"
+                % (len(shown), total, state))
+        if hasattr(self, "lbl_live"):
+            self.lbl_live.setText("加密保存在本机 · 共 %d 条" % total)
+
+    def _show_transcript_row(self, row_index: int, _col: int = 0) -> None:
+        if row_index < 0 or row_index >= len(self._rec_rows):
+            return
+        row = self._rec_rows[row_index]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("识别记录详情")
+        dlg.resize(560, 300)
+        lay = QVBoxLayout(dlg)
+        try:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S",
+                               time.localtime(float(row.get("ts") or 0)))
+        except Exception:
+            ts = ""
+        meta = QLabel("%s · %s · %s" % (
+            ts, row.get("engine") or "—", row.get("how") or "—"))
+        meta.setObjectName("note")
+        lay.addWidget(meta)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(str(row.get("text") or ""))
+        lay.addWidget(view, 1)
+        row_btns = QHBoxLayout()
+        btn_copy = self._btn("复制", "btnSm")
+        btn_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(str(row.get("text") or "")))
+        row_btns.addWidget(btn_copy)
+        row_btns.addStretch(1)
+        btn_close = self._btn("关闭", "btnSm")
+        btn_close.clicked.connect(dlg.accept)
+        row_btns.addWidget(btn_close)
+        lay.addLayout(row_btns)
+        dlg.exec_()
+
+    def _selected_transcript_ids(self) -> list[str]:
+        if not hasattr(self, "tbl_transcripts"):
+            return []
+        rows = self.tbl_transcripts.selectionModel().selectedRows()
+        ids: list[str] = []
+        for index in rows:
+            r = index.row()
+            if 0 <= r < len(self._rec_rows):
+                ids.append(str(self._rec_rows[r].get("id") or ""))
+        return [i for i in ids if i]
+
+    def _delete_selected_transcripts(self) -> None:
+        ids = self._selected_transcript_ids()
+        if not ids:
+            QMessageBox.information(self, "删除识别记录", "请先在表格中选中要删除的记录。")
+            return
+        if QMessageBox.question(
+                self, "删除识别记录",
+                "确定删除选中的 %d 条识别记录吗？此操作不可恢复。" % len(ids)
+        ) != QMessageBox.Yes:
+            return
+        try:
+            removed = self._transcript_store().delete(ids)
+        except Exception as exc:
+            QMessageBox.warning(self, "删除失败", repr(exc))
+            return
+        self._refresh_transcript_view()
+        self._append_log("已删除 %d 条识别记录" % removed)
+
+    def _clear_transcripts(self) -> None:
+        try:
+            total = len(self._transcript_store().load())
+        except Exception:
+            total = 0
+        if total == 0:
+            return
+        if QMessageBox.question(
+                self, "清空识别记录",
+                "确定清空全部 %d 条加密识别记录吗？此操作不可恢复。" % total
+        ) != QMessageBox.Yes:
+            return
+        try:
+            removed = self._transcript_store().clear()
+        except Exception as exc:
+            QMessageBox.warning(self, "清空失败", repr(exc))
+            return
+        self._refresh_transcript_view()
+        self._append_log("已清空 %d 条识别记录" % removed)
+
+    def _export_transcripts(self) -> None:
+        keyword = self.ed_rec_search.text().strip() if hasattr(
+            self, "ed_rec_search") else ""
+        try:
+            store = self._transcript_store()
+            rows = store.search(keyword) if keyword else store.load()
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", repr(exc))
+            return
+        if not rows:
+            QMessageBox.information(self, "导出识别记录", "当前没有可导出的记录。")
+            return
+        default = "szvoxtap-transcripts-%s.txt" % time.strftime("%Y%m%d-%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出识别记录", default, "文本文件 (*.txt)")
+        if not path:
+            return
+        try:
+            text = store.export_text(rows)
+            if keyword:
+                text = "筛选关键字：%s\n%s" % (keyword, text)
+            Path(path).write_text(text, encoding="utf-8")
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", "写入文件出错：\n%r" % exc)
+            return
+        self._append_log("识别记录已导出（%d 条，明文，请妥善保管）" % len(rows))
+        QMessageBox.information(
+            self, "导出识别记录",
+            "已导出 %d 条记录（明文文本，请妥善保管）。" % len(rows))
 
     # ------------------------------------------------------------ 页面 4：日志
     def _log_page(self) -> QWidget:
@@ -2676,10 +3558,20 @@ class MainWindow(QWidget):
 
         head = QHBoxLayout()
         head.setContentsMargins(0, 13, 0, 9)
+        head.setSpacing(10)
         cap = QLabel("日志")
         cap.setObjectName("panelTitle")
         head.addWidget(cap, 0, Qt.AlignVCenter)
+        self.lbl_log_state = QLabel(
+            "日志记录已开启" if self._log_enabled else "日志记录已关闭")
+        self.lbl_log_state.setObjectName("note")
+        head.addWidget(self.lbl_log_state, 0, Qt.AlignVCenter)
         head.addStretch(1)
+        self.chk_log_enabled = self._mk_switch(self._log_enabled)
+        self.chk_log_enabled.setToolTip(
+            "默认关闭；打开后才记录日志到缓冲与本地文件")
+        self.chk_log_enabled.toggled.connect(self._on_log_enabled_toggled)
+        head.addWidget(self.chk_log_enabled, 0, Qt.AlignVCenter)
         c.addLayout(head)
 
         tools = QHBoxLayout()
@@ -2692,6 +3584,16 @@ class MainWindow(QWidget):
         self.ed_log_search.textChanged.connect(self._refresh_log_view)
         tools.addWidget(self.ed_log_search, 1)
 
+        self.cb_log_level_filter = QComboBox()
+        self.cb_log_level_filter.addItem("全部等级", "")
+        for label, key in LOG_LEVEL_OPTIONS:
+            short = "DEBUG" if key == "DEBUG" else key
+            self.cb_log_level_filter.addItem(short, key)
+        self.cb_log_level_filter.setFixedWidth(100)
+        self.cb_log_level_filter.setToolTip("按日志等级筛选（Debug 页可设置记录等级）")
+        self.cb_log_level_filter.currentIndexChanged.connect(self._refresh_log_view)
+        tools.addWidget(self.cb_log_level_filter)
+
         self.cb_log_count = QComboBox()
         for count in LOG_COUNTS:
             self.cb_log_count.addItem("%d 条" % count, count)
@@ -2701,12 +3603,17 @@ class MainWindow(QWidget):
         tools.addWidget(self.cb_log_count)
         tools.addStretch(1)
 
+        btn_refresh = self._btn("刷新", "btnSm")
+        btn_refresh.setToolTip("本页不实时刷新；点此读取最新日志")
+        btn_refresh.clicked.connect(lambda: self._refresh_log_view())
+        tools.addWidget(btn_refresh)
+
         btn_clear = self._btn("清空", "btnSm")
         btn_clear.clicked.connect(self._clear_log)
         tools.addWidget(btn_clear)
 
         btn_export = self._btn("导出", "btnSm")
-        btn_export.clicked.connect(self._export_log)
+        btn_export.clicked.connect(lambda: self._export_log(debug=False))
         tools.addWidget(btn_export)
         c.addLayout(tools)
         c.addSpacing(10)
@@ -2726,41 +3633,20 @@ class MainWindow(QWidget):
         c.addSpacing(7)
         c.addWidget(self.lbl_log_footer)
 
-        # ---------------- 诊断日志（原型：分隔线 + 两个文字链 + 开关）
+        # ---------------- 日志管理已移到「设置 → Debug」；这里只做提示
         sep = QFrame()
         sep.setObjectName("cellLine")
         sep.setFixedHeight(1)
         c.addSpacing(12)
         c.addWidget(sep)
 
-        diag = QWidget()
-        diag_lay = QHBoxLayout(diag)
-        diag_lay.setContentsMargins(0, 13, 0, 0)
-        diag_lay.setSpacing(10)
-
-        text_col = QVBoxLayout()
-        text_col.setSpacing(1)
-        diag_title = QLabel("诊断日志")
-        diag_title.setObjectName("setTitle")
-        text_col.addWidget(diag_title)
-        diag_desc = QLabel("记录按键与语音排查信息，本地保存")
-        diag_desc.setObjectName("setDesc")
-        text_col.addWidget(diag_desc)
-        diag_lay.addLayout(text_col, 1)
-
-        btn_help = self._btn("查看帮助 ↗", "btnLink")
-        btn_help.clicked.connect(self._open_help)
-        diag_lay.addWidget(btn_help, 0, Qt.AlignVCenter)
-
-        btn_dir = self._btn("打开日志位置", "btnLink")
-        btn_dir.clicked.connect(self._open_log_dir)
-        diag_lay.addWidget(btn_dir, 0, Qt.AlignVCenter)
-
-        self.chk_diag = self._mk_switch(bool(self._prefs.get("diag")))
-        self.chk_diag.setToolTip("写入 %s" % (LOG_DIR / "diag.log"))
-        self.chk_diag.toggled.connect(self._save_prefs)
-        diag_lay.addWidget(self.chk_diag, 0, Qt.AlignVCenter)
-        c.addWidget(diag)
+        self.hint_log = QLabel(
+            "日志在后台写入文件，本页不实时刷新（进入本页或点「刷新」时读取）。"
+            "诊断日志开关、日志等级、保留期清理与 Debug 导出在「设置 → Debug」中管理。")
+        self.hint_log.setObjectName("note")
+        self.hint_log.setWordWrap(True)
+        c.addSpacing(10)
+        c.addWidget(self.hint_log)
 
         lay.addWidget(panel)
         lay.addStretch(1)
@@ -2804,10 +3690,33 @@ class MainWindow(QWidget):
                                  and self.chk_autostart.isChecked())
         data["hide"] = bool(getattr(self, "chk_hide", None)
                             and self.chk_hide.isChecked())
-        data["diag"] = bool(getattr(self, "chk_diag", None)
-                            and self.chk_diag.isChecked())
+        chk_diag = getattr(self, "chk_diag", None)
+        if chk_diag is not None:
+            data["diag"] = bool(chk_diag.isChecked())
+        chk_debug = getattr(self, "chk_debug", None)
+        if chk_debug is not None:
+            data["debug"] = bool(chk_debug.isChecked())
+        data["channel"] = (self._channel()
+                           if hasattr(self, "seg_channel") else "lan")
         data["edgeDetect"] = bool(getattr(self, "chk_edge", None)
                                   and self.chk_edge.isChecked())
+        if hasattr(self, "cb_engine"):
+            data["engine"] = self.cb_engine.currentData() or "doubao_api"
+        if hasattr(self, "cb_lang"):
+            data["lang"] = self.cb_lang.currentData() or "mix"
+        data["langMigrated"] = True
+        if hasattr(self, "cb_inject_mode"):
+            data["injectMode"] = self.cb_inject_mode.currentData() or "type"
+        if hasattr(self, "cb_log_days"):
+            try:
+                data["logDays"] = int(self.cb_log_days.currentData() or 0)
+            except (TypeError, ValueError):
+                pass
+        data["logEnabled"] = bool(getattr(self, "_log_enabled", False))
+        data["transcriptEnabled"] = bool(getattr(
+            self, "_transcript_enabled", False))
+        data["logLevel"] = normalize_log_level(getattr(
+            self, "_log_level_name", "INFO"))
         self._prefs = data
         save_ui_config(data)
 
@@ -2867,9 +3776,30 @@ class MainWindow(QWidget):
         keyword = ""
         if hasattr(self, "ed_log_search"):
             keyword = self.ed_log_search.text().strip().lower()
-        if not keyword:
-            return list(self._log_lines)
-        return [line for line in self._log_lines if keyword in line.lower()]
+        level = ""
+        if hasattr(self, "cb_log_level_filter"):
+            level = str(self.cb_log_level_filter.currentData() or "")
+        lines = list(self._log_lines)
+        if level:
+            tag = "[%s]" % level
+            lines = [line for line in lines if tag in line]
+        if keyword:
+            lines = [line for line in lines if keyword in line.lower()]
+        return lines
+
+    def _on_log_enabled_toggled(self, checked: bool) -> None:
+        self._log_enabled = bool(checked)
+        self._save_prefs()
+        if hasattr(self, "lbl_log_state"):
+            self.lbl_log_state.setText(
+                "日志记录已开启" if self._log_enabled else "日志记录已关闭")
+        if hasattr(self, "log_view"):
+            self.log_view.setPlaceholderText(
+                "" if self._log_enabled else "日志记录已关闭：打开开关后才记录新日志")
+        if self._log_enabled:
+            self._append_log("日志记录已开启（记录等级 %s）"
+                             % self._effective_log_level(), level="INFO")
+        self._refresh_log_view()
 
     def _refresh_log_view(self, *_args) -> str:
         if not hasattr(self, "log_view"):
@@ -2886,7 +3816,10 @@ class MainWindow(QWidget):
         self.log_view.setPlainText("\n".join(shown))
         bar = self.log_view.verticalScrollBar()
         bar.setValue(bar.maximum())
-        text = "显示 %d / 共 %d 条" % (len(shown), total)
+        if not self._log_enabled:
+            text = "日志记录已关闭 · 打开「记录日志」开关后才开始记录"
+        else:
+            text = "显示 %d / 共 %d 条" % (len(shown), total)
         if hasattr(self, "lbl_log_footer"):
             self.lbl_log_footer.setText(text)
         return text
@@ -2907,15 +3840,48 @@ class MainWindow(QWidget):
         HelpDialog(self).exec_()
 
     def _open_about(self) -> None:
-        QMessageBox.about(
-            self, "关于 szVoxTap",
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("关于 szVoxTap")
+        box.setText(
             "szVoxTap 电脑端 · v%s\n\n"
             "手机遥控 / 按键映射 / 语音输入 / 飞鼠\n"
             "局域网 · USB · 蓝牙 HID" % APP_VERSION)
+        box.setInformativeText("GitHub 仓库：%s" % GITHUB_URL)
+        btn_github = box.addButton("打开 GitHub 仓库", QMessageBox.ActionRole)
+        btn_close = box.addButton("关闭", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_close)
+        box.exec_()
+        if box.clickedButton() == btn_github:
+            self._open_external_url(GITHUB_URL)
+
+    def _open_external_url(self, url: str) -> None:
+        ok = False
+        try:
+            ok = bool(QDesktopServices.openUrl(QUrl(url)))
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                ok = bool(webbrowser.open(url))
+            except Exception:
+                ok = False
+        if ok:
+            self._append_log("已打开链接：%s" % url)
+        else:
+            QMessageBox.warning(
+                self, "打开链接",
+                "打开浏览器失败，请手动访问：\n%s" % url)
 
     def _open_bluetooth(self) -> None:
         try:
-            subprocess.Popen("start ms-settings:bluetooth", shell=True)
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", "ms-settings:bluetooth"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **hidden_subprocess_kwargs(),
+            )
             self._append_log("已打开系统蓝牙设置")
         except Exception as exc:
             QMessageBox.warning(self, "蓝牙设置", "打开系统设置失败：\n%r" % exc)
@@ -2946,15 +3912,58 @@ class MainWindow(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "打开日志位置", "打开目录失败：\n%r" % exc)
 
-    def _export_log(self) -> None:
-        default = "szvoxtap-log-%s.txt" % time.strftime("%Y%m%d-%H%M%S")
+    def _export_log(self, debug: bool = False) -> None:
+        if isinstance(debug, bool) is False:  # 被 clicked(bool) 直接连接时兜底
+            debug = False
+        default = "szvoxtap-%s-%s.txt" % (
+            "debug" if debug else "log", time.strftime("%Y%m%d-%H%M%S"))
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出日志", default, "文本文件 (*.txt)")
+            self, "导出 Debug 日志" if debug else "导出日志", default,
+            "文本文件 (*.txt)")
         if not path:
             return
         try:
-            Path(path).write_text("\n".join(self._filtered_logs()),
-                                  encoding="utf-8")
+            days = (int(self.cb_log_days.currentData() or 0)
+                    if hasattr(self, "cb_log_days") else 0)
+            lines = [
+                "szVoxTap %s  导出时间 %s  调试模式=%s  通道=%s"
+                % (APP_VERSION, time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "开" if getattr(self, "_debug", False) else "关",
+                   {"lan": "网络", "usb": "有线", "bt": "蓝牙"}.get(
+                       self._channel(), self._channel())),
+                "日志目录：%s  日志保留=%s" % (
+                    LOG_DIR, ("%d 天" % days) if days > 0 else "永久"),
+                "=" * 56,
+                "[界面日志缓冲 %d 条]" % len(self._log_lines),
+            ]
+            lines.extend(self._log_lines)
+            for fname in LOG_FILE_NAMES:
+                path_obj = LOG_DIR / fname
+                if path_obj.is_file():
+                    try:
+                        extra = path_obj.read_text(encoding="utf-8",
+                                                   errors="replace")
+                        if extra.strip():
+                            lines.extend(["-" * 56, "[文件 %s]" % path_obj,
+                                          extra.rstrip()])
+                    except OSError:
+                        pass
+            # Debug 导出附带配置文件（便于排查手机按键/参数下发问题）；
+            # 其中的 token / API Key 会打码，避免导出文件泄露凭据。
+            from .logstore import redact_secrets
+            for cfg_name in ("ui.json", "keymap.json", "engines.json"):
+                cfg_path = LOG_DIR / cfg_name
+                if cfg_path.is_file():
+                    try:
+                        text = cfg_path.read_text(encoding="utf-8",
+                                                  errors="replace").strip()
+                        if text:
+                            lines.extend(["-" * 56,
+                                          "[配置 %s]" % cfg_path,
+                                          redact_secrets(text)])
+                    except OSError:
+                        pass
+            Path(path).write_text("\n".join(lines), encoding="utf-8")
         except Exception as exc:
             QMessageBox.warning(self, "导出日志", "写入文件出错：\n%r" % exc)
             return
@@ -2992,20 +4001,57 @@ class MainWindow(QWidget):
         self._append_log("米家语音控制%s%s" % ("已开启" if on else "已关闭", extra))
 
     # ------------------------------------------------------------ 运行时
-    def _append_log(self, msg: str) -> None:
-        line = "%s  %s" % (time.strftime("%H:%M:%S"), msg)
+    @staticmethod
+    def _infer_log_level(msg: str) -> str:
+        text = str(msg or "")
+        lower = text.lower()
+        if any(k in lower for k in ("traceback", "exception", "错误", "异常",
+                                    "failed", "failure")):
+            return "ERROR" if ("错误" in text or "exception" in lower
+                               or "traceback" in lower) else "WARN"
+        if any(k in text for k in ("失败", "警告", "未找到", "无法", "超时")) or "warn" in lower:
+            return "WARN"
+        return "INFO"
+
+    def _append_log(self, msg: str, level: str | None = None) -> None:
+        # 操作反馈（侧栏 tooltip）始终更新；日志缓冲/文件受「记录日志」开关控制
+        self._status(msg)
+        if not self._log_enabled:
+            return
+        lvl = normalize_log_level(level) if level else self._infer_log_level(msg)
+        if LOG_LEVEL_WEIGHT.get(lvl, 20) < self._effective_log_weight():
+            return
+        line = "%s  [%s] %s" % (time.strftime("%H:%M:%S"), lvl, msg)
         self._log_lines.append(line)
         if len(self._log_lines) > LOG_LIMIT:
             del self._log_lines[: len(self._log_lines) - LOG_LIMIT]
-        self._status(msg)
-        if getattr(self, "chk_diag", None) is not None \
-                and self.chk_diag.isChecked():
+        self._write_log_file(line)
+        chk_diag = getattr(self, "chk_diag", None)
+        if chk_diag is not None and chk_diag.isChecked():
             self._write_diag(line)
-        if hasattr(self, "stack") and self.stack.currentIndex() == LOG_PAGE:
-            self._refresh_log_view()
+        # 日志页不做实时刷新（避免每条日志都重绘文本消耗性能），
+        # 进入日志页或手动点「刷新」时再读取。
+
+    def _write_log_file(self, line: str) -> None:
+        """界面日志同步落到 voxtap.log（超过 2MB 轮转为 voxtap.log.1）。"""
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            path = LOG_DIR / "voxtap.log"
+            try:
+                if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
+                    old = LOG_DIR / "voxtap.log.1"
+                    if old.exists():
+                        old.unlink()
+                    path.rename(old)
+            except OSError:
+                pass
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write("%s %s\n" % (time.strftime("%Y-%m-%d"), line))
+        except Exception:
+            pass
 
     def _write_diag(self, line: str) -> None:
-        """「诊断日志」开关打开时把同一份日志落到 %APPDATA%\\szVoxTap\\diag.log。"""
+        """「诊断日志」开关打开时把同一份日志落到用户配置目录的 diag.log。"""
         try:
             LOG_DIR.mkdir(parents=True, exist_ok=True)
             with (LOG_DIR / "diag.log").open("a", encoding="utf-8") as fh:
@@ -3019,21 +4065,84 @@ class MainWindow(QWidget):
         else:
             self._stop()
 
+    @staticmethod
+    def _clear_runtime_callbacks(rt) -> None:
+        for attr in ("on_log", "on_status", "on_stats", "on_text", "on_partial",
+                     "on_input", "on_debug"):
+            try:
+                setattr(rt, attr, None)
+            except Exception:
+                pass
+
     def _start(self) -> None:
         if self._closing or self.runtime is not None:
             return
+        channel = self._channel()
+        channel_label = {"lan": "网络", "usb": "有线",
+                         "bt": "蓝牙"}.get(channel, "网络")
         rt = ServerRuntime(port=self.sp_port.value(),
                            engine=self.cb_engine.currentData(),
-                           inject=self.chk_inject.isChecked())
+                           inject=self.chk_inject.isChecked(),
+                           channel=channel,
+                           lang=(self.cb_lang.currentData()
+                                 if hasattr(self, "cb_lang") else "mix"),
+                           inject_mode=(self.cb_inject_mode.currentData()
+                                        if hasattr(self, "cb_inject_mode")
+                                        else "type"),
+                           record_transcripts=getattr(
+                               self, "_transcript_enabled", False))
         rt.on_log = self.bridge.log.emit
-        rt.on_status = self.bridge.status.emit
+
+        def push_status(snap, _rt=rt):
+            # 带运行时标识：旧实例延迟送达的状态不能覆盖/关停新实例
+            try:
+                data = dict(snap)
+                data["_rid"] = id(_rt)
+                self.bridge.status.emit(data)
+            except Exception:
+                pass
+
+        rt.on_status = push_status
         rt.on_stats = self.bridge.stats.emit
         rt.on_text = self.bridge.text.emit
         rt.on_partial = self.bridge.partial.emit
+        rt.on_input = self.bridge.input.emit
+        rt.on_debug = self.bridge.phone_debug.emit
         self.runtime = rt
+        self._start_ts = None
+        self.lbl_state.setText("启动中…")
+        self.lbl_state.setToolTip("")
+        self.btn_start.setText("启动中…")
+        self.btn_start.setEnabled(False)
+        if hasattr(self, "btn_service"):
+            self.btn_service.setEnabled(False)
+        QApplication.processEvents()
+
         rt.start_thread()
+        if rt.error or not rt.listening:
+            err = rt.error or "服务启动超时（端口可能被占用）"
+            self._append_log("服务启动失败：%s" % err)
+            self._clear_runtime_callbacks(rt)
+            try:
+                rt.stop_and_wait(1.0)
+            except Exception:
+                pass
+            self.runtime = None
+            self.btn_start.setEnabled(True)
+            self.btn_start.setText("启动服务")
+            self.btn_start.setObjectName("btnPrimary")
+            _repolish(self.btn_start)
+            if hasattr(self, "btn_service"):
+                self.btn_service.setEnabled(True)
+                self.btn_service.setText("启动服务")
+            self._set_offline()
+            self.lbl_state.setText("启动失败")
+            self.lbl_state.setToolTip(err)
+            self._paint_dot(self.dot_run, "#F87171")
+            return
 
         self._start_ts = time.time()
+        self.btn_start.setEnabled(True)
         self.btn_start.setText("停止服务")
         self.btn_start.setObjectName("btnDanger")
         _repolish(self.btn_start)
@@ -3041,12 +4150,22 @@ class MainWindow(QWidget):
         self.cb_engine.setEnabled(False)
         self.chk_inject.setEnabled(False)
         if hasattr(self, "btn_service"):
+            self.btn_service.setEnabled(True)
             self.btn_service.setText("关闭服务")
+        self._append_log("遥控器服务已启动（当前通道：%s）" % channel_label)
+        self._refresh_channel_view()
 
     def _stop(self) -> None:
-        if self.runtime is not None:
-            self.runtime.stop()
-            self.runtime = None
+        rt = self.runtime
+        self.runtime = None
+        if rt is not None:
+            self._clear_runtime_callbacks(rt)
+            try:
+                rt.stop_and_wait(3.0)
+            except Exception:
+                pass
+            self._append_log("遥控器服务已停止")
+        self.btn_start.setEnabled(True)
         self.btn_start.setText("启动服务")
         self.btn_start.setObjectName("btnPrimary")
         _repolish(self.btn_start)
@@ -3054,43 +4173,64 @@ class MainWindow(QWidget):
         self.cb_engine.setEnabled(True)
         self.chk_inject.setEnabled(True)
         if hasattr(self, "btn_service"):
+            self.btn_service.setEnabled(True)
             self.btn_service.setText("启动服务")
         self._set_offline()
 
     def _restart_runtime(self) -> None:
         self._status("正在重新启动遥控器服务…")
-        if self.runtime is not None:
-            self.runtime.stop()
-            self.runtime = None
+        rt = self.runtime
+        self.runtime = None
+        if rt is not None:
+            self._clear_runtime_callbacks(rt)
+            try:
+                rt.stop_and_wait(3.0)
+            except Exception:
+                pass
         self._set_offline()
-        QTimer.singleShot(500, self._start)
+        QTimer.singleShot(400, self._start)
 
     def _set_offline(self) -> None:
         self._start_ts = None
         if hasattr(self, "lbl_uptime"):
             self.lbl_uptime.setText("00:00")
-        self.lbl_state.setText("未启动")
-        self.lbl_peer.setText("—")
-        self.lbl_peer.setStyleSheet("color:%s;" % self.c("ink3"))
+        if hasattr(self, "lbl_state"):
+            self.lbl_state.setText("未启动")
+            self.lbl_state.setToolTip("")
+        if hasattr(self, "lbl_peer"):
+            self.lbl_peer.setText("—")
+            self.lbl_peer.setStyleSheet("color:%s;" % self.c("ink3"))
         if hasattr(self, "dot_srv"):
             self._paint_dot(self.dot_srv, "#F87171")
         if hasattr(self, "dot_key"):
             self._paint_dot(self.dot_key, self.c("ink4"))
-        self._paint_dot(self.dot_run, self.c("ink4"))
-        # 截图默认态：局域网预览地址 + 占位 PIN + 预览二维码
+        if hasattr(self, "dot_run"):
+            self._paint_dot(self.dot_run, self.c("ink4"))
         self._last_code = ""
+        self._last_usb_code = ""
+        if hasattr(self, "lbl_usb_state"):
+            self.lbl_usb_state.setText("未启动服务")
+            self.lbl_usb_state.setToolTip("")
+        if hasattr(self, "lbl_usb_devices"):
+            self.lbl_usb_devices.setText("—")
+        if hasattr(self, "lbl_usb_channel"):
+            self.lbl_usb_channel.setText("—")
+        if hasattr(self, "lbl_bt_adapter"):
+            self.lbl_bt_adapter.setText("未启动服务")
+        if hasattr(self, "lbl_bt_state"):
+            self.lbl_bt_state.setText("—")
+            self.lbl_bt_state.setToolTip("")
+        if hasattr(self, "lbl_bt_peer"):
+            self.lbl_bt_peer.setText("—")
         if hasattr(self, "ed_code"):
-            if self._channel() == "lan":
-                preview = self._preview_addr()
-                self.ed_code.setPlainText(preview)
-                self._set_qr(preview)
-                self.lbl_pin.setText("676036")
-            else:
-                self.ed_code.setPlainText("")
-                self.lbl_qr.setPixmap(QPixmap())
-                self.lbl_qr.setText("启动后显示二维码")
-                self._style_qr()
-                self.lbl_pin.setText("启动后显示")
+            self.ed_code.setPlainText("")
+            self.ed_code.setPlaceholderText("启动服务后生成连接码")
+        if hasattr(self, "lbl_qr"):
+            self.lbl_qr.setPixmap(QPixmap())
+            self.lbl_qr.setText("启动后显示二维码")
+            self._style_qr()
+        if hasattr(self, "seg_channel"):
+            self._refresh_channel_view()
         self._set_connected(False)
 
     def _set_connected(self, connected: bool) -> None:
@@ -3111,13 +4251,15 @@ class MainWindow(QWidget):
         engine = self.cb_engine.currentData()
         if self.runtime is not None:
             self.runtime.engine = engine
+        self._save_prefs()
         self._append_log("语音引擎已切换：%s" % self.cb_engine.currentText())
 
-    # ------------------------------------------------------------ 连接码
+    # ------------------------------------------------------------ 连接码 / 通道信息
     def _channel(self) -> str:
         if not hasattr(self, "seg_channel"):
             return "lan"
-        return self.seg_channel.value() or "lan"
+        value = self.seg_channel.value() or "lan"
+        return value if value in ("lan", "usb", "bt") else "lan"
 
     def _current_code(self) -> str:
         rt = self.runtime
@@ -3125,52 +4267,173 @@ class MainWindow(QWidget):
             return ""
         channel = self._channel()
         if channel == "bt":
-            return ""  # 蓝牙走系统配对，没有连接码
+            return ""  # 蓝牙走系统配对 / 自动扫描，没有连接码
         if channel == "lan":
             return self._code_for_ip(rt.connection_code or "")
-        if channel == "usb":
-            return rt.usb_code or ""
-        return rt.usb_code or rt.connection_code or ""
+        return rt.usb_code or ""
 
-    def _on_channel_changed(self, _value: str) -> None:
-        self._last_code = ""
-        if self.runtime is None:
-            if self._channel() == "lan" and hasattr(self, "ed_code"):
-                preview = self._preview_addr()
-                self.ed_code.setPlainText(preview)
-                self._set_qr(preview)
-                self.lbl_pin.setText("676036")
+    def _apply_channel_view(self) -> None:
+        """按当前通道显示对应信息区：网络=二维码+网络参数，有线=数据线信息，蓝牙=蓝牙信息。"""
+        if not hasattr(self, "seg_channel"):
+            return
+        ch = self._channel()
+        if hasattr(self, "qr_col"):
+            self.qr_col.setVisible(ch == "lan")
+        for name, visible in (
+            ("rows_lan", ch == "lan"),
+            ("rows_usb", ch == "usb"),
+            ("rows_bt", ch == "bt"),
+            ("code_row_wrap", ch in ("lan", "usb")),
+        ):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setVisible(visible)
+        self._refresh_channel_view()
+
+    def _refresh_channel_view(self) -> None:
+        """刷新当前通道的连接信息（本地/运行中两种状态）。"""
+        if not hasattr(self, "seg_channel"):
+            return
+        ch = self._channel()
+        rt = self.runtime
+        if ch == "lan":
+            self._refresh_lan_view(rt)
+        elif ch == "usb":
+            self._refresh_usb_view(rt)
+        else:
+            self._refresh_bt_view(rt)
+
+    def _refresh_lan_view(self, rt) -> None:
+        if hasattr(self, "lbl_pin"):
+            if rt is None:
+                if self.lbl_pin.text() != "676036":
+                    self.lbl_pin.setText("676036")
             else:
+                pin = rt.pair_pin or "—"
+                if self.lbl_pin.text() != str(pin):
+                    self.lbl_pin.setText(str(pin))
+                if rt.pair_url:
+                    self.lbl_pin.setToolTip(
+                        "配对页：%s\n浏览器打开时需输入 PIN；App 扫码无需"
+                        % rt.pair_url)
+        if not hasattr(self, "ed_code"):
+            return
+        if rt is None:
+            preview = self._preview_addr()
+            if getattr(self, "_last_code", "") != preview:
+                self._last_code = preview
+                self.ed_code.setPlainText(preview)
+                self.ed_code.setPlaceholderText("启动服务后生成连接码")
+                self._set_qr(preview)
+            return
+        code = self._code_for_ip(rt.connection_code or "")
+        if code and getattr(self, "_last_code", "") != code:
+            self._last_code = code
+            self.ed_code.setPlainText(code)
+            self._set_qr(code)
+        elif not code and getattr(self, "_last_code", ""):
+            self._last_code = ""
+            self.ed_code.setPlainText("")
+            self.lbl_qr.setPixmap(QPixmap())
+            self.lbl_qr.setText("启动后显示二维码")
+            self._style_qr()
+
+    def _refresh_usb_view(self, rt) -> None:
+        if not hasattr(self, "lbl_usb_state"):
+            return
+        if rt is None:
+            self.lbl_usb_state.setText("未启动服务")
+            self.lbl_usb_devices.setText("—")
+            self.lbl_usb_channel.setText("—")
+            self.lbl_usb_state.setToolTip("")
+            if hasattr(self, "ed_code"):
                 self.ed_code.setPlainText("")
-                self.lbl_qr.setPixmap(QPixmap())
-                self.lbl_qr.setText("启动后显示二维码")
-                self._style_qr()
-        self._refresh_codes()
+                self.ed_code.setPlaceholderText("启动服务后自动检测数据线")
+            return
+        devices = getattr(rt, "usb_devices", None) or []
+        names: list[str] = []
+        for d in devices:
+            label = d.get("model") or d.get("serial") or "手机"
+            st = d.get("state") or ""
+            names.append("%s(%s)" % (label, st) if st and st != "device" else label)
+        self.lbl_usb_devices.setText("、".join(names) if names else "—")
+        state = getattr(rt, "usb_state", "idle")
+        if state == "connected":
+            self.lbl_usb_state.setText("已连接（数据线）")
+            self.lbl_usb_channel.setText("adb reverse 已建立 · 断线自动重连")
+        elif state == "no_adb":
+            self.lbl_usb_state.setText("缺少 adb")
+            self.lbl_usb_channel.setText("—")
+        elif state == "no_device":
+            self.lbl_usb_state.setText("未检测到手机")
+            self.lbl_usb_channel.setText("等待数据线连接…")
+        else:
+            self.lbl_usb_state.setText("检测中…")
+            self.lbl_usb_channel.setText("—")
+        self.lbl_usb_state.setToolTip(getattr(rt, "usb_error", "") or "")
+        code = getattr(rt, "usb_code", "") or ""
+        if hasattr(self, "ed_code"):
+            if getattr(self, "_last_usb_code", "") != code:
+                self._last_usb_code = code
+                self.ed_code.setPlainText(code)
+            self.ed_code.setPlaceholderText("连接数据线后自动生成 USB 连接码")
+
+    def _refresh_bt_view(self, rt) -> None:
+        if not hasattr(self, "lbl_bt_adapter"):
+            return
+        if rt is None:
+            self.lbl_bt_adapter.setText("未启动服务")
+            self.lbl_bt_state.setText("—")
+            self.lbl_bt_peer.setText("—")
+            self.lbl_bt_state.setToolTip("")
+            return
+        self.lbl_bt_adapter.setText(
+            "可用（Windows 蓝牙）" if getattr(rt, "ble_enabled", True) else "不可用")
+        state = getattr(rt, "ble_state", "idle")
+        err = getattr(rt, "ble_error", "") or ""
+        peer = getattr(rt, "ble_peer", "") or ""
+        text = {
+            "scanning": "正在扫描手机…",
+            "connecting": "正在连接…",
+            "connected": "已连接 · 断线自动重连",
+            "error": "连接失败，自动重试中",
+            "disabled": "不可用",
+            "idle": "等待启动",
+        }.get(state, state)
+        self.lbl_bt_state.setText(text)
+        self.lbl_bt_state.setToolTip(err)
+        self.lbl_bt_peer.setText(peer if peer else ("—" if not err else err))
+
+    def _on_channel_changed(self, value: str) -> None:
+        if value not in ("lan", "usb", "bt"):
+            value = "lan"
+        self._last_code = ""
+        self._last_usb_code = ""
+        # 持久化通道选择
+        try:
+            data = load_ui_config()
+            data["channel"] = value
+            save_ui_config(data)
+            self._prefs = data
+        except Exception:
+            pass
+        self._apply_channel_view()
+        if self._closing:
+            return
+        label = {"lan": "网络", "usb": "有线", "bt": "蓝牙"}.get(value, "网络")
+        if self.runtime is not None:
+            self.runtime.set_channel(value)
+            self._append_log("已切换连接通道：%s（自动启用对应服务）" % label)
+            self._refresh_channel_view()
+        else:
+            self._append_log("已切换连接通道：%s，自动启动服务…" % label)
+            self._start()
 
     def _refresh_codes(self) -> None:
         rt = self.runtime
         if rt is None:
             return
-        if not hasattr(self, "_last_code"):
-            self._last_code = ""
-        code = self._current_code()
-        if not code:
-            if self._last_code:
-                self._last_code = ""
-                self.ed_code.setPlainText("")
-                self.lbl_qr.setPixmap(QPixmap())
-                self.lbl_qr.setText("该通道暂未生成连接码")
-                self._style_qr()
-        elif code != self._last_code:
-            self._last_code = code
-            self.ed_code.setPlainText(code)
-            self._set_qr(code)
-        pin = rt.pair_pin
-        if pin and self.lbl_pin.text() != str(pin):
-            self.lbl_pin.setText(str(pin))
-        if rt.pair_url and hasattr(self, "lbl_pin"):
-            self.lbl_pin.setToolTip(
-                "配对页：%s\n浏览器打开时需输入 PIN；App 扫码无需" % rt.pair_url)
+        self._refresh_channel_view()
         # 每秒随连接码刷新一次运行时长
         if hasattr(self, "lbl_uptime"):
             start = getattr(self, "_start_ts", None)
@@ -3209,18 +4472,67 @@ class MainWindow(QWidget):
 
     # ------------------------------------------------------------ 信号处理
     def _on_status(self, snap: dict) -> None:
+        rid = snap.get("_rid")
+        if rid is not None and (self.runtime is None
+                                or rid != id(self.runtime)):
+            return
         listening = bool(snap.get("listening"))
-        connected = bool(snap.get("connected"))
-        pin = snap.get("pair_pin") or ""
-        if pin:
-            self.lbl_pin.setText(str(pin))
         if not listening:
+            # 当前运行时意外退出（如服务循环结束）：同步回未启动状态，避免按钮卡在「停止服务」
+            if self.runtime is not None:
+                rt = self.runtime
+                self.runtime = None
+                self._clear_runtime_callbacks(rt)
+                try:
+                    rt.stop_and_wait(1.0)
+                except Exception:
+                    pass
+                self.btn_start.setEnabled(True)
+                self.btn_start.setText("启动服务")
+                self.btn_start.setObjectName("btnPrimary")
+                _repolish(self.btn_start)
+                self.sp_port.setEnabled(True)
+                self.cb_engine.setEnabled(True)
+                self.chk_inject.setEnabled(True)
+                if hasattr(self, "btn_service"):
+                    self.btn_service.setEnabled(True)
+                    self.btn_service.setText("启动服务")
+                self._append_log("遥控器服务已停止")
             self._set_offline()
+            err = snap.get("error") or ""
+            if err:
+                self.lbl_state.setText("启动失败")
+                self.lbl_state.setToolTip(str(err))
+                self._paint_dot(self.dot_run, "#F87171")
             return
 
-        self.lbl_state.setText(
-            "监听中 · %s%s" % ("USB 通道" if snap.get("usb") else "局域网",
-                                " · UDP" if snap.get("udp") else ""))
+        channel = self._channel()
+        connected = bool(snap.get("connected")) or (
+            channel == "bt" and bool(snap.get("ble")))
+        if channel == "lan":
+            self.lbl_state.setText(
+                "监听中 · 局域网%s" % (" · UDP" if snap.get("udp") else ""))
+        elif channel == "usb":
+            usb_state = snap.get("usb_state") or (
+                "connected" if snap.get("usb") else "no_device")
+            self.lbl_state.setText({
+                "connected": "有线已连接",
+                "no_adb": "缺少 adb",
+                "no_device": "等待数据线",
+                "idle": "待启动",
+            }.get(usb_state, usb_state))
+        else:
+            ble_state = snap.get("ble_state") or "idle"
+            self.lbl_state.setText({
+                "connected": "蓝牙已连接",
+                "scanning": "蓝牙扫描中",
+                "connecting": "蓝牙连接中",
+                "error": "蓝牙重试中",
+                "disabled": "蓝牙不可用",
+                "idle": "待启动",
+            }.get(ble_state, ble_state))
+        self.lbl_state.setToolTip(
+            str(snap.get("ble_error") or snap.get("usb_error") or ""))
         self.lbl_peer.setText("手机已连接" if connected else "等待手机")
         self.lbl_peer.setStyleSheet(
             "color:%s;" % self.c("okText" if connected else "ink3"))
@@ -3231,6 +4543,7 @@ class MainWindow(QWidget):
             self._paint_dot(self.dot_key, self.c("ok"))
         self._set_connected(connected)
         self._sync_devices(snap.get("devices") or [])
+        self._refresh_channel_view()
 
     def _sync_devices(self, devices: list[dict]) -> None:
         """多设备：刷新徽标、设备名提示与两个设备下拉。"""
@@ -3281,18 +4594,166 @@ class MainWindow(QWidget):
             self.lbl_pkt.setText(str(s.get("packets", 0)))
 
     def _on_text(self, text: str, ok: bool, how: str) -> None:
-        suffix = "已输入" if ok else "未输入（%s）" % how
-        self.txt_result.appendPlainText(
-            "%s  %s  [%s]" % (time.strftime("%H:%M:%S"), text, suffix))
-        bar = self.txt_result.verticalScrollBar()
-        bar.setValue(bar.maximum())
-        self.lbl_live.setText("实时结果")
-        self._append_log("识别：%s  [%s]" % (text, suffix))
+        # 识别结果不再实时展示，也不写入明文日志：后台已加密记录。
+        if hasattr(self, "lbl_live"):
+            self.lbl_live.setText("已加密记录 · 点「刷新」查看")
 
     def _on_partial(self, text: str) -> None:
-        if not text:
+        # 识别中间结果不实时展示（避免打扰与性能开销）
+        return
+
+    def _on_phone_input(self, ev: dict, device_id: str = "") -> None:
+        """按键页就地显示手机最近发来的输入动作（按键检测）。"""
+        if not isinstance(ev, dict) or not hasattr(self, "lbl_detect"):
             return
-        self.lbl_live.setText("实时结果 · %s" % self._elide(text, 40))
+        k = str(ev.get("k") or "")
+        dev = (" [%s]" % device_id[:6]) if device_id else ""
+        stamp = time.strftime("%H:%M:%S")
+        if k == "macro":
+            macro = str(ev.get("m") or "")
+            base = macro.split(".")[0]
+            name = self._button_names.get(base, base)
+            try:
+                custom = get_keymap().custom_labels().get(base)
+            except Exception:
+                custom = None
+            if custom:
+                name = custom
+            text = "%s%s 收到按键：%s（%s）" % (stamp, dev, name, macro)
+        elif k == "button":
+            btn = {"left": "左键", "right": "右键", "middle": "中键"}.get(
+                str(ev.get("b") or "left"), str(ev.get("b") or ""))
+            state = "按下" if ev.get("d") else "抬起"
+            text = "%s%s 收到鼠标：%s %s" % (stamp, dev, btn, state)
+        elif k == "gesture":
+            text = "%s%s 收到手势：%s" % (stamp, dev, ev.get("g") or "")
+        else:
+            text = "%s%s 收到输入：%s" % (stamp, dev, json.dumps(
+                ev, ensure_ascii=False))
+        self.lbl_detect.setText(text)
+        self._detecting = False
+        self._status("按键检测：%s" % text)
+
+    def _on_phone_debug(self, lines: list, device_id: str = "") -> None:
+        """收到 App 转发的调试日志：落盘到 phone_debug.log，不刷主日志页。"""
+        if not lines:
+            return
+        day = time.strftime("%Y-%m-%d")
+        prefix = "[%s]" % (device_id[:6] if device_id else "phone")
+        stamped: list[str] = []
+        for raw in lines:
+            line = str(raw).strip()
+            if not line:
+                continue
+            stamped.append("%s %s %s" % (day, prefix, line))
+        if not stamped:
+            return
+        self._phone_debug_lines.extend(stamped)
+        if len(self._phone_debug_lines) > 5000:
+            del self._phone_debug_lines[: len(self._phone_debug_lines) - 5000]
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            path = LOG_DIR / "phone_debug.log"
+            if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
+                old = LOG_DIR / "phone_debug.log.1"
+                try:
+                    if old.exists():
+                        old.unlink()
+                    path.rename(old)
+                except OSError:
+                    pass
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(stamped) + "\n")
+        except Exception:
+            pass
+        # 仅当正在看 Debug 页时刷新（500ms 合并一次）
+        if self._debug_tab_active():
+            self._schedule_debug_view_refresh()
+        self._update_phone_debug_status()
+
+    def _debug_tab_active(self) -> bool:
+        if not hasattr(self, "stack") or self.stack.currentIndex() != SETTINGS_PAGE:
+            return False
+        return (getattr(self, "_debug_tab_index", -1) >= 0
+                and hasattr(self, "_settings_stack")
+                and self._settings_stack.currentIndex() == self._debug_tab_index)
+
+    def _schedule_debug_view_refresh(self) -> None:
+        if self._debug_view_pending:
+            return
+        self._debug_view_pending = True
+
+        def _do() -> None:
+            self._debug_view_pending = False
+            self._refresh_phone_debug_view()
+
+        QTimer.singleShot(500, _do)
+
+    def _load_phone_debug_file(self) -> None:
+        try:
+            path = LOG_DIR / "phone_debug.log"
+            if path.is_file():
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                self._phone_debug_lines = lines[-5000:]
+        except Exception:
+            pass
+
+    def _update_phone_debug_status(self) -> None:
+        if hasattr(self, "lbl_phone_debug"):
+            self.lbl_phone_debug.setText(
+                "共 %d 条 · 来自手机端转发（%s）"
+                % (len(self._phone_debug_lines),
+                   LOG_DIR / "phone_debug.log"))
+
+    def _refresh_phone_debug_view(self, *_args) -> None:
+        if hasattr(self, "lbl_phone_debug"):
+            self._update_phone_debug_status()
+        if hasattr(self, "txt_phone_debug"):
+            self.txt_phone_debug.setPlainText(
+                "\n".join(self._phone_debug_lines[-800:]))
+            bar = self.txt_phone_debug.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def _clear_phone_debug(self) -> None:
+        if QMessageBox.question(
+                self, "清空手机调试日志",
+                "确定清空手机端转发来的调试日志吗？"
+        ) != QMessageBox.Yes:
+            return
+        self._phone_debug_lines.clear()
+        try:
+            path = LOG_DIR / "phone_debug.log"
+            if path.exists():
+                path.write_text("", encoding="utf-8")
+        except Exception:
+            pass
+        self._refresh_phone_debug_view()
+        self._append_log("手机调试日志已清空")
+
+    def _on_log_days_changed(self, _index: int) -> None:
+        self._save_prefs()
+        self._prune_logs()
+
+    def _prune_logs(self) -> None:
+        """按保留期清理后台日志文件（启动时与每 6 小时执行）。"""
+        try:
+            days = int(self.cb_log_days.currentData() or 0) if hasattr(
+                self, "cb_log_days") else int(self._prefs.get("logDays", 30) or 0)
+        except (TypeError, ValueError):
+            days = 30
+        if days <= 0:
+            if hasattr(self, "lbl_phone_debug"):
+                self._update_phone_debug_status()
+            return
+        try:
+            from .logstore import prune_log_dir
+            removed = prune_log_dir(LOG_DIR, LOG_FILE_NAMES, days)
+        except Exception:
+            removed = 0
+        if removed:
+            self._load_phone_debug_file()
+            self._refresh_phone_debug_view()
+            self._append_log("已清理过期日志 %d 行（保留 %d 天）" % (removed, days))
 
     # ------------------------------------------------------------ 窄窗口
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -3309,17 +4770,64 @@ class MainWindow(QWidget):
             if label is not None:
                 label.setVisible(not narrow)
 
+    # ------------------------------------------------------------ 无边框窗口
+    def paintEvent(self, event) -> None:  # noqa: N802
+        """12px 圆角底板 + 简约 1px 外框，让窗口在桌面上边界清晰。"""
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 12.0, 12.0)
+        painter.fillPath(path, QColor(self.c("canvas")))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self.c("winLine")), 1))
+        painter.drawPath(path)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and not self._closing:
+            self._drag_offset = (event.globalPos()
+                                 - self.frameGeometry().topLeft())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if (self._drag_offset is not None
+                and event.buttons() & Qt.LeftButton):
+            self.move(event.globalPos() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def _quit_app(self) -> None:
+        """左下角退出按钮：结束服务并真正关闭程序。"""
+        self.close()
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         self._timer.stop()
+        if self._prune_timer is not None:
+            self._prune_timer.stop()
         if self.runtime is not None:
-            self.runtime.stop()
+            rt = self.runtime
             self.runtime = None
+            self._clear_runtime_callbacks(rt)
+            try:
+                rt.stop_and_wait(2.5)
+            except Exception:
+                pass
         event.accept()
 
 
 # ================================================================ 其它
-ENGINES = [
+BUILTIN_ENGINES = [
     ("豆包 API（推荐）", "doubao_api"),
     ("豆包本地 SDK", "doubao_sdk"),
     ("微信", "wetype"),
@@ -3327,17 +4835,519 @@ ENGINES = [
     ("百度", "baidu"),
     ("讯飞", "ifly"),
 ]
+ENGINES = BUILTIN_ENGINES  # 兼容旧引用；实际列由 engine_choices() 动态拼装
+
+
+def engine_choices() -> list[tuple[str, str]]:
+    out = list(BUILTIN_ENGINES)
+    try:
+        from .engine_config import load_engines
+        for cfg in load_engines():
+            out.append(("%s（自定义）" % cfg.get("name", "引擎"),
+                        "custom:" + cfg.get("id", "")))
+    except Exception:
+        pass
+    return out
+
 
 LANGUAGES = [("中文", "zh"), ("英文", "en"), ("中英混合", "mix")]
-INJECT_MODES = [("剪贴板粘贴", "paste"), ("逐字输入", "type")]
+INJECT_MODES = [("逐字注入", "type"), ("剪贴板粘贴", "paste")]
+
+
+class EngineDialog(QDialog):
+    """语音引擎管理：内置引擎（如豆包 API）与自定义引擎的编辑 / 测试。"""
+
+    def __init__(self, parent=None, select_engine: str | None = None) -> None:
+        super().__init__(parent)
+        from .engine_config import (
+            BUILTIN_DEFAULTS, BUILTIN_PROTOCOLS, ENGINE_TYPES,
+            load_builtin_config, load_engines, normalize_builtin_config,
+            normalize_engine, reset_builtin_config, save_builtin_config,
+            save_engines, split_command, test_builtin_config, test_engine,
+            validate_builtin_config, validate_engine,
+        )
+        self._types = ENGINE_TYPES
+        self._protocols = BUILTIN_PROTOCOLS
+        self._normalize = normalize_engine
+        self._save = save_engines
+        self._test = test_engine
+        self._validate = validate_engine
+        self._split_command = split_command
+        self._load_builtin = load_builtin_config
+        self._normalize_builtin = normalize_builtin_config
+        self._save_builtin = save_builtin_config
+        self._reset_builtin = reset_builtin_config
+        self._validate_builtin = validate_builtin_config
+        self._test_builtin = test_builtin_config
+        self._builtin_labels = dict(
+            (key, label) for label, key in BUILTIN_ENGINES)
+        self.engines: list[dict] = load_engines()
+        self._rows: list[tuple[str, str]] = []
+        self._editing_id = ""
+        self._editing_kind = "custom"
+        self.setWindowTitle("语音引擎配置")
+        self.resize(720, 640)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self.lst = QListWidget()
+        self.lst.setFixedWidth(200)
+        self.lst.currentRowChanged.connect(self._on_pick)
+        body.addWidget(self.lst, 0, Qt.AlignTop)
+
+        form = QGridLayout()
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(6)
+        row = 0
+
+        def add_row(label: str, widget: QWidget) -> QWidget:
+            nonlocal row
+            lbl = QLabel(label)
+            lbl.setObjectName("note")
+            form.addWidget(lbl, row, 0, Qt.AlignVCenter)
+            form.addWidget(widget, row, 1)
+            row += 1
+            return widget
+
+        self.ed_name = add_row("名称", QLineEdit())
+        self.ed_name.setPlaceholderText("例如：自建 Whisper 服务")
+
+        self.cb_protocol = add_row("接入协议", QComboBox())
+        for label, key in self._protocols:
+            self.cb_protocol.addItem(label, key)
+        self.cb_protocol.currentIndexChanged.connect(self._update_type_hint)
+
+        self.cb_type = add_row("类型", QComboBox())
+        for label, key in self._types:
+            self.cb_type.addItem(label, key)
+        self.cb_type.currentIndexChanged.connect(self._update_type_hint)
+
+        self.lbl_type_hint = QLabel("")
+        self.lbl_type_hint.setObjectName("note")
+        self.lbl_type_hint.setWordWrap(True)
+        form.addWidget(self.lbl_type_hint, row, 0, 1, 2)
+        row += 1
+
+        self.ed_url = add_row("服务地址", QLineEdit())
+        self.ed_url.setPlaceholderText(
+            "豆包云端 ws:// 或 wss://；标准 API：https://api.openai.com/v1")
+        self.ed_token = add_row("Token / Access Token", QLineEdit())
+        self.ed_token.setEchoMode(QLineEdit.Password)
+        self.ed_token.setPlaceholderText("可选；标准 API 写入 Authorization: Bearer <token>")
+        self.ed_app_id = add_row("AppID（豆包）", QLineEdit())
+        self.ed_app_id.setPlaceholderText("豆包输入法云端默认 401734，可自定义")
+        self.ed_app_key = add_row("AppKey / 密钥（豆包）", QLineEdit())
+        self.ed_app_key.setEchoMode(QLineEdit.Password)
+        self.ed_app_key.setPlaceholderText("豆包输入法云端默认密钥，可自定义")
+        self.ed_cluster = add_row("Cluster / 资源ID（可选）", QLineEdit())
+        self.ed_cluster.setPlaceholderText("如 volcengine_input_common，按服务商要求填写")
+        self.ed_model = add_row("模型", QLineEdit())
+        self.ed_model.setPlaceholderText("whisper-1 / 本地模型名，留空用默认")
+        self.ed_lang = add_row("默认语言（可选）", QLineEdit())
+        self.ed_lang.setPlaceholderText("zh / en / mix，留空跟随「识别设置 → 识别语言」")
+        self.sp_timeout = add_row("超时（秒）", QSpinBox())
+        self.sp_timeout.setRange(5, 120)
+        self.sp_timeout.setValue(30)
+        self.cb_mcp_transport = add_row("MCP 传输", QComboBox())
+        self.cb_mcp_transport.addItem("HTTP JSON-RPC", "http")
+        self.cb_mcp_transport.addItem("stdio 子进程", "stdio")
+        self.cb_mcp_transport.currentIndexChanged.connect(self._update_type_hint)
+        self.ed_mcp_tool = add_row("MCP 工具名", QLineEdit())
+        self.ed_mcp_tool.setPlaceholderText("transcribe")
+        self.ed_command = add_row("命令（本地 / MCP）", QLineEdit())
+        self.ed_command.setPlaceholderText(
+            '例如 whisper-cli 或 "C:/工具/asr.exe"；MCP stdio 时为服务启动命令')
+        self.ed_args = add_row("命令参数", QLineEdit())
+        self.ed_args.setPlaceholderText(
+            "空格分隔；{audio} 代表识别音频 WAV 路径，如 -m model.bin -f {audio}")
+        form.setColumnStretch(1, 1)
+        body.addLayout(form, 1)
+        root.addLayout(body, 1)
+
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("note")
+        self.lbl_status.setWordWrap(True)
+        root.addWidget(self.lbl_status)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+
+        def mk_btn(text: str) -> QPushButton:
+            btn = QPushButton(text)
+            btn.setObjectName("btnSm")
+            btn.setCursor(Qt.PointingHandCursor)
+            return btn
+
+        self.btn_new = mk_btn("新增自定义")
+        self.btn_new.clicked.connect(self._new_engine)
+        btns.addWidget(self.btn_new)
+        self.btn_save = mk_btn("保存")
+        self.btn_save.clicked.connect(self._save_engine)
+        btns.addWidget(self.btn_save)
+        self.btn_del = mk_btn("删除")
+        self.btn_del.clicked.connect(self._delete_engine)
+        btns.addWidget(self.btn_del)
+        self.btn_reset = mk_btn("恢复默认")
+        self.btn_reset.setToolTip("把当前内置引擎恢复为默认参数")
+        self.btn_reset.clicked.connect(self._reset_builtin_engine)
+        btns.addWidget(self.btn_reset)
+        self.btn_test = mk_btn("测试连接")
+        self.btn_test.clicked.connect(self._test_engine)
+        btns.addWidget(self.btn_test)
+        btns.addStretch(1)
+        self.btn_close = mk_btn("关闭")
+        self.btn_close.clicked.connect(self.accept)
+        btns.addWidget(self.btn_close)
+        root.addLayout(btns)
+
+        try:
+            from .engine_config import _config_path
+            path_hint = QLabel(
+                "配置文件：%s（内置豆包 API 与自定义引擎都保存在这里）"
+                % _config_path())
+            path_hint.setObjectName("note")
+            path_hint.setWordWrap(True)
+            root.addWidget(path_hint)
+        except Exception:
+            pass
+
+        self._refresh_list(select_engine)
+        target_row = 0
+        for i, (kind, key) in enumerate(self._rows):
+            if kind == "custom" and key == select_engine:
+                target_row = i
+                break
+            if kind == "builtin" and key == select_engine:
+                target_row = i
+                break
+        if self._rows:
+            self.lst.setCurrentRow(target_row)
+        else:
+            self._new_engine()
+
+    def _refresh_list(self, select_id: str | None = None) -> None:
+        self.lst.blockSignals(True)
+        self.lst.clear()
+        self._rows = []
+        for label, key in BUILTIN_ENGINES:
+            cfg = self._load_builtin(key)
+            proto_label = dict(self._protocols).get(
+                cfg.get("protocol"), cfg.get("protocol"))
+            self.lst.addItem("%s\n内置 · %s" % (label, proto_label))
+            self._rows.append(("builtin", key))
+        for cfg in self.engines:
+            type_label = dict(self._types).get(cfg.get("type"), cfg.get("type"))
+            self.lst.addItem("%s\n%s" % (cfg.get("name", ""), type_label))
+            self._rows.append(("custom", str(cfg.get("id") or "")))
+        self.lst.blockSignals(False)
+        if select_id:
+            for i, (kind, key) in enumerate(self._rows):
+                if (kind == "builtin" and key == select_id) or (
+                        kind == "custom" and key == select_id):
+                    self.lst.setCurrentRow(i)
+                    break
+
+    def _clear_form(self) -> None:
+        self.ed_name.clear()
+        self.cb_protocol.setCurrentIndex(0)
+        self.cb_type.setCurrentIndex(0)
+        self.ed_url.clear()
+        self.ed_token.clear()
+        self.ed_app_id.clear()
+        self.ed_app_key.clear()
+        self.ed_cluster.clear()
+        self.ed_model.clear()
+        self.ed_lang.clear()
+        self.sp_timeout.setValue(30)
+        self.cb_mcp_transport.setCurrentIndex(0)
+        self.ed_mcp_tool.clear()
+        self.ed_command.clear()
+        self.ed_args.clear()
+        self._update_type_hint()
+
+    def _new_engine(self) -> None:
+        self._editing_id = ""
+        self._editing_kind = "custom"
+        self.lst.setCurrentRow(-1)
+        self._clear_form()
+        self.ed_name.setEnabled(True)
+        self.cb_protocol.setEnabled(False)
+        self._set_builtin_buttons(False)
+        self.lbl_status.setText("正在新增自定义引擎：填写后点「保存」。")
+        self.ed_name.setFocus()
+
+    def _set_builtin_buttons(self, builtin: bool) -> None:
+        self.btn_new.setVisible(not builtin)
+        self.btn_del.setVisible(not builtin)
+        self.btn_reset.setVisible(builtin)
+        self.ed_name.setEnabled(not builtin)
+
+    def _on_pick(self, row: int) -> None:
+        if row < 0 or row >= len(self._rows):
+            return
+        kind, key = self._rows[row]
+        self._editing_kind = kind
+        if kind == "builtin":
+            cfg = self._load_builtin(key)
+            self._editing_id = key
+            self.ed_name.setText(self._builtin_labels.get(key, key))
+            pidx = self.cb_protocol.findData(cfg.get("protocol") or "doubao_cloud")
+            self.cb_protocol.setCurrentIndex(pidx if pidx >= 0 else 0)
+            self.cb_protocol.setEnabled(True)
+            self.ed_url.setText(str(cfg.get("url") or ""))
+            self.ed_token.setText(str(cfg.get("token") or ""))
+            self.ed_app_id.setText(str(cfg.get("app_id") or ""))
+            self.ed_app_key.setText(str(cfg.get("app_key") or ""))
+            self.ed_cluster.setText(str(cfg.get("cluster") or ""))
+            self.ed_model.setText(str(cfg.get("model") or ""))
+            self.ed_lang.setText(str(cfg.get("language") or ""))
+            try:
+                self.sp_timeout.setValue(int(float(cfg.get("timeout") or 30)))
+            except (TypeError, ValueError):
+                self.sp_timeout.setValue(30)
+            self._set_builtin_buttons(True)
+            self._update_type_hint()
+            self.lbl_status.setText(
+                "正在编辑内置引擎「%s」：可直接修改地址 / 密钥 / 模型后保存，"
+                "或恢复默认。" % self._builtin_labels.get(key, key))
+            return
+
+        self.cb_protocol.setEnabled(False)
+        self._set_builtin_buttons(False)
+        cfg = next((c for c in self.engines
+                    if str(c.get("id") or "") == key), None)
+        if cfg is None:
+            return
+        self._editing_id = str(cfg.get("id") or "")
+        self.ed_name.setText(str(cfg.get("name") or ""))
+        idx = self.cb_type.findData(cfg.get("type") or "openai")
+        self.cb_type.setCurrentIndex(idx if idx >= 0 else 0)
+        self.ed_url.setText(str(cfg.get("url") or ""))
+        self.ed_token.setText(str(cfg.get("token") or ""))
+        self.ed_app_id.setText("")
+        self.ed_app_key.setText("")
+        self.ed_cluster.setText("")
+        self.ed_model.setText(str(cfg.get("model") or ""))
+        self.ed_lang.setText(str(cfg.get("language") or ""))
+        try:
+            self.sp_timeout.setValue(int(float(cfg.get("timeout") or 30)))
+        except (TypeError, ValueError):
+            self.sp_timeout.setValue(30)
+        tidx = self.cb_mcp_transport.findData(
+            cfg.get("mcp_transport") or "http")
+        self.cb_mcp_transport.setCurrentIndex(tidx if tidx >= 0 else 0)
+        self.ed_mcp_tool.setText(str(cfg.get("mcp_tool") or ""))
+        self.ed_command.setText(str(cfg.get("command") or ""))
+        args = cfg.get("args") or []
+        if isinstance(args, list):
+            import shlex
+            self.ed_args.setText(" ".join(
+                shlex.quote(str(a)) if (" " in str(a) or not str(a)) else str(a)
+                for a in args))
+        else:
+            self.ed_args.setText(str(args))
+        self._update_type_hint()
+        self.lbl_status.setText("正在编辑自定义引擎：%s" % cfg.get("name", ""))
+
+    def _update_type_hint(self, *_args) -> None:
+        builtin = self._editing_kind == "builtin"
+        typ = self.cb_type.currentData() or "openai"
+        transport = self.cb_mcp_transport.currentData() or "http"
+        protocol = self.cb_protocol.currentData() or "doubao_cloud"
+        hints = {
+            "doubao_cloud": "豆包输入法云端（参考 DoubaoVoiceIME）：默认 WSS 地址、"
+                            "AppID 与 AppKey，免账号密钥；可按需修改地址/AppID/AppKey。"
+                            "上游组件未安装时可把协议改为「标准 API」并填写服务地址。",
+            "openai": "标准 API：按 OpenAI /audio/transcriptions 规范上传 WAV，"
+                      "适用于 OpenAI、Groq、硅基流动、faster-whisper-server、whisper.cpp server 等。",
+            "http": "本项目最小 HTTP 流式协议：POST {action:start / chunk / finish}，"
+                    "请求与服务端需匹配该协议。",
+            "mcp": "调用 MCP 工具：arguments 含 audio_b64（WAV）/ format / language。"
+                   "HTTP 模式填服务地址，stdio 模式填启动命令与参数。",
+            "local": "本地命令行引擎：识别结束把语音写成 WAV，参数里用 {audio} 指定路径，"
+                     "取 stdout 最后一行作为识别文本（如 whisper-cli）。",
+        }
+        hint_key = protocol if builtin else typ
+        self.lbl_type_hint.setText(hints.get(hint_key, ""))
+        self.cb_protocol.setVisible(builtin)
+        self.cb_type.setVisible(not builtin)
+        if builtin:
+            is_net = protocol in ("openai", "http")
+            self.ed_url.setEnabled(True)
+            self.ed_token.setEnabled(is_net or protocol == "doubao_cloud")
+            self.ed_app_id.setEnabled(protocol == "doubao_cloud")
+            self.ed_app_key.setEnabled(protocol == "doubao_cloud")
+            self.ed_cluster.setEnabled(True)
+            self.ed_model.setEnabled(is_net)
+            self.cb_mcp_transport.setEnabled(False)
+            self.ed_mcp_tool.setEnabled(False)
+            self.ed_command.setEnabled(False)
+            self.ed_args.setEnabled(False)
+            return
+        is_net = typ in ("openai", "http")
+        is_mcp_http = typ == "mcp" and transport == "http"
+        is_mcp_stdio = typ == "mcp" and transport == "stdio"
+        is_local = typ == "local"
+        self.ed_url.setEnabled(is_net or is_mcp_http)
+        self.ed_token.setEnabled(is_net or is_mcp_http)
+        self.ed_app_id.setEnabled(False)
+        self.ed_app_key.setEnabled(False)
+        self.ed_cluster.setEnabled(False)
+        self.ed_model.setEnabled(is_net or is_mcp_http or is_local or is_mcp_stdio)
+        self.cb_mcp_transport.setEnabled(typ == "mcp")
+        self.ed_mcp_tool.setEnabled(typ == "mcp")
+        self.ed_command.setEnabled(is_local or is_mcp_stdio)
+        self.ed_args.setEnabled(is_local or is_mcp_stdio)
+
+    def _form_data(self) -> dict:
+        if self._editing_kind == "builtin":
+            return self._normalize_builtin(self._editing_id, {
+                "protocol": self.cb_protocol.currentData(),
+                "url": self.ed_url.text(),
+                "token": self.ed_token.text(),
+                "app_id": self.ed_app_id.text(),
+                "app_key": self.ed_app_key.text(),
+                "cluster": self.ed_cluster.text(),
+                "model": self.ed_model.text(),
+                "language": self.ed_lang.text(),
+                "timeout": self.sp_timeout.value(),
+            })
+        raw_args = self.ed_args.text().strip()
+        args = self._split_command(raw_args) if raw_args else []
+        return self._normalize({
+            "id": self._editing_id,
+            "name": self.ed_name.text(),
+            "type": self.cb_type.currentData(),
+            "url": self.ed_url.text(),
+            "token": self.ed_token.text(),
+            "model": self.ed_model.text(),
+            "language": self.ed_lang.text(),
+            "timeout": self.sp_timeout.value(),
+            "mcp_transport": self.cb_mcp_transport.currentData(),
+            "mcp_tool": self.ed_mcp_tool.text(),
+            "command": self.ed_command.text(),
+            "args": args,
+        })
+
+    def _save_engine(self) -> None:
+        data = self._form_data()
+        if self._editing_kind == "builtin":
+            err = self._validate_builtin(data)
+            if err:
+                QMessageBox.warning(self, "配置不完整", err)
+                return
+            try:
+                self._save_builtin(self._editing_id, data)
+            except Exception as exc:
+                QMessageBox.warning(self, "保存失败", repr(exc))
+                return
+            self._refresh_list(select_id=self._editing_id)
+            self._on_pick(self.lst.currentRow())
+            self.lbl_status.setText(
+                "已保存内置引擎「%s」，下次识别立即使用新配置。"
+                % self._builtin_labels.get(self._editing_id, self._editing_id))
+            return
+        err = self._validate(data)
+        if err:
+            QMessageBox.warning(self, "配置不完整", err)
+            return
+        if self._editing_id:
+            for i, cfg in enumerate(self.engines):
+                if cfg.get("id") == self._editing_id:
+                    self.engines[i] = data
+                    break
+            else:
+                self.engines.append(data)
+        else:
+            self.engines.append(data)
+            self._editing_id = data["id"]
+        try:
+            self._save(self.engines)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", repr(exc))
+            return
+        self._refresh_list(select_id=data["id"])
+        self._on_pick(self.lst.currentRow())
+        self.lbl_status.setText("已保存：%s（关闭本窗口后立即出现在语音引擎下拉框）"
+                                % data.get("name"))
+
+    def _reset_builtin_engine(self) -> None:
+        if self._editing_kind != "builtin" or not self._editing_id:
+            return
+        try:
+            self._reset_builtin(self._editing_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "恢复默认失败", repr(exc))
+            return
+        self._refresh_list(select_id=self._editing_id)
+        current = self.lst.currentRow()
+        if current >= 0:
+            self._on_pick(current)
+        self.lbl_status.setText(
+            "已恢复默认：%s" % self._builtin_labels.get(self._editing_id,
+                                                     self._editing_id))
+
+    def _delete_engine(self) -> None:
+        if self._editing_kind == "builtin":
+            return
+        if not self._editing_id:
+            return
+        if QMessageBox.question(
+                self, "删除引擎", "确定删除该自定义引擎配置吗？"
+        ) != QMessageBox.Yes:
+            return
+        self.engines = [c for c in self.engines if c.get("id") != self._editing_id]
+        try:
+            self._save(self.engines)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", repr(exc))
+            return
+        self._editing_id = ""
+        self._refresh_list()
+        if self._rows:
+            self.lst.setCurrentRow(0)
+        else:
+            self._new_engine()
+        self.lbl_status.setText("已删除，配置已保存。")
+
+    def _test_engine(self) -> None:
+        data = self._form_data()
+        if self._editing_kind == "builtin":
+            ok, msg = self._test_builtin(data)
+        else:
+            ok, msg = self._test(data)
+        if ok:
+            QMessageBox.information(self, "测试连接", msg)
+        else:
+            QMessageBox.warning(self, "测试连接", msg)
 
 
 class Bridge(QObject):
     log = pyqtSignal(str)
+    py_log = pyqtSignal(str)
     status = pyqtSignal(dict)
     stats = pyqtSignal(dict)
     text = pyqtSignal(str, bool, str)
     partial = pyqtSignal(str)
+    input = pyqtSignal(dict, str)
+    phone_debug = pyqtSignal(list, str)
+
+
+class _BridgeLogHandler(logging.Handler):
+    """把 Python logging（DEBUG）转发到界面线程的日志缓冲。"""
+
+    def __init__(self, bridge: Bridge) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._bridge = bridge
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self._bridge.py_log.emit(self.format(record))
+        except Exception:
+            pass
 
 
 def make_qr_pixmap(text: str, size: int = 212) -> QPixmap:
@@ -3382,7 +5392,8 @@ def _schedule_screenshots(win: MainWindow) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     def shoot() -> None:
-        for index, name in enumerate(("device", "keys", "voice", "log")):
+        for index, name in enumerate(
+                ("device", "keys", "touch", "air", "voice", "settings", "log")):
             win._go_page(index)
             QApplication.processEvents()
             win.grab().save(str(out / ("%s_%s.png" % (name, win._theme))))
@@ -3392,9 +5403,13 @@ def _schedule_screenshots(win: MainWindow) -> None:
 
 
 def main() -> int:
-    import logging
+    debug = (
+        "--debug" in sys.argv
+        or "-v" in sys.argv
+        or os.getenv("VOX_DEBUG", "") not in ("", "0")
+    )
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     set_app_user_model_id()

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """飞鼠参数（电脑端配置，连接时下发给手机）。
 
-存 `%APPDATA%\\szVoxTap\\airmouse.json`：
+存用户配置目录下的 `airmouse.json`（Windows 仍为 `%APPDATA%\\szVoxTap`）：
 
 ```json
 {
@@ -19,8 +19,9 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
+
+from .paths import config_dir as _user_config_dir
 
 DEFAULTS = {
     "sensitivity": 2.6,
@@ -37,8 +38,8 @@ SMOOTH_MIN, SMOOTH_MAX = 0.0, 0.8
 
 
 def config_dir() -> Path:
-    base = os.getenv("APPDATA") or str(Path.home())
-    return Path(base) / "szVoxTap"
+    """兼容原有公开函数；具体目录规则交给 paths.config_dir。"""
+    return _user_config_dir()
 
 
 def config_path() -> Path:

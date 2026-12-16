@@ -12,8 +12,8 @@ def test_defaults_match_phone(tmp_path, monkeypatch):
     assert cfg["sensitivity"] == 2.5
     assert cfg["longPressMs"] == 500
     assert cfg["longPressAction"] == "right"
-    assert cfg["twoFingerClick"] == "off"
-    assert cfg["threeFingerClick"] == "off"
+    assert cfg["twoFingerClick"] == "right"
+    assert cfg["threeFingerClick"] == "middle"
 
 
 def test_clamp_and_step(tmp_path, monkeypatch):

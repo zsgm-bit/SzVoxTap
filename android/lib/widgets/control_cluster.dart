@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_settings.dart';
 import 'smart_key.dart';
 
 /// 中间控制区（纯图标）：
@@ -33,7 +34,15 @@ class _ControlClusterState extends State<ControlCluster> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, constraints) {
+    return AnimatedBuilder(
+      animation: AppSettings.instance,
+      builder: (context, _) {
+        final labels = AppSettings.instance.keyLabels;
+        String labelOf(String id, String fallback) {
+          final custom = labels[id];
+          return (custom == null || custom.isEmpty) ? fallback : custom;
+        }
+        return LayoutBuilder(builder: (context, constraints) {
       final w = constraints.maxWidth;
       const gap = 8.0;
 
@@ -60,23 +69,25 @@ class _ControlClusterState extends State<ControlCluster> {
         children: [
           // 左列：Home / Cus1 / Fn / Space
           sideCol([
-            _SideKey(label: 'Home', macroId: 'home', width: sideW, height: keyH),
-            _SideKey(label: 'Cus1', macroId: 'custom1', width: sideW, height: keyH),
+            _SideKey(label: labelOf('home', 'Home'), macroId: 'home', width: sideW, height: keyH),
+            _SideKey(label: labelOf('custom1', 'F4'), macroId: 'custom1', width: sideW, height: keyH),
             _SideKey(label: 'Fn', active: _fn, onTap: _toggleFn, width: sideW, height: keyH),
-            _SideKey(label: 'Space', macroId: 'space', width: sideW, height: keyH),
+            _SideKey(label: labelOf('space', 'Space'), macroId: 'space', width: sideW, height: keyH),
           ]),
           // 中间：圆形方向键
-          MacDpad(fnActive: _fn, size: dpad),
+          MacDpad(fnActive: _fn, size: dpad, labels: labels),
           // 右列：Esc/Del / Cus2 / P/P / Tab
           sideCol([
-            _SideKey(label: 'Esc/Del', macroId: 'esc', width: sideW, height: keyH),
-            _SideKey(label: 'Cus2', macroId: 'custom2', width: sideW, height: keyH),
-            _SideKey(label: 'P/P', macroId: 'custom3', width: sideW, height: keyH),
-            _SideKey(label: 'Tab', macroId: 'tab', width: sideW, height: keyH),
+            _SideKey(label: labelOf('esc', 'Esc/Del'), macroId: 'esc', width: sideW, height: keyH),
+            _SideKey(label: labelOf('custom2', 'Backspace'), macroId: 'custom2', width: sideW, height: keyH),
+            _SideKey(label: labelOf('custom3', 'P/P'), macroId: 'custom3', width: sideW, height: keyH),
+            _SideKey(label: labelOf('tab', 'Tab'), macroId: 'tab', width: sideW, height: keyH),
           ]),
         ],
       );
-    });
+        });
+      },
+    );
   }
 }
 
@@ -137,13 +148,20 @@ class _SideKeyState extends State<_SideKey> {
             : null,
       ),
       child: Center(
-        child: Text(
-          widget.label ?? '',
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.2,
-            color: color,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              widget.label ?? '',
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.2,
+                color: color,
+              ),
+            ),
           ),
         ),
       ),
@@ -180,10 +198,18 @@ class _SideKeyState extends State<_SideKey> {
 
 /// Mac 风格圆形方向键：外环四个方向 + 中心 OK（确认 / 回车）
 class MacDpad extends StatefulWidget {
-  const MacDpad({super.key, this.fnActive = false, this.size = 168});
+  const MacDpad({
+    super.key,
+    this.fnActive = false,
+    this.size = 168,
+    this.labels = const <String, String>{},
+  });
 
   /// Fn 打开时四个方向变成多媒体键
   final bool fnActive;
+
+  /// 电脑端下发的自定义键面名称（按键 id → 显示文本）
+  final Map<String, String> labels;
 
   /// 圆盘直径（由外层按可用宽度计算）
   final double size;
@@ -250,7 +276,6 @@ class _MacDpadState extends State<MacDpad> {
       alignment: align,
       child: SmartKey(
         macroId: _macroOf(dir),
-        haptic: false,
         onDown: () => setState(() => _active = dir),
         onUp: () => setState(() => _active = null),
         child: AnimatedContainer(
@@ -263,11 +288,31 @@ class _MacDpadState extends State<MacDpad> {
             color: on ? accent.withValues(alpha: 0.30) : Colors.transparent,
             border: on ? Border.all(color: accent, width: 1.5) : null,
           ),
-          child: Icon(
-            _iconOf(dir),
-            size: _arrowIcon,
-            color: on ? Colors.white : const Color(0xFF9AA3B2),
-          ),
+          child: (() {
+            final custom = widget.labels[dir];
+            if (!widget.fnActive && custom != null && custom.isNotEmpty) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    custom,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: _arrowIcon * 0.62,
+                      fontWeight: FontWeight.w700,
+                      color: on ? Colors.white : const Color(0xFF9AA3B2),
+                    ),
+                  ),
+                ),
+              );
+            }
+            return Icon(
+              _iconOf(dir),
+              size: _arrowIcon,
+              color: on ? Colors.white : const Color(0xFF9AA3B2),
+            );
+          })(),
         ),
       ),
     );
@@ -312,15 +357,24 @@ class _MacDpadState extends State<MacDpad> {
                       : const Color(0xFF1F2530),
                   border: Border.all(color: const Color(0xFF39404D)),
                 ),
-                child: Text(
-                  'OK',
-                  style: TextStyle(
-                    fontSize: _okFont,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
-                    color: _active == 'center'
-                        ? Colors.white
-                        : const Color(0xFF8B94A3),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      (widget.labels['ok']?.isNotEmpty ?? false)
+                          ? widget.labels['ok']!
+                          : 'OK',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: _okFont,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                        color: _active == 'center'
+                            ? Colors.white
+                            : const Color(0xFF8B94A3),
+                      ),
+                    ),
                   ),
                 ),
               ),

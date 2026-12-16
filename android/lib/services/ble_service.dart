@@ -58,8 +58,8 @@ class BleService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startAdvertising() async {
-    await NativeBridge.instance.bleStart(deviceName);
+  Future<void> startAdvertising({bool silent = false}) async {
+    await NativeBridge.instance.bleStart(deviceName, silent: silent);
   }
 
   Future<void> stop() async {

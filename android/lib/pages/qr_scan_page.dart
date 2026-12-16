@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../services/screen_mode.dart';
 import '../services/transport_service.dart';
 
 /// 全屏扫码连接：扫到连接码/配对链接后直接连电脑。
@@ -15,7 +16,10 @@ class QrScanPage extends StatefulWidget {
 
 class _QrScanPageState extends State<QrScanPage> {
   final _controller = MobileScannerController(
-    autoStart: false,
+    // 由 MobileScanner 挂载后自动启动（autoStart），不再在父页面 initState
+    // 里提前 start——插件的 debug 逻辑会在挂载时先 force stop 一次，手动
+    // 提前启动会与之竞态导致黑屏/无画面。
+    autoStart: true,
     detectionSpeed: DetectionSpeed.normal,
     // 电脑屏幕上的二维码模块很小，用 1080p 取景才扫得动
     cameraResolution: const Size(1920, 1080),
@@ -24,30 +28,52 @@ class _QrScanPageState extends State<QrScanPage> {
 
   bool _handled = false;
   bool _torchOn = false;
+  String? _lastLoggedError;
 
   @override
   void initState() {
     super.initState();
-    _startCamera();
+    // 扫码页属于二级页面：期间锁定竖屏并恢复系统栏
+    ScreenMode.pushOverlay();
+    _controller.addListener(_onCameraState);
   }
 
-  /// 相机启动失败时（偶发 controllerUninitialized / 相机被占用）重试一次
-  Future<void> _startCamera() async {
+  @override
+  void dispose() {
+    _controller.removeListener(_onCameraState);
+    ScreenMode.popOverlay();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onCameraState() {
+    final err = _controller.value.error;
+    final text = err?.toString();
+    if (text != _lastLoggedError) {
+      _lastLoggedError = text;
+      if (err != null) {
+        debugPrint('scan: camera error -> $text');
+      } else if (_controller.value.isRunning) {
+        debugPrint('scan: camera started');
+      }
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 相机启动失败（偶发相机被占用 / 启动竞态）时手动重试
+  Future<void> _retryCamera() async {
+    if (_controller.value.isRunning) return;
+    debugPrint('scan: retry camera…');
+    try {
+      await _controller.stop();
+    } catch (_) {}
+    await Future.delayed(const Duration(milliseconds: 300));
     if (!mounted) return;
     try {
       await _controller.start();
-      debugPrint('scan: camera started');
       if (mounted) setState(() {});
     } catch (e) {
-      debugPrint('scan: camera start failed -> $e');
-      await Future.delayed(const Duration(milliseconds: 600));
-      if (!mounted) return;
-      try {
-        await _controller.start();
-          if (mounted) setState(() {});
-      } catch (e2) {
-        debugPrint('scan: camera retry failed -> $e2');
-      }
+      debugPrint('scan: retry failed -> $e');
     }
   }
 
@@ -109,12 +135,6 @@ class _QrScanPageState extends State<QrScanPage> {
   }
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
@@ -125,38 +145,71 @@ class _QrScanPageState extends State<QrScanPage> {
             controller: _controller,
             fit: BoxFit.cover,
             onDetect: _onDetect,
-            errorBuilder: (context, error, child) => const Center(
-              child: Text(
-                '相机不可用，请在系统设置里允许相机权限',
-                style: TextStyle(color: Colors.white70, fontSize: 14),
-              ),
-            ),
-          ),
-
-          // 中央：四角绿色扫码框 + 提示（原型 05 的结构）
-          Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 180,
-                  height: 180,
-                  child: Stack(
+            errorBuilder: (context, error, child) {
+              final detail = error.errorDetails?.message ?? '';
+              final message =
+                  error.errorCode == MobileScannerErrorCode.permissionDenied
+                      ? '未获得相机权限，请在系统设置里允许相机权限'
+                      : '相机不可用：${error.errorCode.name}'
+                          '${detail.isEmpty ? '' : '\n$detail'}';
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      _corner(Alignment.topLeft, true, true),
-                      _corner(Alignment.topRight, true, false),
-                      _corner(Alignment.bottomLeft, false, true),
-                      _corner(Alignment.bottomRight, false, false),
+                      const Icon(Icons.no_photography_outlined,
+                          color: Colors.white54, size: 36),
+                      const SizedBox(height: 12),
+                      Text(
+                        message,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 13, height: 1.5),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: _retryCamera,
+                        child: const Text('重试'),
+                      ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
-                const Text(
-                  '将电脑端二维码放入框内，自动识别连接',
-                  style: TextStyle(color: Color(0xFF8A93A3), fontSize: 11.5),
+              );
+            },
+          ),
+
+          // 中央：四角绿色扫码框 + 提示（原型 05 的结构）；相机报错时隐藏
+          ValueListenableBuilder<MobileScannerState>(
+            valueListenable: _controller,
+            builder: (context, state, _) {
+              if (state.error != null) return const SizedBox.shrink();
+              return Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 180,
+                      height: 180,
+                      child: Stack(
+                        children: [
+                          _corner(Alignment.topLeft, true, true),
+                          _corner(Alignment.topRight, true, false),
+                          _corner(Alignment.bottomLeft, false, true),
+                          _corner(Alignment.bottomRight, false, false),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const Text(
+                      '将电脑端二维码放入框内，自动识别连接',
+                      style:
+                          TextStyle(color: Color(0xFF8A93A3), fontSize: 11.5),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
 
           // 底部：补光 / 关闭（长按补光切换摄像头）

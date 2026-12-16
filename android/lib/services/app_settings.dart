@@ -1,5 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'debug_log.dart';
+
+/// 项目 GitHub 仓库地址（关于页入口）。
+const String kGithubRepoUrl = 'https://github.com/zsgm-bit/SzVoxTap';
 
 /// 本地偏好设置（落盘到 SharedPreferences）。
 class AppSettings extends ChangeNotifier {
@@ -15,7 +22,191 @@ class AppSettings extends ChangeNotifier {
   static const _kAirInvertY = 'air.invertY';
   static const _kAirArrowColor = 'air.arrowColor';
   static const _kAirArrowSize = 'air.arrowSize';
-  static const _kPanelFeedback = 'ui.panelFeedback';
+  static const _kShowTrail = 'ui.showTrail';
+  static const _kDebugMode = 'ui.debugMode';
+  static const _kDebugForward = 'ui.debugForward';
+  static const _kPlatformMode = 'touchpad.platformMode';
+  static const _kScrollSpeed = 'touchpad.scrollSpeed';
+  static const _kMultiFinger = 'touchpad.multiFinger';
+  static const _kThreeFingerDrag = 'touchpad.threeFingerDrag';
+  static const _kPinchZoom = 'touchpad.pinchZoom';
+  static const _kRotate = 'touchpad.rotate';
+  static const _kHaptic = 'touchpad.haptic';
+  static const _kHapticLevel = 'touchpad.hapticLevel';
+  static const _kHapticRhythm = 'touchpad.hapticRhythm';
+  static const _kEdgeFilter = 'touchpad.edgeFilter';
+  static const _kPalmRejection = 'touchpad.palmRejection';
+  static const _kPressureClick = 'touchpad.pressureClick';
+  static const _kFourLeft = 'touchpad.fourLeft';
+  static const _kFourRight = 'touchpad.fourRight';
+  static const _kFourUp = 'touchpad.fourUp';
+  static const _kFourDown = 'touchpad.fourDown';
+  static const _kFiveTap = 'touchpad.fiveTap';
+  static const _kFiveDoubleTap = 'touchpad.fiveDoubleTap';
+  static const _kFivePinch = 'touchpad.fivePinch';
+  static const _kFiveSpread = 'touchpad.fiveSpread';
+  static const _kMacCapsuleVisible = 'ui.macCapsuleVisible';
+  static const _kMacCapsuleOpacity = 'ui.macCapsuleOpacity';
+  static const _kSideKeys = 'touchpad.sideKeys';
+
+  /// 触控板当前对齐的系统：`win`（竖屏布局，默认）或 `mac`（横屏全屏触控板）。
+  String _platformMode = 'win';
+  String get platformMode => _platformMode;
+
+  /// 双指滚动速度倍率（0.4 ~ 2.5）
+  double _scrollSpeed = 1.0;
+  double get scrollSpeed => _scrollSpeed;
+
+  /// 四指 / 五指多指手势总开关
+  bool _multiFingerGestures = true;
+  bool get multiFingerGestures => _multiFingerGestures;
+
+  /// 三指拖移（默认关闭；关闭时三指上下滑为音量加减）
+  bool _threeFingerDrag = false;
+  bool get threeFingerDrag => _threeFingerDrag;
+
+  /// 双指捏合缩放 / 旋转
+  bool _pinchZoom = true;
+  bool get pinchZoom => _pinchZoom;
+
+  bool _rotateEnabled = true;
+  bool get rotateEnabled => _rotateEnabled;
+
+  /// 触感反馈、强度与节奏；强度与节奏默认跟随系统设置
+  bool _hapticEnabled = true;
+  bool get hapticEnabled => _hapticEnabled;
+
+  /// system（默认，跟随系统）/ light / medium / strong
+  String _hapticLevel = 'system';
+  String get hapticLevel => _hapticLevel;
+
+  /// system（默认，跟随系统）/ short / standard / double / long
+  String _hapticRhythm = 'system';
+  String get hapticRhythm => _hapticRhythm;
+
+  static const List<String> hapticLevels = [
+    'system',
+    'light',
+    'medium',
+    'strong',
+  ];
+  static const List<String> hapticRhythms = [
+    'system',
+    'short',
+    'standard',
+    'double',
+    'long',
+  ];
+
+  /// 画布边缘防误触 / 手掌大面积触点过滤
+  bool _edgeFilter = true;
+  bool get edgeFilter => _edgeFilter;
+
+  bool _palmRejection = true;
+  bool get palmRejection => _palmRejection;
+
+  /// 压感模拟重按（实验，默认关闭）
+  bool _pressureClick = false;
+  bool get pressureClick => _pressureClick;
+
+
+  // ------------------------------------------------------------ 多指手势映射
+  String _fourLeftAction = 'space_left';
+  String _fourRightAction = 'space_right';
+  String _fourUpAction = 'off';
+  String _fourDownAction = 'show_desktop';
+  String get fourLeftAction => _fourLeftAction;
+  String get fourRightAction => _fourRightAction;
+  String get fourUpAction => _fourUpAction;
+  String get fourDownAction => _fourDownAction;
+
+  String _fiveTapAction = 'voice';
+  String _fiveDoubleTapAction = 'voice_always_on';
+  String _fivePinchAction = 'launchpad';
+  String _fiveSpreadAction = 'show_desktop';
+  String get fiveTapAction => _fiveTapAction;
+  String get fiveDoubleTapAction => _fiveDoubleTapAction;
+  String get fivePinchAction => _fivePinchAction;
+  String get fiveSpreadAction => _fiveSpreadAction;
+
+  // ------------------------------------------------------ MAC 全屏胶囊/侧键
+  bool _macCapsuleVisible = true;
+  double _macCapsuleOpacity = 0.85;
+  bool get macCapsuleVisible => _macCapsuleVisible;
+  double get macCapsuleOpacity => _macCapsuleOpacity;
+
+  List<SideKeySlot> _leftSideKeys = List<SideKeySlot>.from(defaultLeftSideKeys);
+  List<SideKeySlot> _rightSideKeys = List<SideKeySlot>.from(defaultRightSideKeys);
+  List<SideKeySlot> get leftSideKeys => List.unmodifiable(_leftSideKeys);
+  List<SideKeySlot> get rightSideKeys => List.unmodifiable(_rightSideKeys);
+
+  static const List<SideKeySlot> defaultLeftSideKeys = [
+    SideKeySlot(enabled: true, action: 'home'),
+    SideKeySlot(enabled: true, action: 'custom1'),
+    SideKeySlot(enabled: true, action: 'space'),
+  ];
+
+  static const List<SideKeySlot> defaultRightSideKeys = [
+    SideKeySlot(enabled: true, action: 'esc'),
+    SideKeySlot(enabled: true, action: 'custom2'),
+    SideKeySlot(enabled: true, action: 'tab'),
+  ];
+
+  /// MAC 全屏侧键可选动作（对应电脑端按键映射的宏 ID）
+  static const List<(String, String)> sideKeyActions = [
+    ('home', '主页'),
+    ('esc', '退出'),
+    ('tab', 'Tab'),
+    ('space', '空格'),
+    ('ok', '回车'),
+    ('up', '上'),
+    ('down', '下'),
+    ('left', '左'),
+    ('right', '右'),
+    ('custom1', 'F4'),
+    ('custom2', 'Backspace'),
+    ('custom3', '自定义3'),
+    ('volumeup', '音量+'),
+    ('volumedown', '音量-'),
+    ('mediaback', '上一首'),
+    ('mediaforward', '下一首'),
+  ];
+
+  static String sideKeyLabel(String action) {
+    for (final (key, label) in sideKeyActions) {
+      if (key == action) return label;
+    }
+    return action;
+  }
+
+  /// 四指 / 五指手势可选动作：语音开关类在手机本地执行，其余为语义手势或鼠标键
+  static const List<(String, String)> gestureActionOptions = [
+    ('off', '关闭'),
+    ('voice', '语音开关'),
+    ('voice_always_on', '语音常开'),
+    ('lookup', '查词'),
+    ('mission_control', '调度中心 / 任务视图'),
+    ('show_desktop', '显示桌面'),
+    ('space_left', '上一桌面'),
+    ('space_right', '下一桌面'),
+    ('launchpad', '启动台 / 开始菜单'),
+    ('zoom_in', '放大'),
+    ('zoom_out', '缩小'),
+    ('rotate_left', '左旋转'),
+    ('rotate_right', '右旋转'),
+    ('volumeup', '音量+'),
+    ('volumedown', '音量-'),
+    ('left', '鼠标左键'),
+    ('right', '鼠标右键'),
+    ('middle', '鼠标中键'),
+  ];
+
+  static String gestureActionLabel(String action) {
+    for (final (key, label) in gestureActionOptions) {
+      if (key == action) return label;
+    }
+    return action;
+  }
 
   /// 单指按住不动多久触发「长按动作」（毫秒）。默认 500ms，范围 100~2000，步进 100。
   int _longPressMs = 500;
@@ -23,15 +214,14 @@ class AppSettings extends ChangeNotifier {
 
   // ------------------------------------------------------------ 触控板手势
   /// 手势 → 鼠标键的映射。'off' 表示该手势不发送任何按键。
-  /// 双指/三指轻点在 MIUI、ColorOS 等系统上会和「双指识屏」「三指截屏」
-  /// 抢触摸事件，所以默认关闭，只保留单指轻点（左键）与长按（右键）。
-  String _twoFingerClick = 'off';
+  /// 双指轻点默认右键（对齐妙控板）；三指轻点默认中键（可选查词/关闭）。
+  String _twoFingerClick = 'right';
   String get twoFingerClick => _twoFingerClick;
 
-  String _threeFingerClick = 'off';
+  String _threeFingerClick = 'middle';
   String get threeFingerClick => _threeFingerClick;
 
-  String _longPressAction = 'right';
+  String _longPressAction = 'lookup';
   String get longPressAction => _longPressAction;
 
   // ---------------------------------------------------------------- 飞鼠
@@ -56,21 +246,38 @@ class AppSettings extends ChangeNotifier {
   double get airArrowSize => _airArrowSize;
 
   // ---------------------------------------------------------------- 界面
-  /// 触控 / 飞鼠面板按下时的蓝色反馈样式：
-  /// - `inset`：内缩圆角块 + 淡蓝描边（默认，留白更像一张卡片）
-  /// - `full` ：无边框、无留白，铺满整个操控区
-  String _panelFeedback = 'inset';
-  String get panelFeedback => _panelFeedback;
+  /// 触控板移动轨迹（淡蓝小点渐隐）。默认开启，由设置页开关控制。
+  bool _showTrail = true;
+  bool get showTrail => _showTrail;
 
-  Future<void> setPanelFeedback(String v) async {
-    if (v != 'inset' && v != 'full') return;
-    if (v == _panelFeedback) return;
-    _panelFeedback = v;
+  Future<void> setShowTrail(bool v) async {
+    if (v == _showTrail) return;
+    _showTrail = v;
     notifyListeners();
-    try {
-      final sp = await SharedPreferences.getInstance();
-      await sp.setString(_kPanelFeedback, v);
-    } catch (_) {}
+    await _persist(_kShowTrail, v);
+  }
+
+  /// 调试模式：界面显示调试信息与调试日志面板。
+  bool _debugMode = false;
+  bool get debugMode => _debugMode;
+
+  Future<void> setDebugMode(bool v) async {
+    if (v == _debugMode) return;
+    _debugMode = v;
+    notifyListeners();
+    await _persist(_kDebugMode, v);
+  }
+
+  /// 把 App 调试日志经 CTRL 通道转发到电脑端（Debug 包 / 正式版都可用）。
+  bool _debugForward = false;
+  bool get debugForward => _debugForward;
+
+  Future<void> setDebugForward(bool v) async {
+    if (v == _debugForward) return;
+    _debugForward = v;
+    DebugLog.instance.setForward(v);
+    notifyListeners();
+    await _persist(_kDebugForward, v);
   }
 
   // ---------------------------------------------------------------- 双击
@@ -93,6 +300,32 @@ class AppSettings extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // ---------------------------------------------------------------- 键面名称
+  static const _kKeyLabels = 'keymap.labels';
+
+  /// 电脑端下发的自定义键面名称（按键 id → 显示文本，如 custom1 → F4）
+  Map<String, String> _keyLabels = <String, String>{};
+  Map<String, String> get keyLabels => _keyLabels;
+  String? keyLabel(String button) => _keyLabels[button];
+
+  Future<void> setKeyLabels(Map<String, dynamic> labels) async {
+    final next = <String, String>{};
+    labels.forEach((key, value) {
+      final text = value?.toString().trim() ?? '';
+      if (text.isNotEmpty) next[key] = text;
+    });
+    if (next.length == _keyLabels.length &&
+        next.entries.every((e) => _keyLabels[e.key] == e.value)) {
+      return;
+    }
+    _keyLabels = next;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_kKeyLabels, jsonEncode(next));
+    } catch (_) {}
+  }
+
   bool _loaded = false;
   bool get loaded => _loaded;
 
@@ -100,21 +333,60 @@ class AppSettings extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       _longPressMs = sp.getInt(_kLongPressMs) ?? 500;
-      _twoFingerClick = sp.getString(_kTwoFinger) ?? 'off';
-      _threeFingerClick = sp.getString(_kThreeFinger) ?? 'off';
-      _longPressAction = sp.getString(_kLongPressAction) ?? 'right';
+      _twoFingerClick = sp.getString(_kTwoFinger) ?? 'right';
+      _threeFingerClick = sp.getString(_kThreeFinger) ?? 'middle';
+      _longPressAction = sp.getString(_kLongPressAction) ?? 'lookup';
+      _platformMode = sp.getString(_kPlatformMode) == 'mac' ? 'mac' : 'win';
+      _scrollSpeed = (sp.getDouble(_kScrollSpeed) ?? 1.0).clamp(0.4, 2.5);
+      _multiFingerGestures = sp.getBool(_kMultiFinger) ?? true;
+      _threeFingerDrag = sp.getBool(_kThreeFingerDrag) ?? false;
+      _pinchZoom = sp.getBool(_kPinchZoom) ?? true;
+      _rotateEnabled = sp.getBool(_kRotate) ?? true;
+      _hapticEnabled = sp.getBool(_kHaptic) ?? true;
+      final hl = sp.getString(_kHapticLevel) ?? 'system';
+      _hapticLevel = hapticLevels.contains(hl) ? hl : 'system';
+      final hr = sp.getString(_kHapticRhythm) ?? 'system';
+      _hapticRhythm = hapticRhythms.contains(hr) ? hr : 'system';
+      _edgeFilter = sp.getBool(_kEdgeFilter) ?? true;
+      _palmRejection = sp.getBool(_kPalmRejection) ?? true;
+      _pressureClick = sp.getBool(_kPressureClick) ?? false;
+      _fourLeftAction = sp.getString(_kFourLeft) ?? 'space_left';
+      _fourRightAction = sp.getString(_kFourRight) ?? 'space_right';
+      _fourUpAction = sp.getString(_kFourUp) ?? 'off';
+      _fourDownAction = sp.getString(_kFourDown) ?? 'show_desktop';
+      _fiveTapAction = sp.getString(_kFiveTap) ?? 'voice';
+      _fiveDoubleTapAction =
+          sp.getString(_kFiveDoubleTap) ?? 'voice_always_on';
+      _fivePinchAction = sp.getString(_kFivePinch) ?? 'launchpad';
+      _fiveSpreadAction = sp.getString(_kFiveSpread) ?? 'show_desktop';
+      _macCapsuleVisible = sp.getBool(_kMacCapsuleVisible) ?? true;
+      _macCapsuleOpacity =
+          (sp.getDouble(_kMacCapsuleOpacity) ?? 0.85).clamp(0.15, 1.0);
+      _leftSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'left');
+      _rightSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'right');
       _airSensitivity = (sp.getDouble(_kAirSensitivity) ?? 2.6).clamp(1.0, 5.0);
       _airSmoothing = (sp.getDouble(_kAirSmoothing) ?? 0.55).clamp(0.0, 0.8);
       _airInvertY = sp.getBool(_kAirInvertY) ?? false;
       _airArrowColor = sp.getInt(_kAirArrowColor) ?? 0xFF26B36B;
       _airArrowSize = sp.getDouble(_kAirArrowSize) ?? 26;
-      final fb = sp.getString(_kPanelFeedback) ?? 'inset';
-      _panelFeedback = (fb == 'full') ? 'full' : 'inset';
+      _showTrail = sp.getBool(_kShowTrail) ?? true;
+      _debugMode = sp.getBool(_kDebugMode) ?? false;
+      _debugForward = sp.getBool(_kDebugForward) ?? false;
       _doubleKeys = (sp.getStringList(_kDoubleKeys) ?? const []).toSet();
+      final rawLabels = sp.getString(_kKeyLabels);
+      if (rawLabels != null && rawLabels.isNotEmpty) {
+        final decoded = jsonDecode(rawLabels);
+        if (decoded is Map) {
+          _keyLabels = decoded.map(
+              (key, value) => MapEntry(key.toString(), value.toString()));
+        }
+      }
     } catch (_) {
       // 读取失败就用默认值，不影响功能
     }
     _longPressMs = _longPressMs.clamp(100, 2000);
+    // 恢复上次的日志转发开关（DebugLog 在 main 里已 install）
+    DebugLog.instance.setForward(_debugForward);
     _loaded = true;
     notifyListeners();
   }
@@ -198,4 +470,282 @@ class AppSettings extends ChangeNotifier {
       await sp.setDouble(_kAirArrowSize, _airArrowSize);
     } catch (_) {}
   }
+
+  // ------------------------------------------------------------ 触控板扩展
+  Future<void> _persist(String key, Object value) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (value is bool) {
+        await sp.setBool(key, value);
+      } else if (value is double) {
+        await sp.setDouble(key, value);
+      } else if (value is int) {
+        await sp.setInt(key, value);
+      } else if (value is String) {
+        await sp.setString(key, value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setPlatformMode(String value) async {
+    final v = value == 'mac' ? 'mac' : 'win';
+    if (v == _platformMode) return;
+    _platformMode = v;
+    notifyListeners();
+    await _persist(_kPlatformMode, v);
+  }
+
+  Future<void> setScrollSpeed(double v) async {
+    final next = v.clamp(0.4, 2.5).toDouble();
+    if ((next - _scrollSpeed).abs() < 0.001) return;
+    _scrollSpeed = next;
+    notifyListeners();
+    await _persist(_kScrollSpeed, next);
+  }
+
+  Future<void> setMultiFingerGestures(bool v) async {
+    if (v == _multiFingerGestures) return;
+    _multiFingerGestures = v;
+    notifyListeners();
+    await _persist(_kMultiFinger, v);
+  }
+
+  Future<void> setThreeFingerDrag(bool v) async {
+    if (v == _threeFingerDrag) return;
+    _threeFingerDrag = v;
+    notifyListeners();
+    await _persist(_kThreeFingerDrag, v);
+  }
+
+  Future<void> setPinchZoom(bool v) async {
+    if (v == _pinchZoom) return;
+    _pinchZoom = v;
+    notifyListeners();
+    await _persist(_kPinchZoom, v);
+  }
+
+  Future<void> setRotateEnabled(bool v) async {
+    if (v == _rotateEnabled) return;
+    _rotateEnabled = v;
+    notifyListeners();
+    await _persist(_kRotate, v);
+  }
+
+  Future<void> setHapticEnabled(bool v) async {
+    if (v == _hapticEnabled) return;
+    _hapticEnabled = v;
+    notifyListeners();
+    await _persist(_kHaptic, v);
+  }
+
+  Future<void> setHapticLevel(String v) async {
+    if (!hapticLevels.contains(v)) return;
+    if (v == _hapticLevel) return;
+    _hapticLevel = v;
+    notifyListeners();
+    await _persist(_kHapticLevel, v);
+  }
+
+  Future<void> setHapticRhythm(String v) async {
+    if (!hapticRhythms.contains(v)) return;
+    if (v == _hapticRhythm) return;
+    _hapticRhythm = v;
+    notifyListeners();
+    await _persist(_kHapticRhythm, v);
+  }
+
+  Future<void> setEdgeFilter(bool v) async {
+    if (v == _edgeFilter) return;
+    _edgeFilter = v;
+    notifyListeners();
+    await _persist(_kEdgeFilter, v);
+  }
+
+  Future<void> setPalmRejection(bool v) async {
+    if (v == _palmRejection) return;
+    _palmRejection = v;
+    notifyListeners();
+    await _persist(_kPalmRejection, v);
+  }
+
+  Future<void> setPressureClick(bool v) async {
+    if (v == _pressureClick) return;
+    _pressureClick = v;
+    notifyListeners();
+    await _persist(_kPressureClick, v);
+  }
+
+  Future<void> setFourAction(String dir, String value) async {
+    final v = value.trim().toLowerCase();
+    switch (dir) {
+      case 'left':
+        if (_fourLeftAction == v) return;
+        _fourLeftAction = v;
+      case 'right':
+        if (_fourRightAction == v) return;
+        _fourRightAction = v;
+      case 'up':
+        if (_fourUpAction == v) return;
+        _fourUpAction = v;
+      case 'down':
+        if (_fourDownAction == v) return;
+        _fourDownAction = v;
+      default:
+        return;
+    }
+    notifyListeners();
+    final key = switch (dir) {
+      'left' => _kFourLeft,
+      'right' => _kFourRight,
+      'up' => _kFourUp,
+      _ => _kFourDown,
+    };
+    await _persist(key, v);
+  }
+
+  Future<void> setFiveAction(String gesture, String value) async {
+    final v = value.trim().toLowerCase();
+    switch (gesture) {
+      case 'tap':
+        if (_fiveTapAction == v) return;
+        _fiveTapAction = v;
+      case 'double':
+        if (_fiveDoubleTapAction == v) return;
+        _fiveDoubleTapAction = v;
+      case 'pinch':
+        if (_fivePinchAction == v) return;
+        _fivePinchAction = v;
+      case 'spread':
+        if (_fiveSpreadAction == v) return;
+        _fiveSpreadAction = v;
+      default:
+        return;
+    }
+    notifyListeners();
+    final key = switch (gesture) {
+      'tap' => _kFiveTap,
+      'double' => _kFiveDoubleTap,
+      'pinch' => _kFivePinch,
+      _ => _kFiveSpread,
+    };
+    await _persist(key, v);
+  }
+
+  Future<void> setMacCapsuleVisible(bool v) async {
+    if (v == _macCapsuleVisible) return;
+    _macCapsuleVisible = v;
+    notifyListeners();
+    await _persist(_kMacCapsuleVisible, v);
+  }
+
+  Future<void> setMacCapsuleOpacity(double v) async {
+    final next = v.clamp(0.15, 1.0).toDouble();
+    if ((next - _macCapsuleOpacity).abs() < 0.001) return;
+    _macCapsuleOpacity = next;
+    notifyListeners();
+    await _persist(_kMacCapsuleOpacity, next);
+  }
+
+  List<SideKeySlot>? _parseSideKeySlots(dynamic arr, String side) {
+    if (arr is! List || arr.length != 3) return null;
+    final out = <SideKeySlot>[];
+    for (final item in arr) {
+      if (item is! Map) return null;
+      final action = item['action']?.toString() ?? '';
+      if (!sideKeyActions.any((e) => e.$1 == action)) return null;
+      out.add(SideKeySlot(
+        enabled: item['enabled'] != false,
+        action: action,
+      ));
+    }
+    return out;
+  }
+
+  List<SideKeySlot> _decodeSideKeys(String? raw, String side) {
+    final fallback = List<SideKeySlot>.from(
+        side == 'left' ? defaultLeftSideKeys : defaultRightSideKeys);
+    if (raw == null || raw.isEmpty) return fallback;
+    try {
+      final obj = jsonDecode(raw);
+      if (obj is! Map) return fallback;
+      return _parseSideKeySlots(obj[side], side) ?? fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// 接收电脑端下发的 MAC 全屏侧键配置（与按键映射一同推送）。
+  Future<void> setSideKeys(Map<String, dynamic> payload) async {
+    final left = _parseSideKeySlots(payload['left'], 'left');
+    final right = _parseSideKeySlots(payload['right'], 'right');
+    if (left == null && right == null) return;
+    var changed = false;
+    if (left != null && !_sameSideKeys(left, _leftSideKeys)) {
+      _leftSideKeys = left;
+      changed = true;
+    }
+    if (right != null && !_sameSideKeys(right, _rightSideKeys)) {
+      _rightSideKeys = right;
+      changed = true;
+    }
+    if (!changed) return;
+    notifyListeners();
+    await _persistSideKeys();
+  }
+
+  bool _sameSideKeys(List<SideKeySlot> a, List<SideKeySlot> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].enabled != b[i].enabled || a[i].action != b[i].action) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _persistSideKeys() async {
+    final encoded = jsonEncode({
+      'left': _leftSideKeys.map((e) => e.toJson()).toList(),
+      'right': _rightSideKeys.map((e) => e.toJson()).toList(),
+    });
+    await _persist(_kSideKeys, encoded);
+  }
+
+  Future<void> setSideKey(String side, int index,
+      {bool? enabled, String? action}) async {
+    if (index < 0 || index >= 3) return;
+    if (side != 'left' && side != 'right') return;
+    final list = List<SideKeySlot>.from(
+        side == 'left' ? _leftSideKeys : _rightSideKeys);
+    final cur = list[index];
+    var next = cur;
+    if (enabled != null) next = next.copyWith(enabled: enabled);
+    if (action != null) {
+      if (!sideKeyActions.any((e) => e.$1 == action)) return;
+      next = next.copyWith(action: action);
+    }
+    if (next.enabled == cur.enabled && next.action == cur.action) return;
+    list[index] = next;
+    if (side == 'left') {
+      _leftSideKeys = list;
+    } else {
+      _rightSideKeys = list;
+    }
+    notifyListeners();
+    await _persistSideKeys();
+  }
+}
+
+class SideKeySlot {
+  const SideKeySlot({required this.enabled, required this.action});
+
+  final bool enabled;
+  final String action;
+
+  SideKeySlot copyWith({bool? enabled, String? action}) => SideKeySlot(
+        enabled: enabled ?? this.enabled,
+        action: action ?? this.action,
+      );
+
+  Map<String, Object> toJson() => {'enabled': enabled, 'action': action};
 }

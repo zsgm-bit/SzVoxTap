@@ -161,13 +161,15 @@ def make_connection_code(host: str, port: int, token: str = "",
 def make_pair_url(host: str, port: int, token: str = "",
                   uuid: str = DEFAULT_UUID, mode: str = "lan",
                   uport: int = 0) -> str:
-    """配对链接（参考 tranvoice）：http 格式，系统相机/微信可直接扫码打开。"""
+    """配对链接（参考 tranvoice：https://github.com/d0odLe/tranvoice）：
+    http 格式，系统相机/微信可直接扫码打开。"""
     extra = f"&uport={uport}" if uport else ""
     return (f"http://{host}:{port}/pair?host={host}&port={port}&uuid={uuid}"
             f"&mode={mode}{extra}&token={token}")
 
 
-# 配对页模板（参考 tranvoice pair-template.html 精简版）
+# 配对页模板（参考 tranvoice pair-template.html 精简版：
+# https://github.com/d0odLe/tranvoice）
 PAIR_PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -394,11 +396,11 @@ class TcpServer:
         self._pair_url = make_pair_url(host, port, self.token,
                                        uport=self._udp_port)
         self._code = code
-        LOG.info("TCP Server 监听 %s:%d（控制面）",
-                 ",".join(self.bound_hosts or hosts), port)
-        LOG.info("配对链接（二维码内容，系统相机可扫）: %s", self._pair_url)
-        LOG.info("连接码: %s", code)
-        LOG.info("配对页 PIN（浏览器扫码时需输入）: %s", self.pair_pin)
+        LOG.debug("TCP Server 监听 %s:%d（控制面）",
+                  ",".join(self.bound_hosts or hosts), port)
+        LOG.debug("配对链接（二维码内容，系统相机可扫）: %s", self._pair_url)
+        LOG.debug("连接码: %s", code)
+        LOG.debug("配对页 PIN（浏览器扫码时需输入）: %s", self.pair_pin)
         return ServerInfo(host=host, port=port, connection_code=code,
                           pair_url=self._pair_url, token=self.token,
                           pair_pin=self.pair_pin, udp_port=self._udp_port)
@@ -409,7 +411,7 @@ class TcpServer:
             while True:
                 await asyncio.sleep(PIN_ROTATE_SECONDS)
                 self.pair_pin = new_pair_pin()
-                LOG.info("配对 PIN 已轮换：%s", self.pair_pin)
+                LOG.debug("配对 PIN 已轮换：%s", self.pair_pin)
                 try:
                     self._on_event({"state": "pin_rotated",
                                     "pin": self.pair_pin})

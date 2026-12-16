@@ -24,6 +24,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 高采样率传感器（Android 12+ 超过 200Hz 才需要；飞鼠用 50Hz，声明上更保险） -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <!-- 触控板触感反馈（自定义强度/节奏时调用系统振动器） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 扫码功能 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
