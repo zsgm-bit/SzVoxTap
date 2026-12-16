@@ -260,7 +260,10 @@ def test_builtin_config(cfg: dict) -> tuple[bool, str]:
     if err:
         return False, err
     if cfg.get("protocol") == "doubao_cloud":
-        return True, "豆包输入法云端参数已校验（保存后下次识别生效）"
+        # 豆包云端走上游 WebSocket/protobuf 私有协议，标准库无法安全握手；
+        # 这里只校验字段，必须明确告知，避免把「校验通过」误读成「服务连通」。
+        return True, ("豆包输入法云端参数格式合法（仅字段校验，未做真实握手）；"
+                      "实际连通性以首次识别结果为准")
     return test_engine({
         "name": cfg.get("name") or "doubao_api",
         "type": "openai" if cfg.get("protocol") in ("openai", "http") else "http",
