@@ -2,6 +2,7 @@
 """szVoxTap Windows 端命令行原型。
 
 用法示例：
+    python -m voxtap_win.cli --check-engine
     python -m voxtap_win.cli --list
     python -m voxtap_win.cli --connect szVoxTap --engine doubao_api
     python -m voxtap_win.cli --wav samples/speech16k.wav --no-inject --verbose
@@ -43,19 +44,21 @@ class Pipeline:
         self.stats = {"frames": 0, "gaps": 0, "bytes": 0}
 
     # ---- 录音生命周期 ---------------------------------------------
-    def start_recording(self) -> None:
+    def start_recording(self) -> bool:
         if self.session is not None:
             log("已在录音，忽略 rec_start")
-            return
+            return True
         self.session = AsrSession(self.args.engine, self.args.verbose, self._on_partial)
         try:
             self.session.open()
         except Exception as exc:
             log("识别引擎启动失败：%s" % exc)
+            log("请先运行 --check-engine 定位缺失项（上游代码 / opus.dll / 凭据）")
             self.session = None
-            return
+            return False
         self.stats = {"frames": 0, "gaps": 0, "bytes": 0}
         log("开始接收音频（engine=%s）" % self.args.engine)
+        return True
 
     def _on_partial(self, text: str) -> None:
         if self.args.quiet_partial:
@@ -178,7 +181,8 @@ def play_wav(path: Path, pipeline: Pipeline, loop: bool = False) -> None:
             raise SystemExit("wav 需为 16kHz 单声道 16bit：%s" % path)
         pcm = wav.readframes(wav.getnframes())
     log("载入 %s：%.2fs 音频" % (path.name, len(pcm) / 32000.0))
-    pipeline.start_recording()
+    if not pipeline.start_recording():
+        raise SystemExit(2)
     t0 = time.perf_counter()
     frames = 0
     for offset in range(0, len(pcm), FRAME_BYTES):
@@ -220,6 +224,60 @@ async def run_ble(args) -> None:
         await ble.disconnect()
 
 
+def check_engine(engine: str) -> int:
+    """只读自检：把「语音不可用」定位到具体缺件。不联网、不加载 DLL。"""
+    from .opus_dec import find_opus_dll
+    from .paths import UPSTREAM_APP
+
+    print("引擎自检（只读）  engine=%s" % engine)
+    print("  上游目录 : %s" % UPSTREAM_APP)
+    ok = True
+
+    if (UPSTREAM_APP / "api_common.py").is_file():
+        print("  [OK]     api_common.py")
+    else:
+        print("  [缺失]   api_common.py —— win/third_party/ 被 .gitignore 排除，"
+              "clone 仓库后需自行补齐")
+        ok = False
+
+    import os
+
+    dll = os.environ.get("VOX_OPUS_DLL") or str(UPSTREAM_APP / "opus.dll")
+    if Path(dll).is_file():
+        print("  [OK]     opus.dll : %s" % dll)
+    elif find_opus_dll():
+        print("  [OK]     opus.dll : %s（备用查找路径）" % find_opus_dll())
+    else:
+        print("  [缺失]   opus.dll（可用 VOX_OPUS_DLL 指定）")
+        ok = False
+
+    if engine not in ENGINE_SPECS:
+        print("  [错误]   未知引擎 %r；CLI 可选：%s"
+              % (engine, ", ".join(sorted(ENGINE_SPECS))))
+        print("           GUI 下拉里的「豆包本地 SDK / doubao_sdk」是占位，未接入")
+        ok = False
+    else:
+        module_name, class_name = ENGINE_SPECS[engine]
+        if (UPSTREAM_APP / (module_name + ".py")).is_file():
+            print("  [OK]     %s.py -> %s" % (module_name, class_name))
+        else:
+            print("  [缺失]   %s.py（引擎 %s 的上游模块）" % (module_name, engine))
+            ok = False
+
+    cfg = {"doubao_api": "doubao_api.json", "qwen": "qwen.json",
+           "baidu": "baidu.json", "wetype": "wetype.json"}.get(engine)
+    if cfg:
+        if (UPSTREAM_APP / cfg).is_file():
+            print("  [OK]     %s（凭据/设备信息）" % cfg)
+        else:
+            print("  [提示]   缺 %s：上游首次会尝试自动注册设备（需能访问其服务），"
+                  "离线环境请手动补齐" % cfg)
+
+    print("结论：%s" % ("就绪，可执行 --wav 离线验收"
+                      if ok else "未就绪，按上面 [缺失]/[错误] 补齐后重试"))
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voxtap-win",
                                      description="szVoxTap Windows 伴侣（CLI 原型）")
@@ -229,8 +287,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="连接手机并进入语音管道")
     parser.add_argument("--name", default="SzVoxTap", help="蓝牙广播名前缀（默认 SzVoxTap）")
     parser.add_argument("--address", help="直接指定 BLE 地址，跳过扫描")
+    parser.add_argument("--check-engine", action="store_true",
+                        help="只读自检引擎依赖是否就绪（不联网、不加载 DLL）")
     parser.add_argument("--engine", default="doubao_api", choices=sorted(ENGINE_SPECS),
-                        help="识别引擎（默认 doubao_api）")
+                        help="识别引擎（默认 doubao_api；仅 5 个内置名，不支持 custom:<id>）")
     parser.add_argument("--wav", type=Path, help="离线回放 wav（16k 单声道 16bit）")
     parser.add_argument("--no-inject", action="store_true", help="只识别，不注入")
     parser.add_argument("--smart", action="store_true", help="识别后做豆包智能整理")
@@ -249,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         candidate = Path.cwd() / "hotwords.txt"
         args.hotwords = candidate if candidate.is_file() else None
     try:
+        if args.check_engine:
+            return check_engine(args.engine)
         if args.wav:
             pipeline = Pipeline(args)
             try:
