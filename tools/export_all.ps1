@@ -22,6 +22,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+# 安装包文件名时间戳同时注入 App 版本展示（0.6.0+2 (yyyyMMdd_HHmmss)）
+$env:VOX_BUILD_TAG = $stamp
 $outDir = Join-Path $root ("dist\export_{0}" -f $stamp)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 

@@ -10,11 +10,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Dart 与原生之间的唯一门面：BLE / HID / 音频 / 权限 / 控制包。
@@ -532,6 +534,47 @@ class VoxTapChannel(
                 val amplitudes = (call.argument<List<*>>("amplitudes") ?: emptyList<Any>())
                     .mapNotNull { (it as? Number)?.toInt() }
                 result.success(doHaptic(durations, amplitudes))
+            }
+
+            // 应用更新：下载的 APK 存放在应用缓存目录，由系统安装器安装
+            "update.cacheDir" -> {
+                result.success(activity.cacheDir.absolutePath)
+            }
+
+            "update.install" -> {
+                val path = call.argument<String>("path")?.trim().orEmpty()
+                val file = File(path)
+                if (path.isEmpty() || !file.isFile) {
+                    result.error("bad_args", "安装包不存在", null)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !activity.packageManager.canRequestPackageInstalls()
+                ) {
+                    // 未授予「安装未知应用」：跳到对应系统设置页，授权后返回再点安装
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:" + activity.packageName),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(intent)
+                    } catch (_: Exception) {
+                    }
+                    result.success("need_permission")
+                } else {
+                    try {
+                        val uri = FileProvider.getUriForFile(
+                            activity, activity.packageName + ".fileprovider", file)
+                        val intent = Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "application/vnd.android.package-archive")
+                            .addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        activity.startActivity(intent)
+                        result.success("started")
+                    } catch (e: Exception) {
+                        result.error("install_failed", e.message ?: "无法启动安装器", null)
+                    }
+                }
             }
 
             else -> result.notImplemented()

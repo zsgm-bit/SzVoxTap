@@ -16,6 +16,7 @@ import '../services/input_mode.dart';
 import '../services/native_bridge.dart';
 import '../services/screen_mode.dart';
 import '../services/transport_service.dart';
+import '../services/updater.dart';
 import 'help_page.dart';
 import 'qr_scan_page.dart';
 
@@ -1179,28 +1180,160 @@ class DebugSettingsPage extends StatelessWidget {
   }
 }
 
-/// 二级页：关于。
-class AboutSettingsPage extends StatelessWidget {
+/// 二级页：关于 + 检查更新 / 下载安装更新。
+class AboutSettingsPage extends StatefulWidget {
   const AboutSettingsPage({super.key});
 
-  Future<void> _openGithub(BuildContext context) async {
+  @override
+  State<AboutSettingsPage> createState() => _AboutSettingsPageState();
+}
+
+class _AboutSettingsPageState extends State<AboutSettingsPage> {
+  bool _checking = false;
+  bool _downloading = false;
+  double _progress = 0;
+  bool _statusIsError = false;
+  String? _status;
+  AppRelease? _release;
+  AppAsset? _asset;
+  bool _hasUpdate = false;
+  String? _downloadedPath;
+
+  Future<void> _openUrl(BuildContext context, String url) async {
     var ok = false;
     try {
-      ok = await NativeBridge.instance.openUrl(kGithubRepoUrl);
+      ok = await NativeBridge.instance.openUrl(url);
     } catch (_) {
       ok = false;
     }
     if (!context.mounted || ok) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('无法打开浏览器，请手动访问 $kGithubRepoUrl'),
-        backgroundColor: Color(0xFFE85D5D),
+      SnackBar(
+        content: Text('无法打开浏览器，请手动访问 $url'),
+        backgroundColor: const Color(0xFFE85D5D),
       ),
     );
   }
 
+  Future<void> _checkUpdate() async {
+    if (_checking || _downloading) return;
+    setState(() {
+      _checking = true;
+      _statusIsError = false;
+      _status = '正在检查更新…';
+    });
+    try {
+      final result = await UpdateService.instance.check(appVersionName);
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _release = result.release;
+        _hasUpdate = result.hasUpdate;
+        _asset = result.asset;
+        _downloadedPath = null;
+        _status = result.hasUpdate
+            ? '发现新版本 ${result.release.tagName}'
+            : '已是最新版本 v$appVersionName';
+      });
+    } on UpdateException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _statusIsError = true;
+        _status = '检查更新失败：${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _statusIsError = true;
+        _status = '检查更新失败：$e';
+      });
+    }
+  }
+
+  Future<void> _downloadAndInstall() async {
+    final release = _release;
+    final asset = _asset;
+    if (release == null || asset == null || _downloading) return;
+    final existing = _downloadedPath;
+    if (existing != null) {
+      await _installApk(existing);
+      return;
+    }
+    setState(() {
+      _downloading = true;
+      _progress = 0;
+      _statusIsError = false;
+      _status = '正在下载更新… 0%';
+    });
+    try {
+      final path = await UpdateService.instance.downloadApk(
+        release,
+        asset,
+        onProgress: (got, total) {
+          if (!mounted || total <= 0) return;
+          final pct = (got * 100 / total).clamp(0, 100).toDouble();
+          setState(() {
+            _progress = pct;
+            _status = '正在下载更新… ${pct.round()}%'
+                '（${(got / 1048576).toStringAsFixed(1)} / '
+                '${(total / 1048576).toStringAsFixed(1)} MB）';
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _downloadedPath = path;
+        _status = '下载完成，正在拉起安装器…';
+      });
+      await _installApk(path);
+    } on UpdateException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _statusIsError = true;
+        _status = '下载失败：${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _statusIsError = true;
+        _status = '下载失败：$e';
+      });
+    }
+  }
+
+  Future<void> _installApk(String path) async {
+    try {
+      final state = await NativeBridge.instance.installApk(path);
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = false;
+        if (state == 'need_permission') {
+          _status = '请在系统设置中允许「安装未知应用」，授权后返回再点“安装更新”';
+        } else if (state == 'started') {
+          _status = '已拉起系统安装器，请按提示完成更新';
+        } else {
+          _status = '安装器未启动，可打开发布页手动下载';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = true;
+        _status = '无法启动安装器：$e';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final release = _release;
+    final asset = _asset;
+    final notes = (release?.notes ?? '').trim();
     return _SubPage(
       title: '关于',
       children: [
@@ -1214,8 +1347,111 @@ class AboutSettingsPage extends StatelessWidget {
               _LinkRow(
                 label: 'GitHub',
                 value: kGithubRepoUrl,
-                onTap: () => _openGithub(context),
+                onTap: () => _openUrl(context, kGithubRepoUrl),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _LinkRow(
+                label: '更新',
+                value: _checking
+                    ? '正在检查更新…'
+                    : (_downloading ? '下载中…' : '检查最新版本'),
+                onTap: _checking || _downloading ? () {} : _checkUpdate,
+              ),
+              if (_status != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 2),
+                  child: Text(
+                    _status!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _statusIsError
+                          ? const Color(0xFFE85D5D)
+                          : const Color(0xFFB9C1CE),
+                    ),
+                  ),
+                ),
+              if (_downloading) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: _progress > 0 ? _progress / 100 : null,
+                  backgroundColor: const Color(0xFF23272F),
+                  color: const Color(0xFF00B578),
+                ),
+              ],
+              if (_hasUpdate && release != null) ...[
+                const _Divider(),
+                _InfoRow(label: '最新版本', value: release.tagName),
+                if (notes.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      notes.length > 300
+                          ? '${notes.substring(0, 300)}…'
+                          : notes,
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFF7A8290)),
+                    ),
+                  ),
+                if (asset == null)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      '该版本未附带 Android 安装包，请打开发布页手动下载',
+                      style: TextStyle(fontSize: 11, color: Color(0xFFE85D5D)),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    if (asset != null)
+                      Expanded(
+                        child: SizedBox(
+                          height: 34,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00B578),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6)),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              textStyle: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            onPressed: _downloading ? null : _downloadAndInstall,
+                            child: Text(_downloading
+                                ? '下载中…'
+                                : (_downloadedPath != null ? '安装更新' : '下载并更新')),
+                          ),
+                        ),
+                      ),
+                    if (asset != null) const SizedBox(width: 8),
+                    SizedBox(
+                      height: 34,
+                      child: OutlinedButton(
+                        onPressed: () => _openUrl(
+                          context,
+                          release.htmlUrl.isEmpty
+                              ? kReleasesPageUrl
+                              : release.htmlUrl,
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                        child: const Text('打开发布页'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

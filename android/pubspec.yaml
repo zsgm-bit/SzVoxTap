@@ -1,7 +1,7 @@
 name: szvoxtap_app
 description: "szVoxTap 声控版：手机作为触控板、宏键盘与麦克风。"
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.6.0+2
 
 environment:
   sdk: ^3.14.0

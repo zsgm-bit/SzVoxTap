@@ -15,6 +15,12 @@ import 'services/screen_mode.dart';
 import 'services/transport_service.dart';
 
 late final String appVersion;
+late final String appVersionName;
+
+/// 构建时间戳由构建脚本通过 `--dart-define=VOX_BUILD_TAG=...` 注入，
+/// 与安装包文件名中的时间一致；未注入时界面只显示语义版本+构建号。
+const String kBuildTag =
+    String.fromEnvironment('VOX_BUILD_TAG', defaultValue: '');
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,7 +31,9 @@ void main() async {
   // 读取配置文件：决定正式版是否显示 Debug 入口
   await AppConfig.load();
   final pkg = await PackageInfo.fromPlatform();
-  appVersion = "${pkg.version}+${pkg.buildNumber}";
+  appVersionName = pkg.version;
+  final baseVersion = "$appVersionName+${pkg.buildNumber}";
+  appVersion = kBuildTag.isEmpty ? baseVersion : "$baseVersion ($kBuildTag)";
   BleService.instance;
   HidService.instance;
   AudioService.instance;

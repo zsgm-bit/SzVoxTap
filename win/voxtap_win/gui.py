@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     from PyQt5.QtCore import (
-        QObject, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal,
+        QObject, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal,
     )
     from PyQt5.QtGui import (
         QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,
@@ -35,9 +36,9 @@ try:
         QColorDialog, QComboBox, QDialog, QFileDialog, QFrame,
         QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView,
         QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-        QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-        QSlider, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
-        QTextBrowser, QVBoxLayout, QWidget,
+        QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
+        QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableWidget,
+        QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
     )
 except ImportError:  # pragma: no cover
     sys.stderr.write(
@@ -45,6 +46,8 @@ except ImportError:  # pragma: no cover
         "也可以继续用命令行模式：python -m voxtap_win\n")
     raise SystemExit(2)
 
+from . import __version__, updater
+from .buildinfo import display_version
 from .keymap import BUTTONS, PRESSES, get_keymap
 from .paths import config_dir, package_asset
 from .runtime import ServerRuntime, hidden_subprocess_kwargs
@@ -52,7 +55,7 @@ from .tcp_server import get_local_ips
 from .helptext import as_html as help_html
 
 APP_ID = "szvoxtap.desktop.gui"
-APP_VERSION = "0.5.0"
+APP_VERSION = __version__
 GITHUB_URL = "https://github.com/zsgm-bit/SzVoxTap"
 ICON_PATH = package_asset("app.png")
 LOG_DIR = config_dir()
@@ -1181,7 +1184,7 @@ class MainWindow(QWidget):
 
         self._build_ui()
         self._set_offline()
-        self.lbl_version.setText("v%s" % APP_VERSION)
+        self.lbl_version.setText(display_version())
         self._refresh_keys()
         self._load_phone_debug_file()
         self._refresh_phone_debug_view()
@@ -3844,9 +3847,9 @@ class MainWindow(QWidget):
         box.setIcon(QMessageBox.Information)
         box.setWindowTitle("关于 szVoxTap")
         box.setText(
-            "szVoxTap 电脑端 · v%s\n\n"
+            "szVoxTap 电脑端 · %s\n\n"
             "手机遥控 / 按键映射 / 语音输入 / 飞鼠\n"
-            "局域网 · USB · 蓝牙 HID" % APP_VERSION)
+            "局域网 · USB · 蓝牙 HID" % display_version())
         box.setInformativeText("GitHub 仓库：%s" % GITHUB_URL)
         btn_github = box.addButton("打开 GitHub 仓库", QMessageBox.ActionRole)
         btn_close = box.addButton("关闭", QMessageBox.RejectRole)
@@ -3901,8 +3904,123 @@ class MainWindow(QWidget):
             "把连接码粘贴到手机端「设置 → IP 直连」页面即可完成配对。")
 
     def _check_update(self) -> None:
-        QMessageBox.information(self, "检查更新",
-                                "当前已是最新版本 %s" % APP_VERSION)
+        if getattr(self, "_update_thread", None) is not None:
+            return
+        self._append_log("正在检查更新…")
+        thread = _UpdateCheckThread(updater.fetch_latest_release, self)
+        thread.done.connect(self._on_update_checked)
+        thread.finished.connect(thread.deleteLater)
+        self._update_thread = thread
+        thread.start()
+
+    def _on_update_checked(self, release, error) -> None:
+        self._update_thread = None
+        if error is not None:
+            self._append_log("检查更新失败：%s" % error)
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("检查更新")
+            box.setText("检查更新失败")
+            box.setInformativeText(str(error))
+            btn_page = box.addButton("打开发布页", QMessageBox.ActionRole)
+            btn_close = box.addButton("关闭", QMessageBox.RejectRole)
+            box.setDefaultButton(btn_close)
+            box.exec_()
+            if box.clickedButton() == btn_page:
+                self._open_external_url(updater.RELEASES_PAGE)
+            return
+        if not updater.is_newer(release.tag_name, APP_VERSION):
+            self._append_log("检查更新：已是最新版本 %s（远端 %s）"
+                             % (display_version(), release.tag_name))
+            QMessageBox.information(
+                self, "检查更新",
+                "当前已是最新版本 %s\n\n远端最新：%s"
+                % (display_version(), release.tag_name))
+            return
+        asset = updater.select_windows_asset(release)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("发现新版本")
+        box.setText("发现新版本 %s" % release.tag_name)
+        info = ["当前版本：%s" % display_version()]
+        if asset is not None:
+            size_mb = asset.size / 1048576.0
+            info.append("更新包：%s%s" % (
+                asset.name, ("（%.1f MB）" % size_mb) if size_mb else ""))
+        else:
+            info.append("该 Release 未附带 Windows 更新包，可打开发布页手动下载")
+        notes = (release.notes or "").strip()
+        if notes:
+            info.append("")
+            info.append(notes[:400] + ("…" if len(notes) > 400 else ""))
+        box.setInformativeText("\n".join(info))
+        btn_update = (box.addButton("下载并更新", QMessageBox.AcceptRole)
+                      if asset is not None else None)
+        btn_page = box.addButton("打开发布页", QMessageBox.ActionRole)
+        btn_close = box.addButton("取消", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_update or btn_page)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked == btn_update and asset is not None:
+            self._start_update(release, asset)
+        elif clicked == btn_page:
+            self._open_external_url(release.html_url or updater.RELEASES_PAGE)
+
+    def _start_update(self, release, asset) -> None:
+        safe_tag = re.sub(r"[^0-9A-Za-z._-]", "_", release.tag_name) or "latest"
+        update_dir = config_dir() / "updates" / safe_tag
+        progress = QProgressDialog(self)
+        progress.setLabelText("正在下载更新…")
+        progress.setRange(0, 100)
+        progress.setWindowTitle("下载更新")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        self._append_log("开始下载更新 %s（%s）" % (release.tag_name, asset.name))
+        thread = _UpdateDownloadThread(asset, update_dir, self)
+        thread.progress.connect(
+            lambda got, total, p=progress, a=asset:
+                self._on_update_progress(p, got, total, a))
+        thread.done.connect(
+            lambda exe, err, p=progress, r=release:
+                self._on_update_downloaded(p, r, exe, err))
+        thread.finished.connect(thread.deleteLater)
+        self._update_download_thread = thread
+        thread.start()
+
+    def _on_update_progress(self, dialog, got: int, total: int, asset) -> None:
+        if total <= 0:
+            total = asset.size
+        if total > 0:
+            percent = min(100, int(got * 100 / total))
+            dialog.setLabelText("正在下载更新… %d%%（%.1f / %.1f MB）" % (
+                percent, got / 1048576.0, total / 1048576.0))
+            dialog.setValue(percent)
+        else:
+            dialog.setLabelText("正在下载更新… %.1f MB" % (got / 1048576.0))
+
+    def _on_update_downloaded(self, dialog, release, exe, error) -> None:
+        self._update_download_thread = None
+        dialog.close()
+        dialog.deleteLater()
+        if error is not None:
+            self._append_log("更新失败：%s" % error)
+            QMessageBox.warning(self, "更新失败",
+                                "下载或解压更新失败：\n%s" % error)
+            return
+        try:
+            subprocess.Popen([str(exe)], cwd=str(Path(exe).parent), close_fds=True)
+        except Exception as exc:
+            self._append_log("启动新版本失败：%r" % exc)
+            QMessageBox.warning(
+                self, "更新失败",
+                "新版本已下载到：\n%s\n但启动失败：\n%s\n\n可手动运行该文件。"
+                % (exe, exc))
+            return
+        self._append_log("已下载并启动新版本 %s：%s，当前程序退出"
+                         % (release.tag_name, exe))
+        QApplication.quit()
 
     def _open_log_dir(self) -> None:
         try:
@@ -3927,7 +4045,7 @@ class MainWindow(QWidget):
                     if hasattr(self, "cb_log_days") else 0)
             lines = [
                 "szVoxTap %s  导出时间 %s  调试模式=%s  通道=%s"
-                % (APP_VERSION, time.strftime("%Y-%m-%d %H:%M:%S"),
+                % (display_version(), time.strftime("%Y-%m-%d %H:%M:%S"),
                    "开" if getattr(self, "_debug", False) else "关",
                    {"lan": "网络", "usb": "有线", "bt": "蓝牙"}.get(
                        self._channel(), self._channel())),
@@ -5378,6 +5496,46 @@ class Bridge(QObject):
     partial = pyqtSignal(str)
     input = pyqtSignal(dict, str)
     phone_debug = pyqtSignal(list, str)
+
+
+class _UpdateCheckThread(QThread):
+    """后台检查最新 GitHub Release，避免阻塞界面。"""
+
+    done = pyqtSignal(object, object)
+
+    def __init__(self, fetch, parent=None) -> None:
+        super().__init__(parent)
+        self._fetch = fetch
+
+    def run(self) -> None:
+        try:
+            release = self._fetch()
+            error = None
+        except Exception as exc:
+            release, error = None, exc
+        self.done.emit(release, error)
+
+
+class _UpdateDownloadThread(QThread):
+    """后台下载并解压 Windows 更新包。"""
+
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal(object, object)
+
+    def __init__(self, asset, update_dir: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._asset = asset
+        self._update_dir = update_dir
+
+    def run(self) -> None:
+        try:
+            exe = updater.install_update(
+                self._asset, self._update_dir,
+                progress=lambda got, total: self.progress.emit(got, total))
+            error = None
+        except Exception as exc:
+            exe, error = None, exc
+        self.done.emit(exe, error)
 
 
 class _BridgeLogHandler(logging.Handler):

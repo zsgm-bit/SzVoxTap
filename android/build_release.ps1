@@ -22,7 +22,11 @@ $env:Path = (Join-Path $sdk 'platform-tools') + ';' +
 Set-Location (Join-Path $PSScriptRoot '.')
 Write-Output "cwd=$PWD"
 Write-Output "pubspec=$(Test-Path 'pubspec.yaml')"
-& $flutter build apk --release --split-per-abi
+# 构建时间戳注入界面显示（0.6.0+2 (tag)），与导出包文件名一致
+$buildTag = $env:VOX_BUILD_TAG
+if (-not $buildTag) { $buildTag = Get-Date -Format 'yyyyMMddHHmmss' }
+Write-Output "buildTag=$buildTag"
+& $flutter build apk --release --split-per-abi --dart-define=VOX_BUILD_TAG=$buildTag
 
 if ($LASTEXITCODE -eq 0) {
     $dir = Join-Path $root 'android\build\app\outputs\flutter-apk'

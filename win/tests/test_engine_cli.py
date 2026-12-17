@@ -77,6 +77,8 @@ def test_engine_add_requires_type_and_valid_fields(tmp_path, monkeypatch, capsys
 
 def test_check_engine_cli_custom_ready_and_missing(tmp_path, monkeypatch, capsys):
     _isolate(tmp_path, monkeypatch)
+    # CI / 精简环境没有 libopus：只测自检逻辑本身，不依赖本机动态库
+    monkeypatch.setattr(cli, "_find_opus_readonly", lambda: (True, "opus.dll"))
     cfg = engine_config.upsert_engine({
         "name": "远端转写", "type": "openai",
         "url": "http://127.0.0.1:9/v1", "token": "secret-should-not-be-printed",

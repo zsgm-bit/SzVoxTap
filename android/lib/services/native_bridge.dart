@@ -140,6 +140,15 @@ class NativeBridge {
       await invoke<bool>('open.url', {'url': url}) ?? false;
 
   Future<void> setMode(int mode) => invoke<void>('mode.set', {'mode': mode});
+
+  // ---- 应用更新 -------------------------------------------------
+  /// 应用缓存目录（保存下载的更新 APK）。
+  Future<String> updateCacheDir() async =>
+      await invoke<String>('update.cacheDir') ?? '';
+
+  /// 拉起系统安装器安装 APK；返回 'started' 或 'need_permission'。
+  Future<String> installApk(String path) async =>
+      await invoke<String>('update.install', {'path': path}) ?? '';
 }
 
 class NativeException implements Exception {

@@ -15,6 +15,7 @@
 """
 import ast
 import importlib.util
+import json
 import os
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -51,6 +52,14 @@ datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
 datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
                "third_party/DoubaoVoiceIME/app")
+
+# 构建时间戳随包附带：界面显示 v0.6.0 (20261217113523)，与 exe 文件名一致
+_build_info_dir = os.path.join(ROOT, "build", "build_info")
+os.makedirs(_build_info_dir, exist_ok=True)
+_build_info_path = os.path.join(_build_info_dir, "build_info.json")
+with open(_build_info_path, "w", encoding="utf-8") as _fh:
+    json.dump({"build_tag": TAG}, _fh, ensure_ascii=False)
+datas.append((_build_info_path, "voxtap_win"))
 
 # 上游引擎是运行时从 _MEIPASS 目录 sys.path 动态 import 的，静态分析看不到它们，
 # 所以它们用到的纯 Python 标准库（wave、winreg…）不会被自动收集——漏了就是运行到

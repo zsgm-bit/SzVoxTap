@@ -10,9 +10,11 @@ English: Turn an Android phone into a second microphone and a wireless input dev
 
 | 组件 | 当前版本 | 说明 |
 |---|---|---|
-| Windows 伴侣 | `0.5.0` | `win/voxtap_win/gui.py` 中的 `APP_VERSION` |
-| Android 端 | `0.1.0+1` | `android/pubspec.yaml` |
+| Windows 伴侣 | `0.6.0` | `win/voxtap_win/__init__.py` 的 `__version__`；界面显示 `v0.6.0 (构建时间)` |
+| Android 端 | `0.6.0+2` | `android/pubspec.yaml`；界面显示 `0.6.0+2 (构建时间)` |
 | 文档基线 | `2026-12-15` | 按当前工作树重构，CI/CD 同步落地 |
+
+> 构建时间由构建脚本注入，与导出的 exe / APK 文件名时间戳一致；两端均可在「检查更新」中读取 GitHub 最新 Release 并下载安装新版本（Android 需同签名安装包；CI 打 `v*` 标签时若配置了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 四个 Secrets，会额外发布已签名的 release APK）。
 
 本地工作副本请放在 **ASCII 路径**（如 `C:\dev\szvoxap`）：AGP 生成的 CMake JSON 对中文路径转义有缺陷，放在中文目录下会直接构建失败。
 
@@ -347,7 +349,9 @@ flutter test
 | 触发 | Windows 作业 | macOS 作业 | Android 作业 |
 |---|---|---|---|
 | `push` 到 `main` / Pull Request / 手动触发 | Python 3.13 + 全量 `pytest` + `voxtap.spec` onedir 打包 | Python 3.13 + 跨平台测试子集 + `server.spec` onedir 打包 | Flutter 3.50.1 + JDK 17 + `flutter test` + debug APK 构建 |
-| 打 `v*` 标签 | 三个作业产物合并为 GitHub Release | 同上 | 同上 |
+| 打 `v*` 标签 | 三个作业产物合并为 GitHub Release | 同上 | 同上（配置签名 Secrets 时额外发布 signed release APK） |
+
+自动更新：Windows 端「检查更新」与 Android 端「设置 → 关于 → 更新」通过 GitHub Releases 最新版本判断是否有更新；有新版时可一键下载并安装（Windows 下载 `szvoxap-windows.zip` 解压后启动新版本，Android 下载 APK 并拉起系统安装器，需允许「安装未知应用」）。Release 由推送 `v*` 标签触发自动创建。
 
 CI 产物从 Actions 运行页的 **Artifacts** 下载：
 
