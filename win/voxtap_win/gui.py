@@ -638,6 +638,14 @@ def icon_path(name: str) -> QPainterPath:
         p.moveTo(16, 8)
         p.lineTo(20, 12)
         p.lineTo(16, 16)
+    elif name == "min":
+        p.moveTo(5, 12)
+        p.lineTo(19, 12)
+    elif name == "close":
+        p.moveTo(6, 6)
+        p.lineTo(18, 18)
+        p.moveTo(18, 6)
+        p.lineTo(6, 18)
     return p
 
 
@@ -860,6 +868,50 @@ class SideLink(QAbstractButton):
         painter.setPen(QColor(ink))
         painter.drawText(QRectF(x + isz + gap, 0, tw + 4, self.height()),
                          Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        painter.end()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+
+class WinButton(QAbstractButton):
+    """右上角窗口控制按钮（最小化 / 退出）：自绘图标，关闭悬停变红。"""
+
+    def __init__(self, icon: str, theme: str, danger: bool = False,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._icon = icon
+        self._theme = theme
+        self._danger = danger
+        self.setFixedSize(32, 28)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        palette = PALETTES.get(self._theme) or PALETTES["light"]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        hover = self.underMouse()
+        if hover:
+            bg = "#E5484D" if self._danger else palette["grayBg"]
+            ink = "#FFFFFF" if self._danger else palette["ink"]
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(
+                QRectF(1, 1, self.width() - 2, self.height() - 2), 8, 8)
+        else:
+            ink = palette.get("ink3", palette["ink2"])
+        paint_icon(painter, self._icon,
+                   QRectF(8, 6, 16, 16), ink, 1.6)
         painter.end()
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -1224,6 +1276,12 @@ class MainWindow(QWidget):
         root.setSpacing(0)
         root.addWidget(self._build_sidebar())
 
+        right = QWidget()
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
+        right_lay.addWidget(self._build_titlebar())
+
         self.stack = QStackedWidget()
         self.stack.setObjectName("stack")
         self.stack.addWidget(self._device_page())        # 0 设备
@@ -1233,7 +1291,8 @@ class MainWindow(QWidget):
         self.stack.addWidget(self._voice_page())         # 4 语音
         self.stack.addWidget(self._settings_page())      # 5 设置
         self.stack.addWidget(self._log_page())           # 6 日志
-        root.addWidget(self.stack, 1)
+        right_lay.addWidget(self.stack, 1)
+        root.addWidget(right, 1)
 
         self.stack.setCurrentIndex(0)
         self._nav_buttons[0].setChecked(True)
@@ -1320,6 +1379,30 @@ class MainWindow(QWidget):
 
         self._paint_dot(self.side_dot, self.c("ink4"))
         return bar
+
+    def _build_titlebar(self) -> QWidget:
+        """右上角窗口控制条：最小化 / 退出（无边框窗口的标题栏按钮）。"""
+        bar = QWidget()
+        bar.setObjectName("winBar")
+        bar.setFixedHeight(36)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(0, 6, 10, 0)
+        lay.setSpacing(4)
+        lay.addStretch(1)
+        btn_min = WinButton("min", self._theme)
+        btn_min.setToolTip("最小化到任务栏（不中断服务）")
+        btn_min.clicked.connect(self._minimize_app)
+        btn_exit = WinButton("close", self._theme, danger=True)
+        btn_exit.setToolTip("退出 szVoxTap（结束服务并关闭窗口）")
+        btn_exit.clicked.connect(self._quit_app)
+        self._win_buttons = [btn_min, btn_exit]
+        lay.addWidget(btn_min)
+        lay.addWidget(btn_exit)
+        return bar
+
+    def _minimize_app(self) -> None:
+        """最小化窗口到任务栏；后台服务保持运行。"""
+        self.showMinimized()
 
     def _side_link(self, icon: str, text: str, slot, tip: str) -> QAbstractButton:
         """侧栏底部居中的「图标 + 文字」入口（帮助 / 关于）。"""
@@ -2806,30 +2889,104 @@ class MainWindow(QWidget):
             "逐字注入：按字符逐个输入，兼容性更好；剪贴板粘贴：整段粘贴，速度更快")
         self.cb_inject_mode.currentIndexChanged.connect(self._on_voice_pref_changed)
 
+        self.cb_punctuation = QComboBox()
+        for label, key in PUNCTUATION_MODES:
+            self.cb_punctuation.addItem(label, key)
+        punct_idx = self.cb_punctuation.findData(
+            self._prefs.get("punctuation") or "keep_all")
+        if punct_idx >= 0:
+            self.cb_punctuation.setCurrentIndex(punct_idx)
+        self.cb_punctuation.setToolTip(
+            "识别结果的标点格式：只去掉句末句号 / 去掉句末标点 / 用空格代替标点")
+        self.cb_punctuation.currentIndexChanged.connect(self._on_voice_pref_changed)
+
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(5)
-        for col, (title, control) in enumerate((
-                ("语音引擎", self.cb_engine),
-                ("识别语言", self.cb_lang),
-                ("注入方式", self.cb_inject_mode))):
-            control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            header = QLabel(title)
-            header.setObjectName("note")
-            grid.addWidget(header, 0, col)
-            grid.addWidget(control, 1, col)
-            grid.setColumnStretch(col, 1)
+        for row_base, pairs in enumerate((
+                (("语音引擎", self.cb_engine), ("识别语言", self.cb_lang)),
+                (("注入方式", self.cb_inject_mode),
+                 ("标点格式", self.cb_punctuation)))):
+            for col, (title, control) in enumerate(pairs):
+                control.setMinimumWidth(0)
+                control.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                header = QLabel(title)
+                header.setObjectName("note")
+                grid.addWidget(header, row_base * 2, col)
+                grid.addWidget(control, row_base * 2 + 1, col)
+                grid.setColumnStretch(col, 1)
         lay.addLayout(grid)
         lay.addSpacing(4)
 
         self.chk_inject = self._mk_switch(True)
         self.chk_inject.setToolTip("关闭后只加密记录识别结果，不输入到电脑")
         lay.addWidget(self._set_cell("自动输入", "识别完成后输入到光标处",
-                                     self.chk_inject, line=False,
-                                     pad=(0, 0, 0, 4)))
+                                     self.chk_inject, line=True,
+                                     pad=(16, 13, 16, 13)))
+
+        self.chk_live_inject = self._mk_switch(
+            bool(self._prefs.get("liveInject", False)))
+        self.chk_live_inject.setToolTip(
+            "边说边把识别中间结果直接打进当前输入框，结束时只补标点、热词、整理等"
+            "最终修正，不重复整段注入；取消录音时撤回本次已上屏文字")
+        self.chk_live_inject.toggled.connect(self._on_voice_pref_changed)
+        lay.addWidget(self._set_cell(
+            "识别直接上屏", "说话过程中逐字输入，结束只补最终修正",
+            self.chk_live_inject, line=True))
+
+        self.chk_smart = self._mk_switch(bool(self._prefs.get("smart", False)))
+        self.chk_smart.setToolTip(
+            "识别结果先交给豆包做排版、纠错、润色再输入；整理失败时保留原文")
+        self.chk_smart.toggled.connect(self._on_voice_pref_changed)
+        lay.addWidget(self._set_cell(
+            "智能整理", "识别后做豆包排版、纠错、润色",
+            self.chk_smart, line=True))
+
+        self.chk_hotwords = self._mk_switch(
+            bool(self._prefs.get("hotwords", True)))
+        self.chk_hotwords.setToolTip(
+            "按配置目录 hotwords.txt 中的规则替换热词（每行 原文 -> 替换为）")
+        self.chk_hotwords.toggled.connect(self._on_voice_pref_changed)
+        btn_hotwords = self._btn("打开热词文件", "btnSm")
+        btn_hotwords.setToolTip("用系统编辑器打开 hotwords.txt，保存后下次识别自动生效")
+        btn_hotwords.clicked.connect(self._open_hotwords_file)
+        cell_hw = self._set_cell(
+            "热词纠错", "使用 hotwords.txt 里的替换规则",
+            self.chk_hotwords, line=False, pad=(16, 13, 16, 4))
+        lay.addWidget(cell_hw)
+        lay.addSpacing(4)
+        row_hw = QHBoxLayout()
+        row_hw.setContentsMargins(16, 0, 16, 8)
+        row_hw.addWidget(btn_hotwords, 0, Qt.AlignLeft)
+        lay.addLayout(row_hw)
         lay.setContentsMargins(16, 16, 16, 10)
         return panel
+
+    def _hotwords_path(self) -> Path | None:
+        """热词文件路径；关闭「热词纠错」时返回 None（不加载规则）。"""
+        if hasattr(self, "chk_hotwords") and not self.chk_hotwords.isChecked():
+            return None
+        return LOG_DIR / "hotwords.txt"
+
+    def _open_hotwords_file(self) -> None:
+        path = LOG_DIR / "hotwords.txt"
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text(
+                    "# 热词纠错：每行一条 原文 -> 替换为（也支持 => 和 →），"
+                    "# 开头为注释\n"
+                    "# 示例：vox tap -> szVoxTap\n",
+                    encoding="utf-8")
+            if sys.platform == "win32":
+                os.startfile(str(path))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(path)])
+            else:
+                subprocess.Popen(["xdg-open", str(path)])
+            self._append_log("已打开热词文件：%s" % path)
+        except Exception as exc:
+            self._append_log("打开热词文件失败：%r" % exc)
 
     def _open_engine_manager(self) -> None:
         current = (self.cb_engine.currentData()
@@ -2856,7 +3013,8 @@ class MainWindow(QWidget):
         self._apply_engine(self.cb_engine.currentIndex())
 
     def _on_voice_pref_changed(self, *_args) -> None:
-        if hasattr(self, "cb_lang"):
+        if (hasattr(self, "cb_lang") or hasattr(self, "cb_punctuation")
+                or hasattr(self, "chk_live_inject")):
             self._save_prefs()
         rt = self.runtime
         if rt is not None:
@@ -2864,6 +3022,13 @@ class MainWindow(QWidget):
                 rt.lang = self.cb_lang.currentData() or "mix"
             if hasattr(self, "cb_inject_mode"):
                 rt.inject_mode = self.cb_inject_mode.currentData() or "type"
+            if hasattr(self, "cb_punctuation"):
+                rt.set_postproc(self._hotwords_path(),
+                                self.cb_punctuation.currentData() or "keep_all")
+            if hasattr(self, "chk_live_inject"):
+                rt.live_inject = bool(self.chk_live_inject.isChecked())
+            if hasattr(self, "chk_smart"):
+                rt.smart = bool(self.chk_smart.isChecked())
 
     def _touchpad_panel(self) -> QWidget:
         """与手机端「手势与指针」一一对应，按设备保存并下发。"""
@@ -3667,6 +3832,8 @@ class MainWindow(QWidget):
             btn.set_theme(self._theme)
         for link in getattr(self, "_side_links", []):
             link.set_theme(self._theme)
+        for btn in getattr(self, "_win_buttons", []):
+            btn.set_theme(self._theme)
         for sw in getattr(self, "_switches", []):
             sw.set_theme(self._theme)
         for label, name in getattr(self, "_icon_labels", []):
@@ -3710,6 +3877,14 @@ class MainWindow(QWidget):
         data["langMigrated"] = True
         if hasattr(self, "cb_inject_mode"):
             data["injectMode"] = self.cb_inject_mode.currentData() or "type"
+        if hasattr(self, "cb_punctuation"):
+            data["punctuation"] = self.cb_punctuation.currentData() or "keep_all"
+        data["liveInject"] = bool(getattr(self, "chk_live_inject", None)
+                                  and self.chk_live_inject.isChecked())
+        data["smart"] = bool(getattr(self, "chk_smart", None)
+                             and self.chk_smart.isChecked())
+        if hasattr(self, "chk_hotwords"):
+            data["hotwords"] = bool(self.chk_hotwords.isChecked())
         if hasattr(self, "cb_log_days"):
             try:
                 data["logDays"] = int(self.cb_log_days.currentData() or 0)
@@ -4208,7 +4383,16 @@ class MainWindow(QWidget):
                                         if hasattr(self, "cb_inject_mode")
                                         else "type"),
                            record_transcripts=getattr(
-                               self, "_transcript_enabled", False))
+                               self, "_transcript_enabled", False),
+                           hotwords_path=self._hotwords_path(),
+                           punctuation=(self.cb_punctuation.currentData()
+                                        if hasattr(self, "cb_punctuation")
+                                        else "keep_all"),
+                           smart=bool(getattr(self, "chk_smart", None)
+                                      and self.chk_smart.isChecked()),
+                           live_inject=bool(
+                               getattr(self, "chk_live_inject", None)
+                               and self.chk_live_inject.isChecked()))
         rt.on_log = self.bridge.log.emit
 
         def push_status(snap, _rt=rt):
@@ -5004,6 +5188,12 @@ def engine_choices() -> list[tuple[str, str]]:
 
 LANGUAGES = [("中文", "zh"), ("英文", "en"), ("中英混合", "mix")]
 INJECT_MODES = [("逐字注入", "type"), ("剪贴板粘贴", "paste")]
+PUNCTUATION_MODES = [
+    ("保留全部标点", "keep_all"),
+    ("句末不加句号", "remove_period"),
+    ("句末不加标点", "remove_trailing"),
+    ("空格代替标点", "space_replace"),
+]
 
 
 class EngineDialog(QDialog):

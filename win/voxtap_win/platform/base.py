@@ -36,6 +36,18 @@ class PlatformAdapter(ABC):
     def set_clipboard(self, text: str) -> bool:
         """写剪贴板文本。"""
 
+    def backspace(self, n: int) -> bool:
+        """发送 n 个退格键（n 为 UTF-16 码元数）；默认不支持。"""
+        return False
+
+    def focus_snapshot(self) -> dict | None:
+        """记录当前焦点目标（实时上屏 / 注入校验用）；默认不支持。"""
+        return None
+
+    def same_target(self, snap: dict | None) -> bool:
+        """当前焦点是否仍是 snap 记录的目标；未实现校验时视为未变化。"""
+        return True
+
     # ---- 键鼠注入 -------------------------------------------------
     @abstractmethod
     def move_cursor(self, dx: int, dy: int) -> bool:

@@ -179,6 +179,80 @@ def type_text_slowly(text: str, interval: float = 0.012) -> bool:
     return True
 
 
+def backspace(n: int) -> bool:
+    """发送 n 个退格键（n 为 UTF-16 码元数，emoji 等代理对占 2 个）。
+
+    用于「识别直接上屏」：中间结果被 ASR 改写时退掉不一致的尾巴再补新内容。
+    """
+    n = int(n or 0)
+    if n <= 0:
+        return True
+    items: list[INPUT] = []
+    for _ in range(n):
+        items.append(_key_event(vk=VK_BACK))
+        items.append(_key_event(vk=VK_BACK, flags=KEYEVENTF_KEYUP))
+    for i in range(0, len(items), 64):
+        if not _send(items[i:i + 64]):
+            return False
+    return True
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND),
+                ("hwndCapture", wintypes.HWND),
+                ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND),
+                ("hwndCaret", wintypes.HWND),
+                ("rcCaret", wintypes.RECT)]
+
+
+user32.GetWindowThreadProcessId.argtypes = [
+    wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetGUIThreadInfo.argtypes = [
+    wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def _thread_focus(tid: int) -> int:
+    if not tid:
+        return 0
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(GUITHREADINFO)
+    try:
+        if user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+            return int(info.hwndFocus or info.hwndActive or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def focus_snapshot() -> dict | None:
+    """记录当前焦点目标（前台窗口 + 焦点控件），供实时上屏校验目标未变。"""
+    try:
+        fg = int(user32.GetForegroundWindow() or 0)
+        if not fg:
+            return None
+        tid = int(user32.GetWindowThreadProcessId(fg, None) or 0)
+        focus = _thread_focus(tid) or fg
+        return {"fg": fg, "focus": focus}
+    except Exception:
+        return None
+
+
+def same_target(snap: dict | None) -> bool:
+    """当前焦点是否仍与 snap 记录的目标一致。"""
+    if not snap:
+        return True
+    now = focus_snapshot()
+    if now is None:
+        return False
+    return now["fg"] == snap.get("fg") and now["focus"] == snap.get("focus")
+
+
 def inject_text(text: str, method: str = "auto") -> tuple[bool, str]:
     """把 text 注入当前焦点窗口。
 

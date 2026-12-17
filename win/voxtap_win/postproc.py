@@ -48,7 +48,7 @@ def format_text(text: str, punctuation: str = "keep_all") -> str:
         return "\n".join(_TRAIL_PERIOD_RE.sub(r"\1", line.rstrip())
                          for line in text.split("\n")).strip()
     if punctuation == "remove_trailing":
-        return "\n".join(_TRAIL_PERIOD_RE.sub(r"\1", line.rstrip())
+        return "\n".join(_TRAIL_PUNCT_RE.sub(r"\1", line.rstrip())
                          for line in text.split("\n")).strip()
     # space_replace：把标点替换为空格
     text = text.translate({ord(ch): " " for ch in _REPLACE_PUNCT})
@@ -61,9 +61,30 @@ class PostProc:
     def __init__(self, hotwords_path: str | Path | None = None,
                  punctuation: str = "keep_all"):
         self.punctuation = punctuation if punctuation in PUNCT_MODES else "keep_all"
-        self.rules = load_hotwords(hotwords_path)
+        self.hotwords_path = Path(hotwords_path) if hotwords_path else None
+        self.rules: list[tuple[str, str]] = []
+        self._sig: tuple[int, int] | None = None
+        self.refresh(force=True)
+
+    def refresh(self, force: bool = False) -> None:
+        """热词文件有改动时自动重载；「打开热词文件」保存后下次识别即生效。"""
+        if self.hotwords_path is None:
+            if force or self._sig is not None or self.rules:
+                self._sig = None
+                self.rules = []
+            return
+        try:
+            st = self.hotwords_path.stat()
+            sig: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if not force and sig == self._sig:
+            return
+        self._sig = sig
+        self.rules = load_hotwords(self.hotwords_path) if sig is not None else []
 
     def apply(self, text: str) -> str:
+        self.refresh()
         for src, dst in self.rules:
             text = text.replace(src, dst)
         return format_text(text, self.punctuation)

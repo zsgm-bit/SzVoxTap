@@ -19,6 +19,8 @@ from .asr import AsrSession, set_logger as set_asr_logger
 # 输入/光标能力全部经平台适配器调用（Win32 / Quartz / Linux 占位）。
 # 保留模块级名字仅为兼容旧调用点；业务代码一律走 self.adapter。
 from .platform import PlatformAdapter, get_adapter
+from .live_inject import LiveInjector
+from .postproc import PostProc
 from .input_session import InputSession, LinkQuality
 from .pointer_buffer import PointerJitterBuffer
 from .keymap import get_keymap
@@ -183,12 +185,24 @@ class ServerRuntime:
                  adapter: PlatformAdapter | None = None,
                  channel: str = "lan", lang: str = "mix",
                  inject_mode: str = "type",
-                 record_transcripts: bool = False):
+                 record_transcripts: bool = False,
+                 hotwords_path: str | None = None,
+                 punctuation: str = "keep_all",
+                 smart: bool = False,
+                 live_inject: bool = False,
+                 clipboard_fallback: bool = True):
         self.port = port
         self.engine = engine
         self.inject = inject
         self.lang = lang or "mix"
         self.inject_mode = inject_mode if inject_mode in ("paste", "type") else "type"
+        # 识别结果后处理：热词纠错 → 标点格式 →（可选）豆包智能整理
+        self.post = PostProc(hotwords_path, punctuation)
+        self.smart = bool(smart)
+        # 识别直接上屏：说话过程中把中间结果逐字打进当前输入框
+        self.live_inject = bool(live_inject)
+        # 注入失败时自动把文字复制到剪贴板，避免文字丢失
+        self.clipboard_fallback = bool(clipboard_fallback)
         # 识别记录加密保存开关：默认关闭，GUI 中开启后才记录
         self.record_transcripts = bool(record_transcripts)
         self.bind_all = bind_all
@@ -225,6 +239,8 @@ class ServerRuntime:
         self._stats = {"packets": 0, "audio_bytes": 0, "input": 0}
         self._asr: Optional[AsrSession] = None
         self._asr_lock: Optional[asyncio.Lock] = None
+        # 当前单次会话的实时上屏状态（无则为 None）
+        self._live: Optional[LiveInjector] = None
         # 语音常开：连续音频流在本地按静音切句，逐句识别注入
         self._voice_always_on = False
         self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
@@ -391,6 +407,7 @@ class ServerRuntime:
         self._stop_event = asyncio.Event()
         self._asr_lock = asyncio.Lock()
         self._voice_end_lock = asyncio.Lock()
+        self._live = None
         self._voice_always_on = False
         self._voice_segmenter = UtteranceSegmenter(VoiceStreamConfig())
         self._voice_queue = None
@@ -1010,6 +1027,7 @@ class ServerRuntime:
             except Exception:
                 pass
             self._asr = None
+        self._discard_live(rollback=True)
         self._voice_always_on = False
         try:
             self._voice_segmenter.reset()
@@ -1252,11 +1270,31 @@ class ServerRuntime:
             self.log("手机调试[%s] %s" % ((device_id or "phone")[:6], line))
 
     # -------------------------------------------------- ASR
+    def set_postproc(self, hotwords_path=None, punctuation: str = "keep_all") -> None:
+        """重建后处理（热词 / 标点），供 GUI 切换设置后立即生效。"""
+        self.post = PostProc(hotwords_path, punctuation)
+
+    def _discard_live(self, rollback: bool = True) -> None:
+        """丢弃当前实时上屏状态；rollback=True 时退格撤回已上屏文字。"""
+        live = self._live
+        self._live = None
+        if live is None:
+            return
+        if rollback and live.has_committed:
+            try:
+                ok = live.rollback()
+            except Exception:
+                ok = False
+            self.log("已撤回实时上屏文字" if ok else "撤回实时上屏文字失败")
+        else:
+            live.deactivate()
+
     async def _asr_start(self) -> None:
         if self._asr_lock is None:
             return
         async with self._asr_lock:
             if self._asr is not None:
+                self._discard_live(rollback=True)
                 try:
                     self._asr.cancel()
                     self._asr.close()
@@ -1267,20 +1305,63 @@ class ServerRuntime:
             try:
                 asr.open()
                 self._asr = asr
+                live = None
+                if self.live_inject and self.inject and not self.openmexia_voice:
+                    target = None
+                    snap = getattr(self.adapter, "focus_snapshot", None)
+                    if callable(snap):
+                        try:
+                            target = snap()
+                        except Exception:
+                            target = None
+                    live = LiveInjector(self.adapter, target=target)
+                self._live = live
+                if live is not None:
+                    self.log("识别直接上屏已开启：边说边输入，结束只补最终修正")
                 self.log("语音识别会话已启动（%s）" % self.engine)
             except Exception as exc:
                 self._asr = None
+                self._live = None
                 self.log("语音识别启动失败（engine=%s）：%s: %s"
                          % (self.engine, type(exc).__name__, exc))
                 # 空文本 + engine_error 前缀：只走界面回调，不进入注入流程
                 self._emit_text("", False, "engine_error:%s" % exc)
 
     def _emit_partial(self, text: str) -> None:
+        live = self._live
+        if live is not None:
+            try:
+                live.update(text)
+            except Exception as exc:
+                self.log("实时上屏异常：%r" % exc)
         if self.on_partial:
             try:
                 self.on_partial(text)
             except Exception:
                 pass
+
+    async def _postprocess(self, text: str) -> str:
+        """热词纠错 → 标点格式化 →（可选）智能整理。"""
+        loop = asyncio.get_running_loop()
+        try:
+            text = await loop.run_in_executor(None, self.post.apply, text)
+        except Exception as exc:
+            self.log("后处理异常：%r" % exc)
+        if self.smart and text:
+            try:
+                kind, organized = await loop.run_in_executor(
+                    None, self.post.organize, text)
+            except Exception as exc:
+                kind, organized = "error", str(exc)
+            self.log("智能整理：%s" % kind)
+            if kind == "rewrite" and organized:
+                try:
+                    text = await loop.run_in_executor(
+                        None, self.post.apply, organized)
+                except Exception as exc:
+                    self.log("后处理异常：%r" % exc)
+                    text = organized
+        return text
 
     async def _asr_finish_and_inject(self) -> None:
         if self._asr_lock is None:
@@ -1288,6 +1369,8 @@ class ServerRuntime:
         async with self._asr_lock:
             sess = self._asr
             self._asr = None
+            live = self._live
+            self._live = None
         if sess is None:
             return
         loop = asyncio.get_running_loop()
@@ -1297,10 +1380,21 @@ class ServerRuntime:
         except Exception:
             pass
         text = (text or "").strip()
+        if not text and live is not None:
+            # 最终结果为空但已有中间结果上屏：保留已上屏内容继续做后处理
+            text = live.committed.strip()
         if not text:
+            if live is not None:
+                await loop.run_in_executor(None, live.rollback)
             self.log("识别结果为空")
             return
-        await self._inject_recognized_text(text)
+        text = await self._postprocess(text)
+        if not text:
+            if live is not None:
+                await loop.run_in_executor(None, live.rollback)
+            self.log("识别结果为空")
+            return
+        await self._inject_recognized_text(text, live=live)
 
     def _record_transcript(self, text: str, ok: bool, how: str) -> None:
         """识别结果只做后台加密记录，不写明文日志；记录开关关闭时直接跳过。"""
@@ -1312,7 +1406,8 @@ class ServerRuntime:
         except Exception as exc:
             logging.getLogger(__name__).warning("识别记录写入失败：%r", exc)
 
-    async def _inject_recognized_text(self, text: str) -> None:
+    async def _inject_recognized_text(self, text: str,
+                                      live: Optional[LiveInjector] = None) -> None:
         """把一句识别结果交给 OpenMexia 或注入光标处（普通/常开共用）。"""
         loop = asyncio.get_running_loop()
         # 联动 OpenMexia：开启后先把这句话交给米家；识别成设备指令就不再打字
@@ -1324,11 +1419,55 @@ class ServerRuntime:
             except Exception as exc:
                 ok_mi, res = False, repr(exc)
             if ok_mi:
+                if live is not None:
+                    # 已实时上屏的部分先撤回，避免指令文字残留在输入框
+                    try:
+                        await loop.run_in_executor(None, live.rollback)
+                    except Exception:
+                        pass
                 self.log("米家已执行（%d 字）" % len(text))
                 self._record_transcript(text, True, "openmexia")
                 self._emit_text(text, True, "openmexia")
                 return
             self.log("米家未执行（%s），按普通文字注入" % (res,))
+
+        if live is not None and self.inject:
+            # 中间结果已逐字上屏：这里只补最终修正（标点 / 热词 / 整理）的差异
+            try:
+                ok = await loop.run_in_executor(None, live.update, text)
+            except Exception as exc:
+                self.log("实时上屏异常：%r" % exc)
+                ok = False
+            try:
+                live.deactivate()
+            except Exception:
+                pass
+            if ok:
+                self._record_transcript(text, True, "live")
+                self.log("识别完成（%d 字，实时上屏已补齐最终修正）" % len(text))
+                self._emit_text(text, True, "live")
+                return
+            why = "目标焦点已变化" if live.aborted else "输入失败"
+            how = "live"
+            if self.clipboard_fallback:
+                set_clip = getattr(self.adapter, "set_clipboard", None)
+                copied = False
+                if callable(set_clip):
+                    try:
+                        copied = bool(await loop.run_in_executor(
+                            None, set_clip, text))
+                    except Exception:
+                        copied = False
+                if copied:
+                    how = "clipboard"
+            self.log("实时上屏未完成（%s）%s"
+                     % (why, "，文字已复制到剪贴板" if how == "clipboard" else ""))
+            self._record_transcript(text, False, how)
+            self._emit_text(text, False, how)
+            return
+
+        if live is not None:
+            live.deactivate()
 
         if self.inject:
             try:
@@ -1337,6 +1476,18 @@ class ServerRuntime:
             except Exception as exc:
                 self.log("文字注入异常: %r" % exc)
                 ok, how = False, "error"
+            if not ok and self.clipboard_fallback:
+                set_clip = getattr(self.adapter, "set_clipboard", None)
+                copied = False
+                if callable(set_clip):
+                    try:
+                        copied = bool(await loop.run_in_executor(
+                            None, set_clip, text))
+                    except Exception:
+                        copied = False
+                if copied:
+                    how = "clipboard"
+                    self.log("文字注入失败，已复制到剪贴板，避免文字丢失")
         else:
             ok, how = True, "disabled"
         self._record_transcript(text, ok, how)
@@ -1357,6 +1508,7 @@ class ServerRuntime:
             # 连续流会取代当前普通按住说话会话
             sess = self._asr
             self._asr = None
+            self._discard_live(rollback=True)
             if sess is not None:
                 try:
                     sess.cancel()
@@ -1444,6 +1596,9 @@ class ServerRuntime:
         text = (text or "").strip()
         if not text:
             return
+        text = await self._postprocess(text)
+        if not text:
+            return
         await self._inject_recognized_text(text)
 
     async def _always_on_cancel(self) -> None:
@@ -1475,11 +1630,23 @@ class ServerRuntime:
         if self._asr_lock is None:
             return
         async with self._asr_lock:
-            if self._asr is not None:
-                try:
-                    self._asr.cancel()
-                    self._asr.close()
-                except Exception:
-                    pass
-                self._asr = None
-                self.log("语音识别已取消")
+            sess = self._asr
+            self._asr = None
+            live = self._live
+            self._live = None
+        if live is not None and live.has_committed:
+            try:
+                ok = await asyncio.get_running_loop().run_in_executor(
+                    None, live.rollback)
+            except Exception:
+                ok = False
+            self.log("已撤回实时上屏文字" if ok else "撤回实时上屏文字失败")
+        elif live is not None:
+            live.deactivate()
+        if sess is not None:
+            try:
+                sess.cancel()
+                sess.close()
+            except Exception:
+                pass
+            self.log("语音识别已取消")

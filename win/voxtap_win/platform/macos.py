@@ -210,6 +210,18 @@ class MacOSAdapter(PlatformAdapter):
             self.set_clipboard(backup)
         return True, "paste"
 
+    def backspace(self, n: int) -> bool:
+        """发送 n 个退格键（实时上屏修正已输入的尾部）。"""
+        try:
+            for _ in range(int(n or 0)):
+                if not self._post(self._key(_K_DELETE, True)):
+                    return False
+                if not self._post(self._key(_K_DELETE, False)):
+                    return False
+            return True
+        except Exception:
+            return False
+
     # ---- 键鼠 -----------------------------------------------------
     def move_cursor(self, dx: int, dy: int) -> bool:
         try:

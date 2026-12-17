@@ -32,6 +32,15 @@ class WindowsAdapter(PlatformAdapter):
     def set_clipboard(self, text: str) -> bool:
         return _inject().set_clipboard(text)
 
+    def backspace(self, n: int) -> bool:
+        return _inject().backspace(n)
+
+    def focus_snapshot(self) -> dict | None:
+        return _inject().focus_snapshot()
+
+    def same_target(self, snap: dict | None) -> bool:
+        return _inject().same_target(snap)
+
     # 键鼠
     def move_cursor(self, dx: int, dy: int) -> bool:
         return _inject().move_cursor(dx, dy)
