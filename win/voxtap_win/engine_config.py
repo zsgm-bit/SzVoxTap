@@ -306,6 +306,30 @@ def find_engine(engine_id: str) -> dict | None:
     return None
 
 
+def upsert_engine(data: dict) -> dict:
+    """新增或整条更新一个自定义引擎；返回规范化后的配置。"""
+    cfg = normalize_engine(data)
+    engines = load_engines()
+    for i, item in enumerate(engines):
+        if item["id"] == cfg["id"]:
+            engines[i] = cfg
+            break
+    else:
+        engines.append(cfg)
+    save_engines(engines)
+    return cfg
+
+
+def delete_engine(engine_id: str) -> bool:
+    """删除自定义引擎；返回是否真的删掉了配置。"""
+    engines = load_engines()
+    kept = [item for item in engines if item["id"] != engine_id]
+    if len(kept) == len(engines):
+        return False
+    save_engines(kept)
+    return True
+
+
 def validate_engine(cfg: dict) -> str:
     """返回空字符串表示配置有效，否则返回错误说明。"""
     name = str(cfg.get("name") or "").strip()

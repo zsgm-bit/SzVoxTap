@@ -11,6 +11,7 @@ import '../services/audio_service.dart';
 import '../services/ble_service.dart';
 import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
+import '../services/input_mode.dart';
 import '../services/screen_mode.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
@@ -570,14 +571,14 @@ class _ModeToggle extends StatelessWidget {
       builder: (context, _) {
         // 原型顶栏是「模式切换」：触控 / 飞鼠，而不是 HID 开关。
         // 点一下回到触控（关飞鼠）；长按才切 HID 总开关，避免占一个胶囊。
-        final on = !air.active;
+        final on = InputModeController.instance.mode != InputMode.airmouse;
         final color = on
             ? const Color(0xFF26B36B)
             : const Color(0xFF6E7686);
         final label = hid.enabled ? '触控' : '触控关';
         return GestureDetector(
           onTap: () {
-            if (air.active) air.stop();
+            InputModeController.instance.select(InputMode.touchpad);
           },
           onLongPress: () => hid.setEnabled(!hid.enabled),
           child: Container(
@@ -677,9 +678,10 @@ class _AirMouseToggle extends StatelessWidget {
         // 链路断了飞鼠就是死的（TransportService 会主动 stop），
         // 这里再兜一层：没有输入通道时不让胶囊保持高亮。
         final linked = hid.channel != 'none';
-        final on = air.active && linked;
+        final on =
+            InputModeController.instance.mode == InputMode.airmouse && linked;
         return GestureDetector(
-          onTap: air.toggle,
+          onTap: InputModeController.instance.toggleAirMouse,
           // 长按 = 一键回中（光标卡在边上 / 找不到时的兜底）。
           // 注意：这里不能再套 Tooltip——它默认 triggerMode=longPress，内部
           // LongPressGestureRecognizer 会先进手势竞技场并胜出，长按只弹气泡，
@@ -737,7 +739,9 @@ class _CursorMap extends StatelessWidget {
     return AnimatedBuilder(
       animation: Listenable.merge([air, link, st]),
       builder: (context, _) {
-        if (!air.active) return const SizedBox.shrink();
+        if (InputModeController.instance.mode != InputMode.airmouse) {
+          return const SizedBox.shrink();
+        }
         if (!link.live) {
           return Transform.rotate(
             angle: -math.pi / 4,
@@ -816,7 +820,8 @@ class _AirHint extends StatelessWidget {
       animation: link,
       builder: (context, _) {
         final text = link.hint;
-        if (text == null || !AirMouse.instance.active) {
+        if (text == null ||
+            InputModeController.instance.mode != InputMode.airmouse) {
           return const SizedBox.shrink();
         }
         return Container(

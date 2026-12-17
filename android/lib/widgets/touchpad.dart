@@ -8,6 +8,8 @@ import '../services/audio_service.dart';
 import '../services/cursor_link.dart';
 import '../services/haptic_service.dart';
 import '../services/hid_service.dart';
+import '../services/input_mode.dart';
+import '../services/link_quality.dart';
 import '../services/touchpad_gesture.dart';
 import '../services/transport_service.dart';
 import 'mouse_buttons.dart';
@@ -86,6 +88,10 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
     }
   }
 
+  /// 是否处于飞鼠模式：唯一真源是 InputModeController，不看 AirMouse.active。
+  bool get _airMode =>
+      InputModeController.instance.mode == InputMode.airmouse;
+
   @override
   void initState() {
     super.initState();
@@ -133,11 +139,19 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
   // ------------------------------------------------------------ 手势输出
   @override
   void moveBy(double dx, double dy) {
+    if (!InputModeController.instance.canSendPointer(
+        source: InputMode.touchpad)) {
+      return;
+    }
     unawaited(HidService.instance.move(dx, dy));
   }
 
   @override
   void scrollBy(double dx, double dy) {
+    if (!InputModeController.instance.canSendPointer(
+        source: InputMode.touchpad)) {
+      return;
+    }
     unawaited(HidService.instance.scroll(dx, dy));
   }
 
@@ -208,8 +222,13 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
   Widget build(BuildContext context) {
     final hid = HidService.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge(
-          [hid, AirMouse.instance, AppSettings.instance]),
+      animation: Listenable.merge([
+        hid,
+        AirMouse.instance,
+        AppSettings.instance,
+        InputModeController.instance,
+        TransportService.instance,
+      ]),
       builder: (context, _) {
         // 触控区域不再做蓝色高亮反馈；长按移动的轨迹由「显示轨迹」开关控制。
         final fullscreen = widget.fullscreen;
@@ -245,7 +264,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                               onPointerDown: (evt) {
                                 // 飞鼠开启 → 本区域是「飞鼠操控区」，与触控板
                                 // 手势互斥：按住 = 指针移动（armed），松手 = 锁定。
-                                if (AirMouse.instance.active) {
+                                if (_airMode) {
                                   if (_pos.isEmpty) {
                                     final now = DateTime.now();
                                     _pos[evt.pointer] = evt.localPosition;
@@ -278,7 +297,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                 );
                               },
                               onPointerMove: (evt) {
-                                if (AirMouse.instance.active || _airDown) {
+                                if (_airMode || _airDown) {
                                   final prev = _pos[evt.pointer];
                                   if (prev == null) return;
                                   final d = evt.localPosition - prev;
@@ -322,7 +341,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                   _airDown = _airArmed = _airSuppressed = false;
                                   return;
                                 }
-                                if (AirMouse.instance.active) {
+                                if (_airMode) {
                                   _pos.remove(evt.pointer);
                                   return;
                                 }
@@ -337,7 +356,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                       _airArmed = _airSuppressed = false;
                                   return;
                                 }
-                                if (AirMouse.instance.active) {
+                                if (_airMode) {
                                   _pos.remove(evt.pointer);
                                   return;
                                 }
@@ -357,7 +376,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                           text: TextSpan(
                                             children: [
                                               TextSpan(
-                                                text: AirMouse.instance.active
+                                                text: _airMode
                                                     ? '飞鼠'
                                                     : '触控',
                                                 style: TextStyle(
@@ -369,7 +388,7 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                                 ),
                                               ),
                                               TextSpan(
-                                                text: AirMouse.instance.active
+                                                text: _airMode
                                                     ? (AirMouse
                                                             .instance.armed
                                                         ? ' · 操控中（松手锁定）'
@@ -398,9 +417,9 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                                   ),
                                   // 中心淡图标：飞鼠模式换成操控提示；MAC 全屏隐藏以保持整屏干净
                                   Center(
-                                    child: fullscreen && !AirMouse.instance.active
+                                    child: fullscreen && !_airMode
                                         ? const SizedBox.shrink()
-                                        : AirMouse.instance.active
+                                        : _airMode
                                         ? Column(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
@@ -484,7 +503,25 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                               top: 10,
                               child: _PlatformModeToggle(),
                             ),
+                          // 弱网暂停：指针停发，按键/语音/文字仍可用。
+                          if (InputModeController.instance.pointerPaused)
+                            const Positioned(
+                              left: 12,
+                              right: 12,
+                              bottom: 10,
+                              child: _WeakNetworkBanner(),
+                            )
+                          // 轻/中度弱网软提示：指针仍可用，已自动降频合并+校验，
+                          // 不做静默处理，让用户知道链路在波动。
+                          else if (TransportService.instance.linkQuality ==
+                              LinkQuality.weak)
+                            const Positioned(
+                              left: 12,
+                              bottom: 10,
+                              child: _WeakNetHint(),
+                            ),
                         ],
+
                       );
                     },
                   ),
@@ -493,6 +530,126 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                 if (showMouseBar) const MouseButtonBar(),
               ],
             ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 轻/中度弱网软提示：只告知「已自动优化」，不禁用指针、不打断操作。
+class _WeakNetHint extends StatelessWidget {
+  const _WeakNetHint();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF2A2410).withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFF6E5A1E)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.wifi_tethering, size: 13, color: Color(0xFFE0C24A)),
+          SizedBox(width: 5),
+          Text('网络波动 · 已自动优化触控',
+              style: TextStyle(fontSize: 10.5, color: Color(0xFFE0C24A))),
+        ],
+      ),
+    );
+  }
+}
+
+/// 弱网 / 断链指针暂停横幅：显示暂停原因与恢复冷却，恢复按钮受 10s 冷却约束。
+class _WeakNetworkBanner extends StatefulWidget {
+  const _WeakNetworkBanner();
+
+  @override
+  State<_WeakNetworkBanner> createState() => _WeakNetworkBannerState();
+}
+
+class _WeakNetworkBannerState extends State<_WeakNetworkBanner> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _tick = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = InputModeController.instance;
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        if (!controller.pointerPaused) return const SizedBox.shrink();
+        final remaining = controller.cooldownRemaining;
+        final ready = remaining == Duration.zero;
+        final reason = controller.weakReason;
+        final prefix = (reason == null || reason == '弱网')
+            ? '弱网'
+            : '弱网（$reason）';
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xFF3A2310).withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: const Color(0xFF8A5A18)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.wifi_off_rounded,
+                  size: 14, color: Color(0xFFF0A020)),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '$prefix，已暂停触控/飞鼠，仅保留按键/语音/文字',
+                  style: const TextStyle(fontSize: 11, color: Color(0xFFE8D1A8)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTap: ready ? () => controller.resumePointer() : null,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: ready
+                        ? const Color(0xFFF0A020).withValues(alpha: 0.22)
+                        : const Color(0xFF2A2620),
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(
+                      color: ready
+                          ? const Color(0xFFF0A020)
+                          : const Color(0xFF4A4034),
+                    ),
+                  ),
+                  child: Text(
+                    ready ? '恢复' : '冷却 ${remaining.inSeconds + 1}s',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: ready
+                          ? const Color(0xFFF7D79A)
+                          : const Color(0xFF8B8072),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         );
       },

@@ -8,6 +8,8 @@ import 'app_settings.dart';
 import 'ble_service.dart';
 import 'cursor_link.dart';
 import 'hid_service.dart';
+import 'input_mode.dart';
+import 'link_quality.dart';
 import 'native_bridge.dart';
 
 /// 统一传输层：BLE GATT 或 TCP/IP（局域网暴力 / 互联网）。
@@ -24,6 +26,7 @@ class TransportService extends ChangeNotifier {
     _pingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (_tcpListening) unawaited(_ping());
     });
+    InputModeController.instance.addListener(_onInputModeChanged);
   }
   static final TransportService instance = TransportService._();
 
@@ -46,6 +49,17 @@ class TransportService extends ChangeNotifier {
   Timer? _kaOffTimer;
   Timer? _pingTimer;
   int? _latencyMs;
+
+  /// 弱网判定：ping 超时算丢包，pong 回来记 RTT。
+  static const pingTimeoutMs = 1500;
+  final LinkQualityTracker _linkTracker = LinkQualityTracker();
+  LinkQuality _quality = LinkQuality.good;
+  int? _pingSentAt;
+  Timer? _pingTimeout;
+  bool _lastPointerPaused = false;
+
+  /// 当前链路质量等级（带 3 升 / 5 降滞回）。
+  LinkQuality get linkQuality => _quality;
 
   /// 端到端时延（毫秒），测不到时为 null（蓝牙通道 / 未连接）
   ///
@@ -154,14 +168,75 @@ class TransportService extends ChangeNotifier {
     }
   }
 
-  /// 发一次 ping，电脑端会原样回 pong（带同一个 t）
+  /// 发一次 ping，电脑端会原样回 pong（带同一个 t）。
+  ///
+  /// 上一发还没回来之前不叠加；超过 [pingTimeoutMs] 没 pong 就算一次丢包。
   Future<void> _ping() async {
     if (!_tcpListening) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final pending = _pingSentAt;
+    if (pending != null) {
+      if (now - pending < pingTimeoutMs) return;
+      _notePingLoss(pending);
+    }
+    _pingSentAt = now;
+    _pingTimeout?.cancel();
+    _pingTimeout = Timer(
+      const Duration(milliseconds: pingTimeoutMs),
+      () => _notePingLoss(now),
+    );
     try {
       await NativeBridge.instance.ctrlSend(
-          jsonEncode({'cmd': 'ping', 't': DateTime.now().millisecondsSinceEpoch}));
+          jsonEncode({'cmd': 'ping', 't': now}));
     } catch (_) {
-      // 发送失败下一轮重试
+      _notePingLoss(now);
+    }
+  }
+
+  void _notePingLoss(int t) {
+    if (_pingSentAt != t) return;
+    _pingSentAt = null;
+    _pingTimeout?.cancel();
+    _pingTimeout = null;
+    _linkTracker.noteLoss();
+    _refreshQuality();
+  }
+
+  /// 链路质量变化：通知电脑端；severe 时暂停指针并发 link.pause。
+  void _refreshQuality() {
+    final next = _linkTracker.evaluate();
+    if (next == _quality) return;
+    _quality = next;
+    // 轻/中度弱网：拉长触控板与飞鼠的合并节拍（位移总量守恒、包数更少）；
+    // good/severe 恢复原节拍（severe 另有指针暂停闸门）。
+    HidService.instance.applyLinkQuality(next);
+    AirMouse.instance.applyLinkQuality(next);
+    notifyListeners();
+    unawaited(_sendLinkState());
+    if (next == LinkQuality.severe) {
+      InputModeController.instance.pausePointer('弱网');
+      unawaited(_sendCtrl(const {'cmd': 'link.pause', 'reason': '弱网'}));
+    }
+  }
+
+  void _onInputModeChanged() {
+    final paused = InputModeController.instance.pointerPaused;
+    // 暂停时的 link.state 由 _refreshQuality / _onLinkLost 发，这里只补恢复。
+    if (_lastPointerPaused && !paused) unawaited(_sendLinkState());
+    _lastPointerPaused = paused;
+  }
+
+  Future<bool> _sendLinkState() => _sendCtrl({
+        'cmd': 'link.state',
+        'quality': _quality.name,
+        'paused': InputModeController.instance.pointerPaused,
+      });
+
+  Future<bool> _sendCtrl(Map<String, dynamic> payload) async {
+    try {
+      return await NativeBridge.instance.ctrlSend(jsonEncode(payload));
+    } catch (_) {
+      return false;
     }
   }
 
@@ -184,7 +259,23 @@ class TransportService extends ChangeNotifier {
   /// `AirMouse.active` 还是 true，重连瞬间就会朝电脑发陀螺仪位移。
   void _onLinkLost() {
     _latencyMs = null;
-    if (AirMouse.instance.active) AirMouse.instance.stop();
+    _pingSentAt = null;
+    _pingTimeout?.cancel();
+    _pingTimeout = null;
+    _linkTracker.reset(toGood: true);
+    // 新连接将从 ps=1/ax=0 重新计数，旧累计值不能带进新会话。
+    NativeBridge.instance.resetPointerFrame();
+    // 断链后飞鼠必须保持关闭，重连要用户手动再开（controller 是唯一真源）。
+    if (InputModeController.instance.mode == InputMode.airmouse) {
+      InputModeController.instance.select(InputMode.touchpad);
+    }
+    InputModeController.instance.pausePointer('链路断开');
+    if (_quality != LinkQuality.severe) {
+      _quality = LinkQuality.severe;
+      notifyListeners();
+    }
+    unawaited(_sendLinkState());
+    unawaited(_sendCtrl(const {'cmd': 'link.pause', 'reason': '链路断开'}));
     unawaited(CursorLink.instance.stopWatch());
   }
 
@@ -328,15 +419,46 @@ class TransportService extends ChangeNotifier {
       if (obj['cmd'] == 'pong') {
         final t = obj['t'];
         if (t is num) {
-          final rtt = DateTime.now().millisecondsSinceEpoch - t.toInt();
+          final sentAt = t.toInt();
+          final rtt = DateTime.now().millisecondsSinceEpoch - sentAt;
           if (rtt >= 0 && rtt < 2000) {
             final v = opusFrameMs + (rtt / 2).round() + pcDecodeMs;
             if (v != _latencyMs) {
               _latencyMs = v;
               notifyListeners();
             }
+            if (_pingSentAt == sentAt) {
+              _pingSentAt = null;
+              _pingTimeout?.cancel();
+              _pingTimeout = null;
+              _linkTracker.addRttSample(rtt.toDouble());
+              _refreshQuality();
+            }
           }
         }
+        return;
+      }
+      // 电脑端全字段 profile：逐字段应用并持久化，然后复位各处余量。
+      if (obj['cmd'] == 'profile' && obj['cfg'] is Map) {
+        final cfg = Map<String, dynamic>.from(obj['cfg'] as Map);
+        await AppSettings.instance.applyRemoteProfile(cfg);
+        final touchpad = cfg['touchpad'];
+        final pointerSens = cfg['sensitivity'] ??
+            (touchpad is Map ? touchpad['sensitivity'] : null);
+        if (pointerSens is num) {
+          HidService.instance.setSensitivity(pointerSens.toDouble());
+        }
+        HidService.instance.resetPointerRemainder();
+        AirMouse.instance.resetFilter();
+        CursorLink.instance.reset();
+        await syncPlatformMode();
+        unawaited(InputModeController.instance.notifyCurrentMode());
+        return;
+      }
+      // 电脑端请求恢复指针（仍受 10 秒冷却约束）。
+      if (obj['cmd'] == 'link.resume') {
+        InputModeController.instance.resumePointer();
+        unawaited(_sendLinkState());
         return;
       }
     } catch (_) {
@@ -354,6 +476,9 @@ class TransportService extends ChangeNotifier {
     _kaOnTimer = null;
     _kaOffTimer?.cancel();
     _kaOffTimer = null;
+    _pingTimeout?.cancel();
+    _pingTimeout = null;
+    InputModeController.instance.removeListener(_onInputModeChanged);
     super.dispose();
   }
 
@@ -378,8 +503,11 @@ class TransportService extends ChangeNotifier {
       notifyListeners();
       // 刚连上就先测一次，底栏别停在「延迟 --」
       if (wasOff) {
+        _linkTracker.reset(toGood: true);
         unawaited(_ping());
         unawaited(syncPlatformMode());
+        unawaited(InputModeController.instance.notifyCurrentMode());
+        _refreshQuality(); // severe → good，让电脑端知道链路已恢复
       }
     } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
       _tcpListening = false;

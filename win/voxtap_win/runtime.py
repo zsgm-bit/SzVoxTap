@@ -19,6 +19,8 @@ from .asr import AsrSession, set_logger as set_asr_logger
 # 输入/光标能力全部经平台适配器调用（Win32 / Quartz / Linux 占位）。
 # 保留模块级名字仅为兼容旧调用点；业务代码一律走 self.adapter。
 from .platform import PlatformAdapter, get_adapter
+from .input_session import InputSession, LinkQuality
+from .pointer_buffer import PointerJitterBuffer
 from .keymap import get_keymap
 from .opus_dec import OpusDecoder, OpusError
 from .protocol import PacketType, StreamParser, pack
@@ -240,6 +242,10 @@ class ServerRuntime:
         self._last_writer = None
         # device_id -> 接入时间：多设备接入/重连时用来判断「要不要重新下发配置」
         self._known_devices: dict[str, float] = {}
+        # device_id -> 输入会话：模式/链路质量/弱网暂停/seq 去重均按设备独立
+        self._sessions: dict[str, InputSession] = {}
+        # device_id -> 弱网指针抖动缓冲：仅 weak 档启用，吸收到达抖动、位移守恒
+        self._pointer_buffers: dict[str, PointerJitterBuffer] = {}
         self._last_device_id = ""
         # 光标位置回传任务（手机开飞鼠时启动，15Hz）
         self._cursor_task: Optional[asyncio.Task] = None
@@ -265,6 +271,32 @@ class ServerRuntime:
                 self.on_log(message)
             except Exception:
                 pass
+
+    def _session_for(self, device_id: str | None,
+                     reset: bool = False) -> InputSession | None:
+        """取设备会话；重连时按需重建，避免旧设备的暂停/序号状态串到新连接。"""
+        did = str(device_id or self._last_device_id or "")
+        if not did:
+            return None
+        sess = self._sessions.get(did)
+        if sess is None or reset:
+            sess = InputSession(did)
+            self._sessions[did] = sess
+            # 会话重建（重连）时丢弃未吐出的指针余量，避免旧位移突然生效
+            self._pointer_buffers.pop(did, None)
+        return sess
+
+    def _pointer_buffer(self, did: str) -> PointerJitterBuffer:
+        buf = self._pointer_buffers.get(did)
+        if buf is None:
+            buf = PointerJitterBuffer()
+            self._pointer_buffers[did] = buf
+        return buf
+
+    def _clear_pointer_buffer(self, did: str) -> None:
+        buf = self._pointer_buffers.pop(did, None)
+        if buf is not None:
+            buf.clear()
 
     def _emit_status(self) -> None:
         if not self.on_status:
@@ -292,6 +324,11 @@ class ServerRuntime:
             "usb_state": self.usb_state,
             "usb_error": self.usb_error,
             "usb_devices": list(self.usb_devices),
+            # 每设备输入模式 / 链路质量 / 指针暂停摘要
+            "input_sessions": {
+                did: sess.summary()
+                for did, sess in sorted(self._sessions.items())
+            },
         }
         if snap == self._last_status:
             return
@@ -400,6 +437,7 @@ class ServerRuntime:
         self._ready.set()
 
         stats_task = asyncio.create_task(self._tick())
+        jitter_task = asyncio.create_task(self._pointer_jitter_loop())
         await self._apply_channel(announce=False)
         run_task = asyncio.create_task(server.run_forever())
         stop_task = asyncio.create_task(self._stop_event.wait())
@@ -417,10 +455,12 @@ class ServerRuntime:
             self.connected = False
             self._stop_cursor_watch()
             stats_task.cancel()
-            try:
-                await stats_task
-            except (asyncio.CancelledError, Exception):
-                pass
+            jitter_task.cancel()
+            for task in (stats_task, jitter_task):
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
             await self._stop_channel_services()
             await server.stop()
             self._emit_status()
@@ -670,6 +710,23 @@ class ServerRuntime:
         self.usb_code = ""
         self._emit_status()
 
+    async def _pointer_jitter_loop(self) -> None:
+        """弱网指针抖动缓冲的定时吐出：10ms 轮询，够窗口就注入累积位移。"""
+        while True:
+            await asyncio.sleep(0.01)
+            try:
+                for did, buf in list(self._pointer_buffers.items()):
+                    out = buf.pop()
+                    if out is None:
+                        continue
+                    dx, dy = out
+                    if dx or dy:
+                        self.adapter.move_cursor(dx, dy)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logging.getLogger(__name__).debug("指针抖动吐出异常: %r", exc)
+
     async def _tick(self) -> None:
         while True:
             await asyncio.sleep(1.0)
@@ -691,15 +748,18 @@ class ServerRuntime:
                 seen[c.device_id] = (c.connected_at, c.name)
                 if c.device_id not in self._known_devices:
                     self._known_devices[c.device_id] = c.connected_at
+                    self._session_for(c.device_id, reset=True)
                     self.log("设备接入：%s" % c.label)
                     await self._push_airmouse(c.device_id)
                 elif self._known_devices[c.device_id] != c.connected_at:
-                    # 同一台设备重连：更新记录并重新下发参数
+                    # 同一台设备重连：更新记录并重新下发参数，会话状态也重置
                     self._known_devices[c.device_id] = c.connected_at
+                    self._session_for(c.device_id, reset=True)
                     await self._push_airmouse(c.device_id)
             gone = [d for d in self._known_devices if d not in seen]
             for d in gone:
                 self._known_devices.pop(d, None)
+                self._sessions.pop(d, None)
                 self.log("设备离开：%s" % d[:8])
             self._last_device_id = (self._server._last_device_id or "")
             tcp_peer = ", ".join(
@@ -735,6 +795,7 @@ class ServerRuntime:
         """
         if self._server is None:
             return
+        from . import device_profile
         from .airmouse import load_config, to_phone
         from .keymap import get_keymap
         from .touchpad import load_config as load_touch, to_phone as touch_to_phone
@@ -753,6 +814,12 @@ class ServerRuntime:
             # 触控板参数（指针速度 / 长按 / 手势）也按设备下发，两端配置一致
             await self._send_ctrl(
                 {"cmd": "touchpad", "cfg": touch_to_phone(load_touch(did))}, did)
+            # 统一全字段配置：手机一次拿到飞鼠/触控板/扩展手势/侧键，
+            # 不必等多条 CTRL 分别到达，新增字段也不用再改下发包。
+            await self._send_ctrl(
+                {"cmd": "profile",
+                 "cfg": device_profile.to_phone(device_profile.load_profile(did))},
+                did)
 
         # 告诉手机哪些按键配了「双击」/ 需要显示自定义键名
         await self._push_keymap(device_id)
@@ -978,6 +1045,46 @@ class ServerRuntime:
                     self.trackpad_mode = mode
                     self.log("触控板模式切换：%s" % ("Mac" if mode == "mac" else "Windows"))
                     self._emit_status()
+            elif cmd == "input.mode":
+                sess = self._session_for(device_id)
+                if sess is not None:
+                    mode = sess.update_mode(
+                        ctrl.get("mode") or ctrl.get("value") or ctrl.get("m"))
+                    self.log("设备 %s 输入模式：%s"
+                             % (sess.device_id[:8], mode.value))
+                    self._emit_status()
+            elif cmd in ("link.state", "link.pause", "link.resume"):
+                sess = self._session_for(device_id)
+                if sess is not None:
+                    short = sess.device_id[:8]
+                    if cmd == "link.state":
+                        quality = sess.update_link(
+                            ctrl.get("quality") or ctrl.get("q")
+                            or ctrl.get("state") or ctrl.get("value"),
+                            str(ctrl.get("reason") or ""))
+                        self.log("设备 %s 链路质量：%s%s"
+                                 % (short, quality.value,
+                                    "（%s）" % sess.link_reason
+                                    if sess.link_reason else ""))
+                        if ctrl.get("paused") is True and not sess.pointer_paused:
+                            sess.pause_pointer("手机上报指针暂停")
+                    elif cmd == "link.pause":
+                        sess.pause_pointer(str(ctrl.get("reason") or "手机请求暂停"))
+                        self.log("设备 %s 指针已暂停：%s"
+                                 % (short, sess.pause_reason))
+                    else:
+                        ok = sess.resume_pointer(force=bool(ctrl.get("force")))
+                        self.log("设备 %s 指针%s"
+                                 % (short, "已恢复" if ok else
+                                    "恢复被 10 秒冷却拦截"))
+                    if not sess.pointer_paused and cmd == "link.resume":
+                        # 手机恢复时把指针帧计数归零；两侧基线必须同步，
+                        # 否则恢复后首帧会被当成迟到包丢弃。
+                        sess.reset_pointer_frame()
+                        self._clear_pointer_buffer(sess.device_id)
+                    elif cmd == "link.pause":
+                        self._clear_pointer_buffer(sess.device_id)
+                    self._emit_status()
             elif cmd == "ping":
                 # 原样把 t 打回去，手机端用差值算 RTT（底栏「延迟 xx ms」）
                 asyncio.ensure_future(
@@ -1058,6 +1165,14 @@ class ServerRuntime:
                 ev = parsed.json()
             except Exception:
                 return
+            did = device_id or self._last_device_id or ""
+            sess = self._session_for(did)
+            if sess is not None and not sess.should_accept(
+                    ev, ev.get("seq", parsed.seq)):
+                logging.getLogger("voxtap.input").debug(
+                    "INPUT 丢弃 device=%s reason=%s ev=%s",
+                    sess.device_id, sess.last_reject_reason, ev)
+                return
             k = ev.get("k") or ""
             self._stats["input"] = self._stats.get("input", 0) + 1
             logging.getLogger("voxtap.input").debug("INPUT %s", ev)
@@ -1067,7 +1182,18 @@ class ServerRuntime:
                 self._emit_input(ev, device_id)
             try:
                 if k == "move":
-                    self.adapter.move_cursor(int(ev.get("dx", 0)), int(ev.get("dy", 0)))
+                    dx = int(ev.get("dx", 0))
+                    dy = int(ev.get("dy", 0))
+                    weak = (sess is not None
+                            and sess.link_quality is LinkQuality.WEAK
+                            and not sess.pointer_paused)
+                    if weak:
+                        # 弱网：攒够一个窗口再吐，吸收到达抖动；位移总量不变
+                        self._pointer_buffer(did).push(dx, dy)
+                    else:
+                        # 恢复良好/严重档：清掉未吐余量，直接注入，避免延迟
+                        self._clear_pointer_buffer(did)
+                        self.adapter.move_cursor(dx, dy)
                 elif k == "wheel":
                     if "py" in ev or "px" in ev:
                         scroll_px = getattr(self.adapter, "scroll_pixels", None)
@@ -1144,7 +1270,10 @@ class ServerRuntime:
                 self.log("语音识别会话已启动（%s）" % self.engine)
             except Exception as exc:
                 self._asr = None
-                self.log("语音识别启动失败：%s" % exc)
+                self.log("语音识别启动失败（engine=%s）：%s: %s"
+                         % (self.engine, type(exc).__name__, exc))
+                # 空文本 + engine_error 前缀：只走界面回调，不进入注入流程
+                self._emit_text("", False, "engine_error:%s" % exc)
 
     def _emit_partial(self, text: str) -> None:
         if self.on_partial:

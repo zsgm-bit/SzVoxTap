@@ -224,6 +224,21 @@ class AirMouseFilter {
     return v.sign * (a - dz) * s;
   }
 
+  /// 飞鼠 A 方案轴映射（纯函数，供测试直接调用）。
+  ///
+  /// 水平只用 z（左右转身），垂直只用 x（上下俯仰），**完全忽略 y**。
+  /// y 轴在常见握持姿态下混着 roll，转 y 会让「水平转动」串到垂直方向。
+  /// [invertY] 只翻转垂直方向，不影响水平。
+  static ({double h, double v}) mapAxes(
+    double x,
+    double y,
+    double z, {
+    bool invertY = false,
+  }) {
+    // y 显式接收但不参与计算，表达「物理存在、逻辑丢弃」。
+    return (h: -z, v: (invertY ? 1.0 : -1.0) * x);
+  }
+
   /// 输入一帧角速度（rad/s，水平/垂直，符号已按用户偏好翻转）与采样间隔（秒），
   /// 位移累积到 [pendX]/[pendY]。
   void add(

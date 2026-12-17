@@ -734,6 +734,188 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
     await _persistSideKeys();
   }
+
+  /// 接收电脑端下发的全字段 profile。
+  ///
+  /// 兼容扁平键与 `touchpad` / `gesture` / `airmouse` / `ui` / `keymap`
+  /// 等嵌套结构（扁平值优先）。只覆盖已存在的设置项，全部走现有 setter
+  /// 完成校验与持久化；未知字段忽略。
+  Future<void> applyRemoteProfile(Map<String, dynamic> cfg) async {
+    final merged = <String, dynamic>{};
+    cfg.forEach((key, value) => merged[key.toString()] = value);
+    const groupKeys = [
+      'touchpad',
+      'gesture',
+      'gestures',
+      'haptic',
+      'haptics',
+      'ui',
+      'airmouse',
+      'airMouse',
+      'air',
+      'keymap',
+    ];
+    for (final key in groupKeys) {
+      final group = cfg[key];
+      if (group is Map) {
+        group.forEach((k, v) => merged.putIfAbsent(k.toString(), () => v));
+      }
+    }
+
+    dynamic pick(List<String> names) {
+      for (final name in names) {
+        if (merged.containsKey(name)) return merged[name];
+      }
+      return null;
+    }
+
+    dynamic pickIn(Map? source, List<String> names) {
+      if (source == null) return null;
+      for (final name in names) {
+        if (source.containsKey(name)) return source[name];
+      }
+      return null;
+    }
+
+    bool? asBool(dynamic v) {
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      if (v is String) {
+        final s = v.toLowerCase().trim();
+        if (s == 'true' || s == '1' || s == 'on') return true;
+        if (s == 'false' || s == '0' || s == 'off') return false;
+      }
+      return null;
+    }
+
+    num? asNum(dynamic v) {
+      if (v is num) return v;
+      if (v is String) return num.tryParse(v.trim());
+      return null;
+    }
+
+    Future<void> boolField(
+        List<String> names, Future<void> Function(bool) setter) async {
+      final v = asBool(pick(names));
+      if (v != null) await setter(v);
+    }
+
+    Future<void> numField(
+        List<String> names, Future<void> Function(double) setter) async {
+      final v = asNum(pick(names));
+      if (v != null) await setter(v.toDouble());
+    }
+
+    Future<void> textField(
+        List<String> names, Future<void> Function(String) setter) async {
+      final v = pick(names);
+      if (v is String) await setter(v);
+    }
+
+    // ---- 平台 / 触控板 ----
+    final platform = pick(['platformMode', 'platform_mode', 'systemMode']);
+    if (platform != null) {
+      await setPlatformMode(platform.toString().toLowerCase() == 'mac'
+          ? 'mac'
+          : 'win');
+    }
+    await numField(['scrollSpeed', 'scroll_speed'], setScrollSpeed);
+    await boolField(
+        ['multiFingerGestures', 'multiFinger', 'multi_finger'],
+        setMultiFingerGestures);
+    await boolField(
+        ['threeFingerDrag', 'three_finger_drag'], setThreeFingerDrag);
+    await boolField(['pinchZoom', 'pinch_zoom'], setPinchZoom);
+    await boolField(['rotateEnabled', 'rotate', 'rotation'], setRotateEnabled);
+    await boolField(
+        ['pressureClick', 'pressure_click'], setPressureClick);
+    await boolField(['edgeFilter', 'edge_filter'], setEdgeFilter);
+    await boolField(['palmRejection', 'palm_rejection'], setPalmRejection);
+    await numField(['longPressMs', 'long_press_ms'],
+        (v) => setLongPressMs(v.round()));
+    await textField(['longPressAction', 'long_press_action'],
+        setLongPressAction);
+    await textField(['twoFingerClick', 'two_finger_click'],
+        setTwoFingerClick);
+    await textField(['threeFingerClick', 'three_finger_click'],
+        setThreeFingerClick);
+
+    // ---- 触感反馈 / 界面 ----
+    await boolField(['hapticEnabled', 'haptic', 'vibration'],
+        setHapticEnabled);
+    await textField(['hapticLevel', 'haptic_level'], setHapticLevel);
+    await textField(['hapticRhythm', 'haptic_rhythm'], setHapticRhythm);
+    await boolField(['showTrail', 'show_trail'], setShowTrail);
+    await boolField(['debugMode', 'debug_mode'], setDebugMode);
+    await boolField(['debugForward', 'debug_forward'], setDebugForward);
+    await boolField(
+        ['macCapsuleVisible', 'macCapsule', 'capsuleVisible'],
+        setMacCapsuleVisible);
+    await numField(
+        ['macCapsuleOpacity', 'capsuleOpacity'], setMacCapsuleOpacity);
+
+    // ---- 四指 / 五指动作 ----
+    final four = pick(['fourFinger', 'fourFingerActions', 'four']);
+    for (final dir in ['left', 'right', 'up', 'down']) {
+      final v = pickIn(four is Map ? four : null, [dir]) ??
+          pick(['four${dir[0].toUpperCase()}${dir.substring(1)}Action',
+              'four_$dir', 'four${dir[0].toUpperCase()}${dir.substring(1)}']);
+      if (v is String) await setFourAction(dir, v);
+    }
+    final five = pick(['fiveFinger', 'fiveFingerActions', 'five']);
+    for (final gesture in ['tap', 'double', 'pinch', 'spread']) {
+      final v = pickIn(five is Map ? five : null, [gesture]) ??
+          pick([
+            if (gesture == 'double') 'fiveDoubleTapAction',
+            'five${gesture[0].toUpperCase()}${gesture.substring(1)}Action',
+            'five_$gesture',
+            'five${gesture[0].toUpperCase()}${gesture.substring(1)}',
+          ]);
+      if (v is String) await setFiveAction(gesture, v);
+    }
+
+    // ---- 侧键 / 键位映射（电脑端按键映射也随 profile 下发）----
+    final side = pick(['sideKeys', 'sidekeys']);
+    if (side is Map) {
+      await setSideKeys(Map<String, dynamic>.from(side));
+    } else {
+      final left = pick(['leftSideKeys', 'left_side_keys']);
+      final right = pick(['rightSideKeys', 'right_side_keys']);
+      if (left is List || right is List) {
+        await setSideKeys(<String, dynamic>{
+          if (left is List) 'left': left,
+          if (right is List) 'right': right,
+        });
+      }
+    }
+    final doubles = pick(['doubleKeys', 'double_keys', 'double']);
+    if (doubles is List) {
+      await setDoubleKeys(doubles.whereType<String>().toList());
+    }
+    final labels = pick(['labels', 'keyLabels', 'keymap.labels']);
+    if (labels is Map) {
+      await setKeyLabels(Map<String, dynamic>.from(labels));
+    }
+
+    // ---- 飞鼠参数 ----
+    final air = pick(['airmouse', 'airMouse', 'air']);
+    dynamic airPick(List<String> names) =>
+        pickIn(air is Map ? air : null, names) ?? pick(names);
+    final airSens = asNum(airPick(['airSensitivity', 'air_sensitivity', 'sensitivity']));
+    if (airSens != null) await setAirSensitivity(airSens.toDouble());
+    final airSmooth = asNum(airPick(['airSmoothing', 'air_smoothing', 'smoothing']));
+    if (airSmooth != null) await setAirSmoothing(airSmooth.toDouble());
+    final invert = asBool(airPick(['airInvertY', 'air_invert_y', 'invertY']));
+    if (invert != null) await setAirInvertY(invert);
+    final arrow = asNum(airPick(['arrowColor', 'arrow_color']));
+    final arrowSize = asNum(airPick(['arrowSize', 'arrow_size']));
+    if (arrow != null || arrowSize != null) {
+      await setAirArrow(
+        arrow?.toInt() ?? airArrowColor,
+        arrowSize?.toDouble() ?? airArrowSize,
+      );
+    }
+  }
 }
 
 class SideKeySlot {

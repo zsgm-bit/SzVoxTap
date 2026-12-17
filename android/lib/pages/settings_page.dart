@@ -12,6 +12,7 @@ import '../services/cursor_link.dart';
 import '../services/debug_log.dart';
 import '../services/haptic_service.dart';
 import '../services/hid_service.dart';
+import '../services/input_mode.dart';
 import '../services/native_bridge.dart';
 import '../services/screen_mode.dart';
 import '../services/transport_service.dart';
@@ -103,7 +104,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       body: AnimatedBuilder(
         animation: Listenable.merge(
-            [_transport, hid, ble, audio, _settings, air]),
+            [_transport, hid, ble, audio, _settings, air, InputModeController.instance]),
         builder: (context, _) {
           final sideKeysOn = _settings.leftSideKeys
                       .where((e) => e.enabled)
@@ -181,7 +182,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       icon: Icons.air_rounded,
                       title: '飞鼠',
                       subtitle:
-                          '${air.active ? '已开启' : '已关闭'}'
+                          '${InputModeController.instance.mode == InputMode.airmouse ? '已开启' : '已关闭'}'
                           ' · 灵敏度 ${_settings.airSensitivity.toStringAsFixed(1)}x',
                       onTap: () => _open(const AirMouseSettingsPage()),
                     ),
@@ -970,7 +971,9 @@ class AirMouseSettingsPage extends StatelessWidget {
       children: [
         _Card(
           child: AnimatedBuilder(
-            animation: Listenable.merge([settings, air, link, transport]),
+            animation: Listenable.merge([
+              settings, air, link, transport, InputModeController.instance
+            ]),
             builder: (context, _) {
               final tcp = transport.tcpConnected;
               final linkText = link.live
@@ -982,8 +985,10 @@ class AirMouseSettingsPage extends StatelessWidget {
                   _InfoRow(label: '光标', value: linkText),
                   _SwitchRow(
                     label: '开启飞鼠',
-                    value: air.active,
-                    onChanged: (v) => v ? air.start() : air.stop(),
+                    value: InputModeController.instance.mode == InputMode.airmouse,
+                    onChanged: (v) => InputModeController.instance.select(
+                      v ? InputMode.airmouse : InputMode.touchpad,
+                    ),
                   ),
                   _SliderRow(
                     label: '灵敏度',

@@ -14,12 +14,13 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import sys
 import time
 from pathlib import Path
 
-from .paths import UPSTREAM_APP
+from .paths import UPSTREAM_APP, config_dir
 
 ENGINE_SPECS = {
     "doubao_api": ("api_doubao", "DoubaoApiEngine"),
@@ -63,16 +64,61 @@ class AsrError(RuntimeError):
     pass
 
 
+# 引擎不可用时给出的统一排查指引：CLI 自检 + GUI 配置入口
+ENGINE_HINT = (
+    "排查：运行 `python -m voxtap_win.cli --check-engine` 查看最终会走哪个后端与缺失项；"
+    "或在 GUI「语音 → 语音引擎 → 管理（编辑引擎）」新增自定义引擎并选中，"
+    "也可以把内置引擎改为标准 API / HTTP 流式协议并填写服务地址。"
+)
+
+
+def _gui_selected_engine() -> str:
+    """读取 GUI 保存在 ui.json 的「语音引擎」选择（只读，不导入 GUI 模块）。"""
+    try:
+        raw = (config_dir() / "ui.json").read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("engine") or "").strip()
+
+
+def resolve_auto_engine() -> str:
+    """把逻辑引擎名 auto 解析为实际引擎名（只读，不创建实例、不联网）。
+
+    顺序：GUI 选中的自定义/编辑过的内置 → 上游可用的默认引擎 → 明确报错。
+    """
+    from . import engine_config
+
+    selected = _gui_selected_engine()
+    if selected and selected != "auto":
+        if selected.startswith("custom:"):
+            eid = selected.split(":", 1)[1].strip()
+            if eid and engine_config.find_engine(eid) is not None:
+                return "custom:" + eid
+        elif selected in engine_config.BUILTIN_DEFAULTS:
+            default = engine_config.normalize_builtin_config(selected, None)
+            if engine_config.load_builtin_config(selected) != default:
+                return selected
+    if upstream_available():
+        return "doubao_api"
+    raise AsrError(
+        "无法自动选择语音引擎（auto）：GUI 未选中可用的自定义/已编辑内置引擎，"
+        "且上游 DoubaoVoiceIME 未安装。\n" + ENGINE_HINT)
+
+
 def create_engine(name: str, lang: str = "zh"):
     """创建识别引擎实例。
 
     优先级：
+      0) auto → 按 GUI 选择 / 上游可用性解析为实际引擎名；
       1) VOX_ASR_ENGINE_MODULE 注入自定义引擎（module:factory）；
       2) custom:<id> → 用户配置的自定义引擎（engines.json：标准 API / MCP / 本地引擎）；
       3) 上游 DoubaoVoiceIME 已安装 → 用它（Windows 既有行为，零回归）；
       4) 否则用内置跨平台 HttpStreamEngine（标准库，macOS/Linux 可用）。
     """
-    # 1) 环境变量注入
+    # 1) 环境变量注入（最高优先级，auto 也交给注入模块自行决定）
     custom = os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip()
     if custom:
         mod_name, _, factory = custom.partition(":")
@@ -80,13 +126,18 @@ def create_engine(name: str, lang: str = "zh"):
         fn = getattr(module, factory or "create_engine")
         return fn(name)
 
+    # 逻辑名：解析后再走下面的实际引擎分支
+    if name == "auto":
+        name = resolve_auto_engine()
+
     # 2) 用户自定义引擎
     if name.startswith("custom:"):
         from . import asr_backends, engine_config
         eid = name.split(":", 1)[1]
         cfg = engine_config.find_engine(eid)
         if cfg is None:
-            raise AsrError("自定义语音引擎不存在：%s（请在识别设置中重新配置）" % eid)
+            raise AsrError("自定义语音引擎不存在：%s（请在识别设置中重新配置）。\n%s"
+                           % (eid, ENGINE_HINT))
         return asr_backends.create_custom_engine(cfg, lang)
 
     # 3) 内置引擎（含默认豆包 API）：优先读取用户编辑过的配置
@@ -115,8 +166,8 @@ def create_engine(name: str, lang: str = "zh"):
 
         if upstream_available():
             if name not in ENGINE_SPECS:
-                raise AsrError("未知引擎 %r，可选：%s" % (
-                    name, ", ".join(ENGINE_SPECS)))
+                raise AsrError("未知引擎 %r，可选：%s。\n%s" % (
+                    name, ", ".join(ENGINE_SPECS), ENGINE_HINT))
             ensure_upstream()
             module_name, class_name = ENGINE_SPECS[name]
             module = importlib.import_module(module_name)
@@ -138,14 +189,14 @@ def create_engine(name: str, lang: str = "zh"):
                 return asr_backends.HttpStreamEngine(
                     language=language)
             raise AsrError(
-                "豆包云端引擎需要上游 DoubaoVoiceIME 组件；"
-                "也可以在「语音 → 编辑引擎」把豆包 API 改为标准 API（OpenAI 兼容）"
-                "或 HTTP 流式协议并填写服务地址")
+                "默认引擎「%s」当前不可用：未找到上游 DoubaoVoiceIME 组件，"
+                "且未设置 VOX_ASR_URL（内置 HTTP 引擎地址）。\n%s" % (name, ENGINE_HINT))
 
     # 4) 未知引擎沿用旧逻辑
     if upstream_available():
         if name not in ENGINE_SPECS:
-            raise AsrError("未知引擎 %r，可选：%s" % (name, ", ".join(ENGINE_SPECS)))
+            raise AsrError("未知引擎 %r，可选：%s。\n%s" % (
+                name, ", ".join(ENGINE_SPECS), ENGINE_HINT))
         ensure_upstream()
         module_name, class_name = ENGINE_SPECS[name]
         module = importlib.import_module(module_name)

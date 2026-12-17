@@ -4542,12 +4542,46 @@ class MainWindow(QWidget):
         if hasattr(self, "dot_key"):
             self._paint_dot(self.dot_key, self.c("ok"))
         self._set_connected(connected)
-        self._sync_devices(snap.get("devices") or [])
+        self._sync_devices(snap.get("devices") or [],
+                           snap.get("input_sessions") or {})
         self._refresh_channel_view()
 
-    def _sync_devices(self, devices: list[dict]) -> None:
-        """多设备：刷新徽标、设备名提示与两个设备下拉。"""
+    def _sync_devices(self, devices: list[dict],
+                      sessions: dict[str, dict] | None = None) -> None:
+        """多设备：刷新徽标、设备名提示与两个设备下拉。
+
+        设备标签同时显示当前输入模式 / 链路质量 / 指针暂停状态，
+        手机端与电脑端读的是同一份 InputSession 状态。
+        """
+        sessions = sessions or {}
         self._devices = devices
+
+        def mode_suffix(device_id: str) -> str:
+            s = sessions.get(device_id) or {}
+            if not s:
+                return ""
+            mode = {
+                "touchpad": "触控",
+                "airmouse": "飞鼠",
+                "off": "关闭",
+            }.get(str(s.get("mode") or ""), str(s.get("mode") or ""))
+            quality = {
+                "good": "良好",
+                "weak": "弱网",
+                "severe": "严重弱网",
+            }.get(str(s.get("quality") or ""), str(s.get("quality") or ""))
+            paused = " · 指针暂停" if s.get("pointer_paused") else ""
+            return " · %s/%s%s" % (mode, quality, paused)
+
+        if devices:
+            enriched: list[dict] = []
+            for d in devices:
+                item = dict(d)
+                suffix = mode_suffix(str(d.get("id") or ""))
+                item["name"] = "%s%s" % (
+                    d.get("name") or (d.get("id") or "")[:6], suffix)
+                enriched.append(item)
+            devices = enriched
         if devices:
             names = "、".join(
                 (d.get("name") or (d.get("id") or "")[:6]) for d in devices)
@@ -4891,6 +4925,11 @@ class EngineDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
+        guide = QLabel("操作提示：内置引擎可编辑 / 恢复默认；自定义引擎可新增 / 删除。")
+        guide.setObjectName("note")
+        guide.setWordWrap(True)
+        root.addWidget(guide)
+
         body = QHBoxLayout()
         body.setSpacing(12)
         self.lst = QListWidget()
@@ -5080,9 +5119,14 @@ class EngineDialog(QDialog):
         self.ed_name.setFocus()
 
     def _set_builtin_buttons(self, builtin: bool) -> None:
-        self.btn_new.setVisible(not builtin)
+        # 「新增自定义」始终可见可用：编辑内置引擎时也能随时新建自定义引擎
+        self.btn_new.setVisible(True)
+        self.btn_new.setEnabled(True)
+        # 内置引擎不可删除、可恢复默认；自定义引擎可删除、不显示恢复默认
         self.btn_del.setVisible(not builtin)
+        self.btn_del.setEnabled(not builtin and bool(self._editing_id))
         self.btn_reset.setVisible(builtin)
+        self.btn_save.setEnabled(True)
         self.ed_name.setEnabled(not builtin)
 
     def _on_pick(self, row: int) -> None:
@@ -5116,12 +5160,12 @@ class EngineDialog(QDialog):
             return
 
         self.cb_protocol.setEnabled(False)
-        self._set_builtin_buttons(False)
         cfg = next((c for c in self.engines
                     if str(c.get("id") or "") == key), None)
         if cfg is None:
             return
         self._editing_id = str(cfg.get("id") or "")
+        self._set_builtin_buttons(False)
         self.ed_name.setText(str(cfg.get("name") or ""))
         idx = self.cb_type.findData(cfg.get("type") or "openai")
         self.cb_type.setCurrentIndex(idx if idx >= 0 else 0)

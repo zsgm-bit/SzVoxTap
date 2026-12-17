@@ -2,7 +2,9 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../services/link_quality.dart';
 import '../services/native_bridge.dart';
+import '../services/weak_net.dart';
 
 /// 触控板与宏键：经典蓝牙 HID（免驱）。
 class HidService extends ChangeNotifier {
@@ -34,8 +36,25 @@ class HidService extends ChangeNotifier {
   Timer? _flushTimer;
   bool _flushing = false;
   final List<Completer<void>> _moveWaiters = <Completer<void>>[];
-  static const Duration _flushInterval = Duration(milliseconds: 8);
+  // 输出合并节拍：弱网下拉长到 24ms，把多次增量合并成更少的包（位移守恒），
+  // 降低单位时间包数即降低丢包概率；good 档维持 8ms 手感不变。
+  Duration _flushInterval =
+      const Duration(milliseconds: WeakNetPacing.goodFlushMs);
   static const double _scrollPxPerNotch = 40.0;
+
+  /// 链路质量变化时调整合并节拍。只影响“何时发”，不改增量累计逻辑，
+  /// 因此无论强弱网，位移总量都守恒。
+  void applyLinkQuality(LinkQuality quality) {
+    final ms = WeakNetPacing.flushIntervalMs(quality);
+    final next = Duration(milliseconds: ms);
+    if (next == _flushInterval) return;
+    _flushInterval = next;
+    // 下一拍按新间隔调度；已有 timer 先取消，避免旧节拍残留。
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (_hasPending()) _scheduleFlush();
+    notifyListeners();
+  }
 
   bool get enabled => _enabled;
   bool get registered => _registered;

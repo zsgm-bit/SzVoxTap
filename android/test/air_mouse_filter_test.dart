@@ -261,4 +261,65 @@ void main() {
       expect(f.biasH.abs(), lessThan(0.002));
     });
   });
+
+  group('A 方案轴映射（z→水平，x→垂直，忽略 y）', () {
+    test('只转 z：水平有位移，垂直位移为 0', () {
+      final axes = AirMouseFilter.mapAxes(0, 0, 0.5);
+      expect(axes.h, -0.5);
+      expect(axes.v, 0);
+
+      final f = AirMouseFilter();
+      var dyTotal = 0;
+      var dxTotal = 0;
+      for (var i = 0; i < 200; i++) {
+        f.add(axes.h, axes.v, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        final (dx, dy) = f.take();
+        dxTotal += dx;
+        dyTotal += dy;
+      }
+      expect(dyTotal, 0);
+      expect(dxTotal.abs(), greaterThan(0));
+    });
+
+    test('只转 x：水平位移为 0，垂直有位移', () {
+      final axes = AirMouseFilter.mapAxes(0.5, 0, 0);
+      expect(axes.h, 0);
+      expect(axes.v, -0.5);
+
+      final f = AirMouseFilter();
+      var dxTotal = 0;
+      var dyTotal = 0;
+      for (var i = 0; i < 200; i++) {
+        f.add(axes.h, axes.v, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        final (dx, dy) = f.take();
+        dxTotal += dx;
+        dyTotal += dy;
+      }
+      expect(dxTotal, 0);
+      expect(dyTotal, lessThan(0));
+    });
+
+    test('只转 y 不产生任何位移', () {
+      final axes = AirMouseFilter.mapAxes(0, 0.8, 0);
+      expect(axes.h, 0);
+      expect(axes.v, 0);
+
+      final f = AirMouseFilter();
+      var total = 0;
+      for (var i = 0; i < 200; i++) {
+        f.add(axes.h, axes.v, 0.005, sensitivity: 2.6, smoothing: 0.55);
+        final (dx, dy) = f.take();
+        total += dx.abs() + dy.abs();
+      }
+      expect(total, 0);
+    });
+
+    test('invertY 只翻转垂直轴，不影响水平轴', () {
+      final normal = AirMouseFilter.mapAxes(0.4, 0.9, 0.3);
+      final inverted =
+          AirMouseFilter.mapAxes(0.4, 0.9, 0.3, invertY: true);
+      expect(inverted.h, normal.h);
+      expect(inverted.v, -normal.v);
+    });
+  });
 }

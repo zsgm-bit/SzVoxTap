@@ -2,6 +2,8 @@
 
 import 'package:flutter/services.dart';
 
+import 'weak_net.dart';
+
 /// 原生层门面：BLE / HID / 音频全部通过这里调度。
 class NativeBridge {
   NativeBridge._();
@@ -12,6 +14,15 @@ class NativeBridge {
   static const EventChannel _events = EventChannel('szvoxtap/events');
 
   Stream<Map<String, dynamic>>? _eventStream;
+
+  /// 当前输入模式，随每个输入包以 `m` 字段下发给电脑端。
+  String _inputMode = 'touchpad';
+
+  /// 指针帧序号/累计位移：move 包附带 ps/ax/ay，供电脑端做弱网缓存校验。
+  final PointerFrame _pointerFrame = PointerFrame();
+
+  /// 重连/暂停恢复后重置帧序号与累计位移，避免旧累计值被当成丢包缺口。
+  void resetPointerFrame() => _pointerFrame.reset();
 
   Stream<Map<String, dynamic>> get events =>
       _eventStream ??= _events.receiveBroadcastStream().map(_asMap);
@@ -54,16 +65,27 @@ class NativeBridge {
 
   Future<void> hidUnregister() => invoke<void>('hid.unregister');
 
-  Future<void> hidMove(int dx, int dy) =>
-      invoke<void>('hid.move', {'dx': dx, 'dy': dy});
+  /// 记录当前输入模式（touchpad/airmouse/off），供输入包附加 `m` 字段。
+  Future<void> inputMode(String mode) async {
+    _inputMode = mode;
+    await invoke<void>('input.mode', {'mode': mode});
+  }
 
-  Future<void> hidScroll(int delta, {bool horizontal = false}) =>
-      invoke<void>('hid.scroll', {'delta': delta, 'horizontal': horizontal});
+  Future<void> hidMove(int dx, int dy) => invoke<void>('hid.move', {
+        'dx': dx,
+        'dy': dy,
+        'm': _inputMode,
+        ..._pointerFrame.stamp(dx, dy),
+      });
+
+  Future<void> hidScroll(int delta, {bool horizontal = false}) => invoke<void>(
+      'hid.scroll',
+      {'delta': delta, 'horizontal': horizontal, 'm': _inputMode});
 
   /// 平滑滚动：像素增量（正方向与 hidScroll 正档位一致），由电脑端按系统做
   /// 像素级或折算档位的平滑滚动。
   Future<void> hidScrollPixels({required double px, required double py}) =>
-      invoke<void>('hid.scrollPixels', {'px': px, 'py': py});
+      invoke<void>('hid.scrollPixels', {'px': px, 'py': py, 'm': _inputMode});
 
   Future<void> hidButton(String button, bool down) =>
       invoke<void>('hid.button', {'button': button, 'down': down});
@@ -76,9 +98,10 @@ class NativeBridge {
       await invoke<String>('input.channel') ?? 'none';
 
   /// 触控板语义手势：TCP 下交给电脑端翻译，蓝牙 HID 下按 mode 发快捷键。
+  /// [mode] 是系统模式（mac/win），`m` 才是输入模式。
   Future<bool> inputGesture(String action, {String mode = 'mac'}) async =>
       await invoke<bool>('input.gesture',
-          {'action': action, 'mode': mode}) ?? false;
+          {'action': action, 'mode': mode, 'm': _inputMode}) ?? false;
 
   /// 把文字发到电脑端（注入到当前光标处）
   Future<bool> textSend(String text) async =>

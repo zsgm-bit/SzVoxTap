@@ -5,6 +5,7 @@ import '../services/app_settings.dart';
 import '../services/ble_service.dart';
 import '../services/debug_log.dart';
 import '../services/hid_service.dart';
+import '../services/input_mode.dart';
 import '../services/transport_service.dart';
 
 /// App 内 Debug 模式浮层：连接通道、HID/BLE/飞鼠状态与最近几条调试日志。
@@ -20,7 +21,8 @@ class DebugHud extends StatelessWidget {
     final ble = BleService.instance;
     return AnimatedBuilder(
       animation: Listenable.merge(
-          [t, hid, ble, AirMouse.instance, AppSettings.instance, DebugLog.instance]),
+          [t, hid, ble, AirMouse.instance, AppSettings.instance, DebugLog.instance,
+           InputModeController.instance]),
       builder: (context, _) {
         final lines = DebugLog.instance.lines;
         final tail = lines.length <= maxLines
@@ -43,7 +45,7 @@ class DebugHud extends StatelessWidget {
                 'DEBUG  TCP=${t.tcpConnected ? '${t.tcpAddress ?? ''}:${t.tcpPort}' : 'off'}'
                 '  HID=${hid.channel}(${hid.statusText})'
                 '  BLE=${ble.state.name}/${ble.connected}'
-                '  飞鼠=${air.active ? (air.armed ? 'armed' : 'on') : 'off'}'
+                '  飞鼠=${InputModeController.instance.mode == InputMode.airmouse ? (air.armed ? 'armed' : 'on') : 'off'}'
                 '  模式=${AppSettings.instance.platformMode}',
                 style: const TextStyle(
                   fontSize: 9.5,

@@ -6,11 +6,15 @@
     python -m voxtap_win.cli --list
     python -m voxtap_win.cli --connect szVoxTap --engine doubao_api
     python -m voxtap_win.cli --wav samples/speech16k.wav --no-inject --verbose
+    python -m voxtap_win.cli --list-engines
+    python -m voxtap_win.cli --check-engine --engine custom:eng_12345678
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import shutil
 import sys
 import time
 import wave
@@ -18,6 +22,7 @@ from pathlib import Path
 
 from . import __version__
 from .asr import ENGINE_SPECS, AsrSession
+from .engine_config import ENGINE_TYPES
 from .platform import get_adapter
 from .opus_dec import FRAME_BYTES, OpusDecoder
 from .postproc import PUNCT_MODES, PostProc
@@ -28,6 +33,267 @@ LOG_T0 = time.monotonic()
 
 def log(message: str) -> None:
     print("[%7.3fs] %s" % (time.monotonic() - LOG_T0, message), flush=True)
+
+
+BUILTIN_LABELS = {
+    "doubao_api": "豆包 API",
+    "doubao_sdk": "豆包本地 SDK",
+    "wetype": "微信",
+    "qwen": "通义千问",
+    "baidu": "百度",
+    "ifly": "讯飞",
+}
+
+
+def list_engines() -> int:
+    """列出内置与自定义引擎：名称 / id / 类型。"""
+    from . import engine_config
+
+    print("内置引擎（GUI「语音 → 语音引擎 → 管理」可编辑 / 恢复默认）：")
+    for name, cfg in engine_config.load_builtin_configs().items():
+        label = BUILTIN_LABELS.get(name, name)
+        print("  %-14s id=%-12s type=%s" % (
+            label, name, cfg.get("protocol") or "-"))
+    print("自定义引擎（engines.json，可新增 / 删除）：")
+    engines = engine_config.load_engines()
+    if not engines:
+        print("  （无，可用 --engine-add NAME --engine-type TYPE 新增）")
+    for cfg in engines:
+        print("  %-14s id=%-12s type=%s" % (
+            cfg.get("name") or "未命名", cfg.get("id") or "",
+            cfg.get("type") or ""))
+    print("使用：--engine <内置名|custom:<id>|auto>")
+    return 0
+
+
+def _find_opus_readonly() -> tuple[bool, str]:
+    """只读定位 libopus：不加载 DLL、不联网。"""
+    from .opus_dec import find_opus_dll
+    from .paths import bundle_root
+
+    try:
+        return True, find_opus_dll()
+    except Exception:
+        pass
+    # 源码树根目录也有一份 opus.dll（打包后这里通常不存在）
+    names = ("opus.dll", "libopus.dylib", "libopus.so", "libopus.so.0")
+    for base in (bundle_root().parent, Path(__file__).resolve().parent.parent.parent):
+        for name in names:
+            candidate = base / name
+            if candidate.is_file():
+                return True, str(candidate)
+    return False, ""
+
+
+def _print_check(item: str, ok: bool, detail: str) -> None:
+    print("[%s] %s：%s" % ("OK" if ok else "缺失", item, detail))
+
+
+def check_engine(args) -> int:
+    """只读自检：按 asr.create_engine 的决策路径报告最终后端。"""
+    from . import asr, engine_config
+    from .paths import UPSTREAM_APP, config_dir
+
+    print("=== 语音引擎自检（只读：不联网、不加载 DLL）===")
+    problems: list[str] = []
+    cfg_dir = config_dir()
+    _print_check("配置目录", cfg_dir.is_dir(),
+                 "%s%s" % (cfg_dir, "" if cfg_dir.is_dir() else "（不存在，使用默认配置）"))
+    store_path = engine_config._config_path()
+    _print_check("engines.json", store_path.is_file(),
+                 "%s%s" % (store_path, "" if store_path.is_file() else "（未创建）"))
+
+    upstream_ok = asr.upstream_available()
+    _print_check("上游目录", upstream_ok,
+                 "%s（%s）" % (UPSTREAM_APP,
+                              "已找到 api_common.py" if upstream_ok else "缺少 api_common.py"))
+
+    builtins = engine_config.load_builtin_configs()
+    default_cfg = builtins.get("doubao_api") or {}
+    _print_check("内置凭据(doubao_api)",
+                 bool(default_cfg.get("app_id")) and bool(default_cfg.get("app_key")),
+                 "AppID=%s，AppKey=%s（不打印密钥内容）" % (
+                     "已配置" if default_cfg.get("app_id") else "未配置",
+                     "已配置" if default_cfg.get("app_key") else "未配置"))
+    edited = [name for name, cfg in builtins.items()
+              if cfg != engine_config.normalize_builtin_config(name, None)]
+    print("[信息] 内置引擎配置：%d 个已编辑（%s）" % (
+        len(edited), "、".join(edited) if edited else "无"))
+    custom = engine_config.load_engines()
+    print("[信息] 自定义引擎配置：%d 个" % len(custom))
+
+    opus_ok, opus_path = _find_opus_readonly()
+    _print_check("libopus", opus_ok,
+                 opus_path if opus_ok else "未找到（可设置 VOX_OPUS_DLL 指向动态库）")
+    if not opus_ok:
+        problems.append("缺少 libopus：手机端 Opus 音频无法解码")
+
+    # 与 asr.create_engine 相同的决策顺序：环境变量 → auto → custom → 内置 → 兜底
+    env_engine = os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip()
+    name = str(args.engine or "").strip() or "doubao_api"
+    if env_engine:
+        print("[信息] 环境变量注入：VOX_ASR_ENGINE_MODULE=%s（CLI 不导入验证）" % env_engine)
+        print("最终后端：环境变量注入模块 %s" % env_engine)
+    else:
+        if name == "auto":
+            try:
+                resolved = asr.resolve_auto_engine()
+                print("[信息] auto 解析：%s → %s" % (name, resolved))
+                name = resolved
+            except asr.AsrError as exc:
+                problems.append(str(exc))
+                name = ""
+        if name.startswith("custom:"):
+            eid = name.split(":", 1)[1].strip()
+            cfg = engine_config.find_engine(eid) if eid else None
+            if cfg is None:
+                problems.append("自定义引擎不存在：%s" % (eid or "<空>"))
+            else:
+                err = engine_config.validate_engine(cfg)
+                if err:
+                    problems.append("自定义引擎「%s」配置无效：%s" % (
+                        cfg.get("name") or eid, err))
+                else:
+                    typ = cfg.get("type") or ""
+                    cmd = str(cfg.get("command") or "").strip()
+                    local = (typ == "local" or
+                             (typ == "mcp" and cfg.get("mcp_transport") == "stdio"))
+                    if local:
+                        exe = engine_config.split_command(cmd)[0] if cmd else ""
+                        found = bool(exe) and (Path(exe).is_file() or shutil.which(exe))
+                        _print_check("本地命令", found, exe or "未填写 command")
+                        if not found:
+                            problems.append("找不到可执行程序：%s" % (exe or "未填写 command"))
+                    print("最终后端：自定义引擎 %s（id=%s，type=%s）%s" % (
+                        cfg.get("name") or eid, eid, typ,
+                        "" if local else " — 仅检查配置，未联网探测"))
+        elif name in engine_config.BUILTIN_DEFAULTS:
+            cfg = engine_config.load_builtin_config(name)
+            protocol = cfg.get("protocol") or "doubao_cloud"
+            err = engine_config.validate_builtin_config(cfg)
+            if err:
+                problems.append("内置引擎「%s」配置无效：%s" % (name, err))
+            elif protocol in ("openai", "http"):
+                print("最终后端：内置引擎 %s → asr_backends（%s，仅检查配置）" % (
+                    name, protocol))
+            elif upstream_ok:
+                module_name, class_name = asr.ENGINE_SPECS.get(
+                    name, ("<未知模块>", "<未知类>"))
+                print("最终后端：内置引擎 %s → 上游 %s.%s" % (
+                    name, module_name, class_name))
+            elif os.environ.get("VOX_ASR_URL", "").strip():
+                print("最终后端：内置引擎 %s → 内置 HttpStreamEngine（VOX_ASR_URL）" % name)
+            else:
+                problems.append("默认引擎 %s 需要上游组件或 VOX_ASR_URL。%s"
+                                % (name, asr.ENGINE_HINT))
+        elif name:
+            if upstream_ok and name in asr.ENGINE_SPECS:
+                print("最终后端：%s → 上游 %s" % (name, asr.ENGINE_SPECS[name][0]))
+            elif os.environ.get("VOX_ASR_URL", "").strip():
+                print("最终后端：%s → 内置 HttpStreamEngine（VOX_ASR_URL）" % name)
+            else:
+                problems.append("未知引擎 %r；可选内置名 / custom:<id> / auto。%s"
+                                % (name, asr.ENGINE_HINT))
+
+    if problems:
+        print("自检结果：未就绪")
+        for problem in problems:
+            print("  - %s" % problem)
+        return 1
+    print("自检结果：就绪（--engine %s）" % args.engine)
+    return 0
+
+
+def test_engine_cli(args) -> int:
+    """连通性 / 字段检查：可能联网；退出码 0=通过，1=失败。"""
+    from . import asr, engine_config
+
+    name = str(args.engine or "").strip() or "doubao_api"
+    if os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip():
+        print("引擎由 VOX_ASR_ENGINE_MODULE 注入，CLI 无法直接测试，请在 GUI 中测试。")
+        return 1
+    if name == "auto":
+        try:
+            name = asr.resolve_auto_engine()
+        except asr.AsrError as exc:
+            print("无法测试 auto 引擎：%s" % exc)
+            return 1
+
+    builtin = name in engine_config.BUILTIN_DEFAULTS
+    if name.startswith("custom:"):
+        eid = name.split(":", 1)[1].strip()
+        cfg = engine_config.find_engine(eid) if eid else None
+        if cfg is None:
+            print("找不到自定义引擎：%s（用 --list-engines 查看）" % eid)
+            return 1
+        cfg = engine_config.normalize_engine(cfg)
+        label = "自定义引擎「%s」" % (cfg.get("name") or eid)
+    elif builtin:
+        cfg = engine_config.load_builtin_config(name)
+        label = "内置引擎「%s」" % name
+    else:
+        print("未知引擎：%s（用 --list-engines 查看可选值）" % name)
+        return 1
+
+    ok, msg = (engine_config.test_builtin_config(cfg) if builtin
+               else engine_config.test_engine(cfg))
+    print("%s测试：%s" % (label, "通过" if ok else "失败"))
+    print(msg)
+    return 0 if ok else 1
+
+
+def engine_crud(args) -> int:
+    """自定义引擎的新增 / 编辑 / 删除；不触碰 BLE 或手机。"""
+    from . import engine_config
+
+    if args.engine_delete is not None:
+        if not engine_config.delete_engine(args.engine_delete):
+            print("删除失败：找不到自定义引擎 id=%s（用 --list-engines 查看）"
+                  % args.engine_delete)
+            return 1
+        print("已删除自定义引擎：id=%s" % args.engine_delete)
+        return 0
+
+    if args.engine_add is not None:
+        if not args.engine_type:
+            print("新增失败：需要 --engine-type（%s）" % ", ".join(
+                key for _label, key in ENGINE_TYPES))
+            return 1
+        data = {"name": args.engine_add, "type": args.engine_type}
+        action = "已新增"
+    elif args.engine_edit is not None:
+        existing = engine_config.find_engine(args.engine_edit)
+        if existing is None:
+            print("编辑失败：找不到自定义引擎 id=%s（用 --list-engines 查看）"
+                  % args.engine_edit)
+            return 1
+        data = dict(existing)
+        data["id"] = args.engine_edit
+        action = "已更新"
+    else:
+        return 1
+
+    # 只覆盖显式传入的字段，未传字段保留原值
+    for attr in ("url", "token", "model", "command"):
+        value = getattr(args, attr)
+        if value is not None:
+            data[attr] = value
+    if args.args is not None:
+        data["args"] = engine_config.split_command(args.args)
+
+    cfg = engine_config.normalize_engine(data)
+    err = engine_config.validate_engine(cfg)
+    if err:
+        print("%s失败：%s" % (action, err))
+        return 1
+    try:
+        saved = engine_config.upsert_engine(cfg)
+    except Exception as exc:
+        print("%s失败：%s" % (action, exc))
+        return 1
+    print("%s自定义引擎：%s（id=%s，type=%s）" % (
+        action, saved.get("name") or "未命名", saved["id"], saved["type"]))
+    return 0
 
 
 class Pipeline:
@@ -224,140 +490,6 @@ async def run_ble(args) -> None:
         await ble.disconnect()
 
 
-def list_engines() -> int:
-    """列出 --engine 可以填的值（内置 + engines.json 里的自定义引擎）。"""
-    from . import engine_config
-    from .paths import config_dir
-
-    print("可用引擎（--engine 取值），配置目录：%s" % config_dir())
-    for key in sorted(ENGINE_SPECS):
-        print("  %-18s 内置   %s.py" % (key, ENGINE_SPECS[key][0]))
-    try:
-        customs = engine_config.load_engines()
-    except Exception as exc:
-        print("  [提示] 读取自定义引擎失败：%s" % exc)
-        customs = []
-    if not customs:
-        print("  (无自定义引擎；可在 GUI「语音 → 编辑引擎」新增，或写 engines.json)")
-    for cfg in customs:
-        print("  custom:%-11s %s（类型 %s）"
-              % (cfg.get("id", ""), cfg.get("name", ""), cfg.get("type", "")))
-    print("  另可用 VOX_ASR_ENGINE_MODULE=module:factory 注入自定义引擎")
-    return 0
-
-
-def check_engine(engine: str) -> int:
-    """只读自检：按 create_engine() 的决策路径逐项核对，不联网、不加载 DLL。"""
-    import os
-
-    from . import engine_config
-    from .asr import upstream_available
-    from .opus_dec import OpusError, find_opus_dll
-    from .paths import UPSTREAM_APP, config_dir
-
-    print("引擎自检（只读）  engine=%s" % engine)
-    print("  配置目录 : %s" % config_dir())
-    print("  上游目录 : %s" % UPSTREAM_APP)
-    issues: list[str] = []
-
-    injected = os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip()
-    if injected:
-        print("  决策路径 : VOX_ASR_ENGINE_MODULE 注入 → %s" % injected)
-        print("结论：注入模式不校验第三方模块，以 --wav 实测为准")
-        return 0
-
-    upstream = upstream_available()
-    print("  [%s]   上游 DoubaoVoiceIME：%s"
-          % ("OK" if upstream else "提示",
-             "已安装" if upstream else "未安装（可用内置/自定义引擎替代）"))
-
-    # libopus：Pipeline 构造即创建 OpusDecoder，缺库会让 --wav 直接失败
-    try:
-        print("  [OK]     libopus : %s" % find_opus_dll())
-    except OpusError as exc:
-        print("  [缺失]   libopus：%s" % exc)
-        issues.append("缺 libopus（VOX_OPUS_DLL 指定，或安装系统库）")
-
-    if engine.startswith("custom:"):
-        eid = engine.split(":", 1)[1]
-        cfg = engine_config.find_engine(eid)
-        if cfg is None:
-            print("  [错误]   custom 引擎 %s 不存在（engines.json 中无此 id）" % eid)
-            issues.append("custom 引擎不存在")
-        else:
-            print("  [OK]     custom 引擎 %s（%s / 类型 %s）"
-                  % (eid, cfg.get("name", ""), cfg.get("type", "")))
-            err = engine_config.validate_engine(cfg)
-            if err:
-                print("  [错误]   配置无效：%s" % err)
-                issues.append(err)
-        print("  决策路径 : custom:<id> → asr_backends.create_custom_engine（不依赖上游）")
-    else:
-        builtin = (engine_config.load_builtin_config(engine)
-                   if engine in engine_config.BUILTIN_DEFAULTS else {})
-        protocol = str(builtin.get("protocol") or "doubao_cloud")
-        print("  内置配置 : protocol=%s url=%s"
-              % (protocol, builtin.get("url") or "<默认/空>"))
-        if protocol in ("openai", "http"):
-            print("  决策路径 : 跨平台 asr_backends（不依赖上游代码）")
-            if not builtin.get("url"):
-                print("  [错误]   标准 API / HTTP 协议未填 url")
-                issues.append("未填 url")
-        elif upstream:
-            if engine not in ENGINE_SPECS:
-                print("  [错误]   未知引擎 %r；可选：%s"
-                      % (engine, ", ".join(sorted(ENGINE_SPECS))))
-                issues.append("未知引擎")
-            else:
-                module_name, class_name = ENGINE_SPECS[engine]
-                if (UPSTREAM_APP / (module_name + ".py")).is_file():
-                    print("  [OK]     %s.py -> %s" % (module_name, class_name))
-                else:
-                    print("  [缺失]   %s.py" % module_name)
-                    issues.append("缺 %s.py" % module_name)
-            print("  决策路径 : 上游 DoubaoVoiceIME（doubao_cloud）")
-            cfg_file = {"doubao_api": "doubao_api.json", "qwen": "qwen.json",
-                        "baidu": "baidu.json", "wetype": "wetype.json"}.get(engine)
-            if cfg_file:
-                if (UPSTREAM_APP / cfg_file).is_file():
-                    print("  [OK]     %s（凭据/设备信息）" % cfg_file)
-                else:
-                    print("  [提示]   缺 %s：上游首次会尝试联网注册设备" % cfg_file)
-        else:
-            print("  决策路径 : 上游未安装 + doubao_cloud")
-            if os.environ.get("VOX_ASR_URL", "").strip():
-                print("  [OK]     VOX_ASR_URL 已设 → 内置 HttpStreamEngine 兜底")
-            else:
-                print("  [错误]   未设 VOX_ASR_URL，且上游未安装；create_engine 会抛 AsrError")
-                print("           解法：装上游 app/，或在 GUI「语音 → 编辑引擎」把协议")
-                print("           改成标准 API（OpenAI 兼容）/ HTTP 流式并填服务地址")
-                issues.append("无可用引擎后端")
-
-    if issues:
-        print("结论：未就绪 —— %s" % "；".join(issues))
-        print("      详情见 docs/语音输入可复刻SOP_v20261216121907.md §1.4")
-        return 1
-    print("结论：配置路径就绪，可执行 --wav 离线验收（真实连通性用 --test-engine）")
-    return 0
-
-
-def test_engine_cmd(engine: str) -> int:
-    """对当前引擎做一次真实/轻量连通性检查（会联网）。"""
-    from . import engine_config
-
-    if engine.startswith("custom:"):
-        cfg = engine_config.find_engine(engine.split(":", 1)[1])
-        if cfg is None:
-            print("自定义引擎不存在：%s" % engine)
-            return 1
-        ok, msg = engine_config.test_engine(cfg)
-    else:
-        cfg = engine_config.load_builtin_config(engine)
-        ok, msg = engine_config.test_builtin_config(cfg)
-    print("测试连接（engine=%s）：%s" % (engine, msg))
-    return 0 if ok else 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="voxtap-win",
                                      description="szVoxTap Windows 伴侣（CLI 原型）")
@@ -367,16 +499,26 @@ def build_parser() -> argparse.ArgumentParser:
                         help="连接手机并进入语音管道")
     parser.add_argument("--name", default="SzVoxTap", help="蓝牙广播名前缀（默认 SzVoxTap）")
     parser.add_argument("--address", help="直接指定 BLE 地址，跳过扫描")
-    parser.add_argument("--list-engines", action="store_true",
-                        help="列出可用引擎（内置 + engines.json 自定义）")
-    parser.add_argument("--check-engine", action="store_true",
-                        help="只读自检引擎依赖是否就绪（不联网、不加载 DLL）")
-    parser.add_argument("--test-engine", action="store_true",
-                        help="对 --engine 做连通性检查（标准 API/HTTP 会联网；"
-                             "豆包云端仅字段校验）")
     parser.add_argument("--engine", default="doubao_api",
-                        help="识别引擎（默认 doubao_api；内置 %s，或 custom:<id>）"
-                             % ", ".join(sorted(ENGINE_SPECS)))
+                        help="识别引擎：内置名 / custom:<id> / auto（默认 doubao_api）")
+    parser.add_argument("--list-engines", action="store_true",
+                        help="列出内置与自定义引擎（名称 / id / 类型）")
+    parser.add_argument("--check-engine", action="store_true",
+                        help="只读检查引擎环境与配置并打印最终后端（不联网、不加载 DLL）")
+    parser.add_argument("--test-engine", action="store_true",
+                        help="检查当前引擎的连通性 / 字段（可能联网）")
+    crud = parser.add_mutually_exclusive_group()
+    crud.add_argument("--engine-add", metavar="NAME", help="新增自定义引擎（需 --engine-type）")
+    crud.add_argument("--engine-edit", metavar="ID",
+                      help="更新自定义引擎（只覆盖显式传入的字段）")
+    crud.add_argument("--engine-delete", metavar="ID", help="删除自定义引擎")
+    parser.add_argument("--engine-type", choices=[key for _label, key in ENGINE_TYPES],
+                        help="自定义引擎类型（openai / http / mcp / local）")
+    parser.add_argument("--url", help="引擎服务地址")
+    parser.add_argument("--token", help="引擎 Token（不会打印到日志）")
+    parser.add_argument("--model", help="引擎模型名")
+    parser.add_argument("--command", help="本地 / MCP stdio 引擎命令")
+    parser.add_argument("--args", help="引擎命令参数（空格分隔，{audio} 代表 WAV 路径）")
     parser.add_argument("--wav", type=Path, help="离线回放 wav（16k 单声道 16bit）")
     parser.add_argument("--no-inject", action="store_true", help="只识别，不注入")
     parser.add_argument("--smart", action="store_true", help="识别后做豆包智能整理")
@@ -391,16 +533,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # 引擎管理 / 自检在入口处处理完直接返回：不连接 BLE、不等待手机
+    if args.list_engines:
+        return list_engines()
+    if args.check_engine:
+        return check_engine(args)
+    if args.test_engine:
+        return test_engine_cli(args)
+    if (args.engine_add is not None or args.engine_edit is not None
+            or args.engine_delete is not None):
+        return engine_crud(args)
     if args.hotwords is None:
         candidate = Path.cwd() / "hotwords.txt"
         args.hotwords = candidate if candidate.is_file() else None
     try:
-        if args.list_engines:
-            return list_engines()
-        if args.test_engine:
-            return test_engine_cmd(args.engine)
-        if args.check_engine:
-            return check_engine(args.engine)
         if args.wav:
             pipeline = Pipeline(args)
             try:

@@ -7,6 +7,9 @@ import 'air_mouse_filter.dart';
 import 'app_settings.dart';
 import 'cursor_link.dart';
 import 'hid_service.dart';
+import 'input_mode.dart';
+import 'link_quality.dart';
+import 'weak_net.dart';
 
 /// 飞鼠：把手机角速度积分成电脑光标位移。
 ///
@@ -97,8 +100,14 @@ class AirMouse extends ChangeNotifier {
   double _pxWindow = 0;
   Timer? _rateTimer;
 
-  /// HID 报告节流：10ms ≈ 100Hz，略高于蓝牙 HID 的 11.25ms 通道周期
-  static const _sendIntervalMs = 10.0;
+  /// HID 报告节流：good 10ms ≈ 100Hz；弱网拉长到 30ms 合并位移，
+  /// 位移在 filter 内持续累积，因此包数变少但总量守恒。
+  double _sendIntervalMs = WeakNetPacing.goodAirSendMs.toDouble();
+
+  /// 链路质量变化时调整发送节拍（只影响节流间隔，不改积分/累计逻辑）。
+  void applyLinkQuality(LinkQuality quality) {
+    _sendIntervalMs = WeakNetPacing.airSendMs(quality).toDouble();
+  }
 
   final AirMouseFilter _filter = AirMouseFilter();
 
@@ -117,7 +126,17 @@ class AirMouse extends ChangeNotifier {
   /// 未按住期间，累计多久「幅度安静」后开始逐帧回收零偏（毫秒）。
   static const quietAnchorMs = 1500.0;
 
-  void toggle() => _active ? stop() : start();
+  /// UI 统一走控制器做硬互斥；start/stop 仍是底层方法，不反向调控制器。
+  void toggle() => InputModeController.instance.toggleAirMouse();
+
+  /// 电脑端 profile 变化后清空滤波器状态（保留传感器订阅与 active）。
+  void resetFilter() {
+    _filter.reset();
+    _lastSend = null;
+    _pxWindow = 0;
+    _armElapsed = 0;
+    notifyListeners();
+  }
 
   /// 重新锚定：把手机当前姿态当成新的零点（等价于把有线鼠标抬起来放回垫子中央）。
   ///
@@ -235,9 +254,15 @@ class AirMouse extends ChangeNotifier {
     _lastDt = Duration(microseconds: (dt * 1e6).round());
 
     final s = AppSettings.instance;
-    // yaw 由 z+y 合成，pitch 由 x 合成；invertY 只翻转上下
-    final rawH = -(e.z + e.y);
-    final rawV = (s.airInvertY ? 1.0 : -1.0) * e.x;
+    // A 方案：yaw 只看 z，pitch 只看 x，y 轴完全不参与（见 mapAxes）。
+    final axes = AirMouseFilter.mapAxes(
+      e.x,
+      e.y,
+      e.z,
+      invertY: s.airInvertY,
+    );
+    final rawH = axes.h;
+    final rawV = axes.v;
 
     _filter.add(
       rawH,
@@ -259,6 +284,13 @@ class AirMouse extends ChangeNotifier {
     _armElapsed += dt;
     if (_armElapsed * 1000.0 < armSettleMs) {
       _filter.take();       // 丢掉静默期内攒下的像素
+      return;
+    }
+
+    if (!InputModeController.instance.canSendPointer(
+        source: InputMode.airmouse)) {
+      // 弱网/断链暂停期间只学零偏，攒下的像素直接丢弃，恢复时不补发。
+      _filter.take();
       return;
     }
 

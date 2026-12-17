@@ -195,6 +195,84 @@ void main() {
     }
   });
 
+  test('电脑端全字段 profile：逐字段应用并持久化', () async {
+    final s = await freshSettings();
+    await s.applyRemoteProfile({
+      'platformMode': 'mac',
+      'scrollSpeed': 1.8,
+      'multiFingerGestures': false,
+      'threeFingerDrag': true,
+      'pinchZoom': false,
+      'rotateEnabled': false,
+      'hapticEnabled': false,
+      'hapticLevel': 'strong',
+      'hapticRhythm': 'double',
+      'edgeFilter': false,
+      'palmRejection': false,
+      'pressureClick': true,
+      'longPressMs': 800,
+      'longPressAction': 'right',
+      'twoFingerClick': 'middle',
+      'threeFingerClick': 'off',
+      'fourLeftAction': 'launchpad',
+      'fiveDoubleTapAction': 'off',
+      'macCapsuleVisible': false,
+      'macCapsuleOpacity': 0.4,
+      'airmouse': {
+        'sensitivity': 3.2,
+        'smoothing': 0.4,
+        'invertY': true,
+        'arrowColor': 0xFF112233,
+        'arrowSize': 30,
+      },
+      'sideKeys': {
+        'left': [
+          {'enabled': true, 'action': 'home'},
+          {'enabled': false, 'action': 'custom1'},
+          {'enabled': true, 'action': 'space'},
+        ],
+      },
+      'doubleKeys': ['custom1'],
+      'labels': {'custom1': 'F4'},
+    });
+
+    expect(s.platformMode, 'mac');
+    expect(s.scrollSpeed, closeTo(1.8, 0.001));
+    expect(s.multiFingerGestures, isFalse);
+    expect(s.threeFingerDrag, isTrue);
+    expect(s.pinchZoom, isFalse);
+    expect(s.rotateEnabled, isFalse);
+    expect(s.hapticEnabled, isFalse);
+    expect(s.hapticLevel, 'strong');
+    expect(s.hapticRhythm, 'double');
+    expect(s.edgeFilter, isFalse);
+    expect(s.palmRejection, isFalse);
+    expect(s.pressureClick, isTrue);
+    expect(s.longPressMs, 800);
+    expect(s.longPressAction, 'right');
+    expect(s.twoFingerClick, 'middle');
+    expect(s.threeFingerClick, 'off');
+    expect(s.fourLeftAction, 'launchpad');
+    expect(s.fiveDoubleTapAction, 'off');
+    expect(s.macCapsuleVisible, isFalse);
+    expect(s.macCapsuleOpacity, closeTo(0.4, 0.001));
+    expect(s.airSensitivity, closeTo(3.2, 0.001));
+    expect(s.airSmoothing, closeTo(0.4, 0.001));
+    expect(s.airInvertY, isTrue);
+    expect(s.airArrowColor, 0xFF112233);
+    expect(s.airArrowSize, 30);
+    expect(s.leftSideKeys[1].enabled, isFalse);
+    expect(s.doubleKeys, {'custom1'});
+    expect(s.keyLabel('custom1'), 'F4');
+
+    await s.load();
+    expect(s.platformMode, 'mac');
+    expect(s.scrollSpeed, closeTo(1.8, 0.001));
+    expect(s.airSensitivity, closeTo(3.2, 0.001));
+    expect(s.hapticLevel, 'strong');
+    expect(s.keyLabel('custom1'), 'F4');
+  });
+
   test('屏幕方向策略：默认竖屏，仅 MAC 全屏横屏，WIN 与弹层恢复竖屏', () async {
     final s = await freshSettings();
     ScreenMode.attach();

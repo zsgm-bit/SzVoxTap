@@ -73,6 +73,8 @@ class VoxTapChannel(
     private var audio: AudioEncoder? = null
     private var mode = MODE_AUDIO_STREAM
     private var transport = "ble"  // "ble" | "tcp_server" | "tcp_client"
+    /** 手机端当前输入模式：touchpad / airmouse / off，随输入包以 `m` 下发 */
+    private var inputMode = "touchpad"
 
     init {
         methodChannel.setMethodCallHandler(this)
@@ -360,17 +362,29 @@ class VoxTapChannel(
                 result.success(null)
             }
 
+            // 手机端模式变化：原生记住它，输入包统一带 `m` 字段
+            "input.mode" -> {
+                inputMode = call.argument<String>("mode") ?: "touchpad"
+                result.success(null)
+            }
+
             "hid.move" -> {
                 val dx = call.argument<Int>("dx") ?: 0
                 val dy = call.argument<Int>("dy") ?: 0
-                dispatchInput(JSONObject().put("k", "move").put("dx", dx).put("dy", dy))
+                val obj = JSONObject().put("k", "move").put("dx", dx)
+                    .put("dy", dy).put("m", inputMode)
+                // 弱网缓存校验：指针帧序号 + 累计位移快照（老客户端没有这些字段）
+                call.argument<Int>("ps")?.let { obj.put("ps", it) }
+                call.argument<Int>("ax")?.let { obj.put("ax", it) }
+                call.argument<Int>("ay")?.let { obj.put("ay", it) }
+                dispatchInput(obj)
                 result.success(null)
             }
 
             "hid.scroll" -> {
                 val delta = call.argument<Int>("delta") ?: 0
                 val horizontal = call.argument<Boolean>("horizontal") ?: false
-                val obj = JSONObject().put("k", "wheel")
+                val obj = JSONObject().put("k", "wheel").put("m", inputMode)
                 if (horizontal) obj.put("h", delta) else obj.put("n", delta)
                 dispatchInput(obj)
                 result.success(null)
@@ -382,6 +396,7 @@ class VoxTapChannel(
                 val py = call.argument<Double>("py") ?: 0.0
                 dispatchInput(
                     JSONObject().put("k", "wheel").put("px", px).put("py", py)
+                        .put("m", inputMode)
                 )
                 result.success(null)
             }
@@ -392,7 +407,8 @@ class VoxTapChannel(
                 val action = call.argument<String>("action") ?: ""
                 val mode = call.argument<String>("mode") ?: "win"
                 val sent = dispatchInput(
-                    JSONObject().put("k", "gesture").put("g", action).put("mode", mode)
+                    JSONObject().put("k", "gesture").put("g", action)
+                        .put("mode", mode).put("m", inputMode)
                 )
                 result.success(sent)
             }
