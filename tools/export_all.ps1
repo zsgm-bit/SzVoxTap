@@ -51,7 +51,7 @@ if (-not $SkipAndroid) {
     Write-Host "==== Android ===="
     if ($wantDebug) {
         Write-Host "-- 构建 debug APK（用于真机调试）..."
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_debug.ps1')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_debug.ps1') -BuildTag $stamp
         if ($LASTEXITCODE -eq 0) {
             Copy-Artifact (Join-Path $root 'android\build\app\outputs\flutter-apk\app-debug.apk') ("szVoxTap_{0}_debug.apk" -f $stamp)
         } else {
@@ -60,7 +60,7 @@ if (-not $SkipAndroid) {
     }
     if ($wantRelease) {
         Write-Host "-- 构建 release APK（按 ABI 拆分）..."
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_release.ps1')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_release.ps1') -BuildTag $stamp
         if ($LASTEXITCODE -eq 0) {
             $dir = Join-Path $root 'android\build\app\outputs\flutter-apk'
             foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64')) {
