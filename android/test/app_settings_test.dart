@@ -19,6 +19,11 @@ void main() {
     expect(s.showTrail, isTrue);
     expect(s.debugMode, isFalse);
     expect(s.longPressAction, 'lookup');
+    expect(s.longPressMs, AppSettings.longPressDefaultMs);
+    expect(s.longPressMs, greaterThanOrEqualTo(1000));
+    expect(s.bootHidEnabled, isTrue);
+    expect(s.bootTouchpadEnabled, isTrue);
+    expect(s.bootAirMouseEnabled, isFalse);
     expect(s.threeFingerClick, 'middle');
     expect(s.threeFingerDrag, isFalse);
     expect(s.fourLeftAction, 'space_left');
@@ -385,5 +390,43 @@ void main() {
     await s.setPlatformMode('win');
     await s.load();
     expect(s.platformMode, 'win');
+  });
+
+  test('启动默认项与长按阈值：默认值、钳制范围与落盘', () async {
+    final s = await freshSettings();
+    expect(s.bootHidEnabled, isTrue);
+    expect(s.bootTouchpadEnabled, isTrue);
+    expect(s.bootAirMouseEnabled, isFalse);
+    expect(s.longPressMs, greaterThanOrEqualTo(1000));
+
+    await s.setBootHidEnabled(false);
+    await s.setBootTouchpadEnabled(false);
+    await s.setBootAirMouseEnabled(true);
+    await s.setLongPressMs(100);
+    expect(s.longPressMs, AppSettings.longPressMinMs);
+    await s.setLongPressMs(9999);
+    expect(s.longPressMs, AppSettings.longPressMaxMs);
+    await s.setLongPressMs(1150);
+    expect(s.longPressMs, 1200, reason: '按 100ms 步进取整');
+
+    await s.load();
+    expect(s.bootHidEnabled, isFalse);
+    expect(s.bootTouchpadEnabled, isFalse);
+    expect(s.bootAirMouseEnabled, isTrue);
+    expect(s.longPressMs, 1200);
+  });
+
+  test('电脑端 profile 可下发启动默认项', () async {
+    final s = await freshSettings();
+    await s.applyRemoteProfile({
+      'bootHidEnabled': false,
+      'bootTouchpadEnabled': false,
+      'boot_air_mouse_enabled': true,
+      'longPressMs': 1500,
+    });
+    expect(s.bootHidEnabled, isFalse);
+    expect(s.bootTouchpadEnabled, isFalse);
+    expect(s.bootAirMouseEnabled, isTrue);
+    expect(s.longPressMs, 1500);
   });
 }

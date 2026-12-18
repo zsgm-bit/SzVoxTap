@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from .paths import UPSTREAM_APP, config_dir
+from .paths import UPSTREAM_APP, config_dir, redirect_upstream_data
 
 ENGINE_SPECS = {
     "doubao_api": ("api_doubao", "DoubaoApiEngine"),
@@ -158,6 +158,9 @@ def ensure_upstream() -> Path:
             "缺少上游引擎代码：%s\n请把 DoubaoVoiceIME 的 app/ 放到该目录" % UPSTREAM_APP)
     if str(UPSTREAM_APP) not in sys.path:
         sys.path.insert(0, str(UPSTREAM_APP))
+    # 上游会把 config.json / 设备标识 / logs 直接写在 exe 同目录，先建好
+    # SzVoxTapData 并迁移旧数据；模块导入后再由 create_engine 二次重定向常量。
+    redirect_upstream_data()
     return UPSTREAM_APP
 
 
@@ -277,6 +280,8 @@ def create_engine(name: str, lang: str = "zh"):
             module_name, class_name = ENGINE_SPECS[name]
             module = importlib.import_module(module_name)
             common = importlib.import_module("api_common")
+            # api_common / voice_ime 已导入，此刻才能改它们的模块级路径常量
+            redirect_upstream_data()
             if _logger is not None:
                 common.logger = _logger
             # 把编辑过的云端参数真正写进上游模块常量
@@ -302,6 +307,7 @@ def create_engine(name: str, lang: str = "zh"):
         module_name, class_name = ENGINE_SPECS[name]
         module = importlib.import_module(module_name)
         common = importlib.import_module("api_common")
+        redirect_upstream_data()
         if _logger is not None:
             common.logger = _logger
         cls = getattr(module, class_name)

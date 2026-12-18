@@ -157,6 +157,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   children: [
                     _NavRow(
+                      icon: Icons.power_settings_new_rounded,
+                      title: '启动默认项',
+                      subtitle: 'HID ${_settings.bootHidEnabled ? '开' : '关'}'
+                          ' · 触控 ${_settings.bootTouchpadEnabled ? '开' : '关'}'
+                          ' · 飞鼠 ${_settings.bootAirMouseEnabled ? '开' : '关'}',
+                      onTap: () => _open(const BootDefaultsSettingsPage()),
+                    ),
+                    const _NavDivider(),
+                    _NavRow(
                       icon: Icons.mic_none_rounded,
                       title: '语音输入',
                       subtitle: audio.mode.title,
@@ -710,6 +719,68 @@ class VoiceSettingsPage extends StatelessWidget {
   }
 }
 
+/// 二级页：启动默认项（每次冷启动自动恢复 HID / 触控板 / 飞鼠）。
+class BootDefaultsSettingsPage extends StatelessWidget {
+  const BootDefaultsSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = AppSettings.instance;
+    return _SubPage(
+      title: '启动默认项',
+      children: [
+        _Card(
+          child: AnimatedBuilder(
+            animation: settings,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _SwitchRow(
+                  label: 'HID',
+                  value: settings.bootHidEnabled,
+                  onChanged: settings.setBootHidEnabled,
+                ),
+                _SwitchRow(
+                  label: '触控板',
+                  value: settings.bootTouchpadEnabled,
+                  onChanged: settings.setBootTouchpadEnabled,
+                ),
+                _SwitchRow(
+                  label: '飞鼠',
+                  value: settings.bootAirMouseEnabled,
+                  onChanged: settings.setBootAirMouseEnabled,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        const _Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SubLabel('生效方式'),
+              Text(
+                '每次冷启动 App 时自动恢复以上状态；在 App 内手动切换的开关只在本次运行有效，'
+                '下次启动仍按这里的设置。',
+                style: TextStyle(fontSize: 12, color: Color(0xFF8B94A3), height: 1.5),
+              ),
+              _Divider(),
+              _SubLabel('互斥关系'),
+              Text(
+                '飞鼠与触控板同一时刻只能开一个：飞鼠设为默认打开时优先进入飞鼠；'
+                'MAC 全屏触控板模式下飞鼠不可用，会自动回落到触控板。'
+                'HID 为独立总开关，关闭时只停指针链路，按键、语音、文字照常可用。',
+                style: TextStyle(fontSize: 12, color: Color(0xFF8B94A3), height: 1.5),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// 二级页：手势与指针（速度、长按、系统模式、触控板手势与反馈）。
 class GestureSettingsPage extends StatelessWidget {
   const GestureSettingsPage({super.key});
@@ -750,12 +821,23 @@ class GestureSettingsPage extends StatelessWidget {
                 _SliderRow(
                   label: '长按时间',
                   value: settings.longPressMs.toDouble(),
-                  min: 100,
-                  max: 2000,
+                  min: AppSettings.longPressMinMs.toDouble(),
+                  max: AppSettings.longPressMaxMs.toDouble(),
                   display: '${settings.longPressMs}ms',
                   // 每 100ms 一档，避免拖动时数值乱跳
-                  onChanged: (v) =>
-                      settings.setLongPressMs((v / 100).round() * 100),
+                  onChanged: (v) => settings.setLongPressMs(
+                    (v / AppSettings.longPressStepMs).round() *
+                        AppSettings.longPressStepMs,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '默认 1200ms（≥1 秒），把「静止按住」与「按住拖拽选中」在时间上分开；'
+                    '右键主入口建议用双指轻点，对齐妙控板 / Windows 精确式触控板。',
+                    style: TextStyle(
+                        fontSize: 11, color: Color(0xFF8B94A3), height: 1.4),
+                  ),
                 ),
                 _ChoiceRow(
                   label: '长按动作',

@@ -91,9 +91,10 @@ def _print_check(item: str, ok: bool, detail: str) -> None:
 def check_engine(args) -> int:
     """只读自检：按 asr.create_engine 的决策路径报告最终后端。"""
     from . import asr, engine_config
-    from .paths import UPSTREAM_APP, config_dir
+    from .paths import UPSTREAM_APP, config_dir, data_dir
 
     print("=== 语音引擎自检（只读：不联网、不加载 DLL）===")
+    print("[信息] 运行数据目录：%s" % data_dir())
     problems: list[str] = []
     cfg_dir = config_dir()
     _print_check("配置目录", cfg_dir.is_dir(),

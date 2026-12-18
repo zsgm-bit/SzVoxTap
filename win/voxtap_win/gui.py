@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover
 from . import __version__, updater
 from .buildinfo import display_version
 from .keymap import BUTTONS, PRESSES, get_keymap
-from .paths import config_dir, package_asset
+from .paths import config_dir, data_dir, package_asset, redirect_upstream_data
 from .runtime import ServerRuntime, hidden_subprocess_kwargs
 from .tcp_server import get_local_ips
 from .helptext import as_html as help_html
@@ -3886,6 +3886,10 @@ class MainWindow(QWidget):
         btn_dir = self._btn("打开日志目录", "btnSm")
         btn_dir.clicked.connect(self._open_log_dir)
         row.addWidget(btn_dir)
+        btn_data = self._btn("打开数据文件夹", "btnSm")
+        btn_data.setToolTip("语音引擎的设备标识、配置与运行日志：%s" % data_dir())
+        btn_data.clicked.connect(self._open_data_dir)
+        row.addWidget(btn_data)
         row.addStretch(1)
         lay.addLayout(row)
 
@@ -4678,6 +4682,16 @@ class MainWindow(QWidget):
             self._append_log("已打开日志目录：%s" % LOG_DIR)
         except Exception as exc:
             QMessageBox.warning(self, "打开日志位置", "打开目录失败：\n%r" % exc)
+
+    def _open_data_dir(self) -> None:
+        """打开 SzVoxTapData（上游引擎的设备标识、配置与每日日志）。"""
+        try:
+            target = data_dir()
+            target.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(target))
+            self._append_log("已打开数据文件夹：%s" % target)
+        except Exception as exc:
+            QMessageBox.warning(self, "打开数据位置", "打开目录失败：\n%r" % exc)
 
     def _export_log(self, debug: bool = False) -> None:
         if isinstance(debug, bool) is False:  # 被 clicked(bool) 直接连接时兜底
@@ -6511,6 +6525,8 @@ def main() -> int:
         level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # 上游引擎运行时数据统一收进 SzVoxTapData，程序目录不再散落 json / logs
+    redirect_upstream_data()
     set_app_user_model_id()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")

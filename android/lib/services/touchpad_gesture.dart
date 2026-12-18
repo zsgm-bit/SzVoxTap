@@ -18,7 +18,9 @@ class TouchpadGestureConfig {
     this.twoFingerClick = 'right',
     this.threeFingerClick = 'middle',
     this.longPressAction = 'lookup',
-    this.longPressMs = 500,
+    // ≥1 秒才触发：Android/iOS 触屏长按标准是 500ms，但触控板上「按住拖拽
+    // 选中」100~300ms 就起步，500ms 正好落在误判窗口。见 AppSettings.longPressDefaultMs。
+    this.longPressMs = 1200,
     this.scrollSpeed = 1.0,
     this.multiFingerGestures = true,
     this.threeFingerDrag = false,
@@ -546,7 +548,13 @@ class TouchpadGestureEngine {
     _cancelHold();
     if (_config.longPressAction == 'off' || _config.longPressMs <= 0) return;
     _holdTimer = Timer(Duration(milliseconds: _config.longPressMs), () {
-      if (_pos.length != 1 || _claimed || _scrolled || _maxTravel > _slop) {
+      // 拖拽/选中优先：只要已进入拖动态或有过明显位移，就彻底放弃长按动作，
+      // 不靠「慢速拖拽累积到阈值」碰运气。
+      if (_pos.length != 1 ||
+          _claimed ||
+          _scrolled ||
+          _dragActive ||
+          _maxTravel > _slop) {
         return;
       }
       _claimed = true;

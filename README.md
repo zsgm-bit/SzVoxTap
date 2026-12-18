@@ -10,8 +10,8 @@ English: Turn an Android phone into a second microphone and a wireless input dev
 
 | 组件 | 当前版本 | 说明 |
 |---|---|---|
-| Windows 伴侣 | `0.7.0` | `win/voxtap_win/__init__.py` 的 `__version__`；界面显示 `v0.7.0 (构建时间)` |
-| Android 端 | `0.7.0+3` | `android/pubspec.yaml`；界面显示 `0.7.0+3 (构建时间)` |
+| Windows 伴侣 | `0.7.1` | `win/voxtap_win/__init__.py` 的 `__version__`；界面显示 `v0.7.1 (构建时间)` |
+| Android 端 | `0.7.1+4` | `android/pubspec.yaml`；界面显示 `0.7.1+4 (构建时间)` |
 | 文档基线 | `2026-12-15` | 按当前工作树重构，CI/CD 同步落地 |
 
 > 构建时间由构建脚本注入，与导出的 exe / APK 文件名时间戳一致；两端均可在「检查更新」中读取 GitHub 最新 Release 并下载安装新版本（Android 需同签名安装包；CI 打 `v*` 标签时若配置了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 四个 Secrets，会额外发布已签名的 release APK）。

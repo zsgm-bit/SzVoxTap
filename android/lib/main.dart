@@ -8,6 +8,8 @@ import 'services/app_config.dart';
 import 'services/app_settings.dart';
 import 'services/audio_service.dart';
 import 'services/debug_log.dart';
+import 'services/hid_service.dart';
+import 'services/input_mode.dart';
 import 'services/native_bridge.dart';
 import 'services/screen_mode.dart';
 import 'services/transport_service.dart';
@@ -33,7 +35,9 @@ void main() async {
   final baseVersion = "$appVersionName+${pkg.buildNumber}";
   appVersion = kBuildTag.isEmpty ? baseVersion : "$baseVersion ($kBuildTag)";
   AudioService.instance;
-  AppSettings.instance.load();
+  // 必须等偏好读完再应用启动默认项，否则会拿到硬编码默认值。
+  await AppSettings.instance.load();
+  await applyBootDefaults();
   ScreenMode.attach();
   NativeBridge.instance.events.listen((evt) {
     if (evt['type'] == 'tcp') TransportService.instance.onTcpEvent(evt);
@@ -41,6 +45,25 @@ void main() async {
   // 上次连过电脑的话，启动后自动连回去（失败就静默，不影响手动扫码/粘贴）
   TransportService.instance.autoReconnect();
   runApp(const VoxTapApp());
+}
+
+/// 冷启动按「设置 → 启动默认项」恢复 HID / 触控板 / 飞鼠。
+///
+/// 顺序很关键：`InputModeController.select(touchpad)` 在 HID 被关时会自动补开，
+/// 所以最后再应用 HID 开关，避免用户的「HID 默认关闭」被底层补齐逻辑覆盖。
+/// 飞鼠与触控板硬互斥，飞鼠优先（MAC 全屏模式禁止飞鼠）。
+Future<void> applyBootDefaults() async {
+  final s = AppSettings.instance;
+  final air = s.bootAirMouseEnabled && InputModeController.airMouseAllowed;
+  final mode = air
+      ? InputMode.airmouse
+      : (s.bootTouchpadEnabled ? InputMode.touchpad : InputMode.off);
+  InputModeController.instance.select(mode);
+  try {
+    await HidService.instance.setEnabled(s.bootHidEnabled);
+  } catch (e) {
+    debugPrint('boot defaults: HID 开关应用失败: $e');
+  }
 }
 
 class VoxTapApp extends StatelessWidget {

@@ -26,17 +26,19 @@ NAME = "szVoxTap" + ("_v" + TAG if TAG else "")
 ONEFILE = os.environ.get("VOX_ONEFILE", "0") == "1"
 
 
-def _tree(src_dir, dest_dir):
+def _tree(src_dir, dest_dir, skip_dirs=(), skip_names=()):
     """把目录拍平成 (文件, 目标目录) 列表，跳过 __pycache__ 与 .pyc。
 
     直接用 datas 目录会把 3.13 编译出来的 .pyc 一并塞进去：换解释器版本后
     那些 pyc 失效，PyInstaller 还会报「模块版本不匹配」的噪音。
+    skip_names/skip_dirs 用于排除上游运行时生成的数据（设备标识、配置、日志）——
+    这些属于用户机器，不能打进发布包。
     """
     out = []
     for base, dirs, files in os.walk(src_dir):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        dirs[:] = [d for d in dirs if d != "__pycache__" and d not in skip_dirs]
         for fn in files:
-            if fn.endswith(".pyc"):
+            if fn.endswith(".pyc") or fn in skip_names:
                 continue
             full = os.path.join(base, fn)
             rel = os.path.relpath(base, src_dir)
@@ -51,7 +53,11 @@ datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
                "voxtap_win/assets")
 datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
-               "third_party/DoubaoVoiceIME/app")
+               "third_party/DoubaoVoiceIME/app",
+               skip_dirs=("logs",),
+               skip_names=("config.json", "hotwords.txt", "qwen.json",
+                           "wetype.json", "baidu.json", "doubao_api.json",
+                           "doubao_local.json"))
 # 本地 SDK（voice_ime.py）在打包态按 <_MEIPASS>/dll 找 audioeffect-mt.dll /
 # sscronet.dll；只铺在 third_party/.../app/dll 会报「缺少语音引擎文件」，
 # 因此把 app/dll 同时铺一份到 _MEIPASS/dll。

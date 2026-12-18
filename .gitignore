@@ -5,6 +5,8 @@ win/**/*.pyc
 win/.pytest_cache/
 win/logs/
 win/hotwords.txt
+# 上游引擎运行时数据（设备标识 / 配置 / 日志）统一收进这里，不入库
+win/SzVoxTapData/
 *.egg-info/
 
 # 上游引擎：本地只读引用，不纳入版本库

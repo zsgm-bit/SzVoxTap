@@ -60,6 +60,12 @@ def _selftest() -> int:
         for name in ("api_common", "api_doubao", "api_qwen", "api_baidu",
                      "api_ifly", "api_wetype", "voice_ime"):
             importlib.import_module(name)
+        paths.redirect_upstream_data()
+        print("data_dir:", paths.data_dir(), file=sys.stderr)
+        print("upstream APP_DIR:", sys.modules["api_common"].APP_DIR,
+              file=sys.stderr)
+        print("upstream LOG_DIR:", sys.modules["voice_ime"].LOG_DIR,
+              file=sys.stderr)
         print("upstream modules: import ok", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001
         print("upstream FAILED:", exc, file=sys.stderr)
@@ -73,6 +79,9 @@ def main() -> int:
     # 冻结后子进程会重新执行本入口（multiprocessing 在 Windows 下没有 fork），
     # 必须先 freeze_support，否则会再弹一个完整窗口。
     multiprocessing.freeze_support()
+    # 上游引擎运行时数据统一收进 exe 同目录的 SzVoxTapData（含旧数据迁移）
+    from voxtap_win import paths
+    paths.redirect_upstream_data()
     if os.environ.get("VOX_SELFTEST"):
         return _selftest()
     from voxtap_win.gui import main as gui_main

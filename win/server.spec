@@ -16,15 +16,15 @@ TAG = os.environ.get("VOX_BUILD_TAG", "").strip()
 NAME = "szvoxap-server" + ("_v" + TAG if TAG else "")
 
 
-def _tree(src_dir, dest_dir):
-    """把目录拍平成 (文件, 目标目录)，跳过 __pycache__ 与 .pyc。"""
+def _tree(src_dir, dest_dir, skip_dirs=(), skip_names=()):
+    """把目录拍平成 (文件, 目标目录)，跳过 __pycache__ 与 .pyc 及运行时数据。"""
     out = []
     if not os.path.isdir(src_dir):
         return out
     for base, dirs, files in os.walk(src_dir):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        dirs[:] = [d for d in dirs if d != "__pycache__" and d not in skip_dirs]
         for fn in files:
-            if fn.endswith(".pyc"):
+            if fn.endswith(".pyc") or fn in skip_names:
                 continue
             full = os.path.join(base, fn)
             rel = os.path.relpath(base, src_dir)
@@ -38,7 +38,11 @@ datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
                "voxtap_win/assets")
 datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
-               "third_party/DoubaoVoiceIME/app")
+               "third_party/DoubaoVoiceIME/app",
+               skip_dirs=("logs",),
+               skip_names=("config.json", "hotwords.txt", "qwen.json",
+                           "wetype.json", "baidu.json", "doubao_api.json",
+                           "doubao_local.json"))
 # 本地 SDK 打包态按 <_MEIPASS>/dll 找 DLL（见 app/voice_ime.py _bundled_dll_dir）
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app", "dll"),
                "dll")

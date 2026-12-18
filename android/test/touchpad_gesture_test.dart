@@ -67,6 +67,21 @@ void main() {
     expect(sink.clicks, isEmpty);
   });
 
+  test('长按阈值默认 ≥1 秒；单指一旦移动（拖拽选中）就取消长按动作', () async {
+    expect(TouchpadGestureConfig().longPressMs, greaterThanOrEqualTo(1000),
+        reason: 'Android/iOS 触屏 500ms 标准会与触控板拖拽选中冲突');
+    final e = TouchpadGestureEngine(
+      sink: sink,
+      config: const TouchpadGestureConfig(longPressMs: 20),
+    );
+    e.onDown(1, const Offset(100, 100));
+    e.onMove(1, const Offset(120, 100)); // 超过静止容差，等同于开始拖选
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(sink.gestures, isEmpty);
+    expect(sink.clicks, isEmpty);
+    e.onUp(1);
+  });
+
   test('单指长按默认触发查词（不再发右键），可自定义为右键/中键', () async {
     final e = TouchpadGestureEngine(
       sink: sink,

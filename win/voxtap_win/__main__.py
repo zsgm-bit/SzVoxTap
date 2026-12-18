@@ -362,6 +362,8 @@ def main():
                     action="store_true", help="Debug 模式：输出详细日志")
     args = ap.parse_args()
     _setup_logging(args.verbose)
+    from .paths import redirect_upstream_data
+    redirect_upstream_data()
 
     if args.ble:
         asyncio.run(run_ble())

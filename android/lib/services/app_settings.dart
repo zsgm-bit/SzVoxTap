@@ -14,6 +14,9 @@ class AppSettings extends ChangeNotifier {
   static final AppSettings instance = AppSettings._();
 
   static const _kLongPressMs = 'gesture.longPressMs';
+  static const _kBootHid = 'boot.hidEnabled';
+  static const _kBootTouchpad = 'boot.touchpadEnabled';
+  static const _kBootAirMouse = 'boot.airMouseEnabled';
   static const _kTwoFinger = 'gesture.twoFingerClick';
   static const _kThreeFinger = 'gesture.threeFingerClick';
   static const _kLongPressAction = 'gesture.longPressAction';
@@ -212,9 +215,39 @@ class AppSettings extends ChangeNotifier {
     return action;
   }
 
-  /// 单指按住不动多久触发「长按动作」（毫秒）。默认 500ms，范围 100~2000，步进 100。
-  int _longPressMs = 500;
+  /// 单指按住不动多久触发「长按动作」（毫秒）。
+  ///
+  /// 行业参考：Android `ViewConfiguration.getLongPressTimeout()` 与 iOS
+  /// `UILongPressGestureRecognizer` 都是 500ms，但那是「触屏点按」标准；
+  /// 触控板上单指按住再拖动去选中文字/文件，100~300ms 就已起步，500ms 正好
+  /// 落在拖拽选中的误判窗口里。这里按「静止按住 ≥1 秒才触发」设计，默认
+  /// 1200ms，可调 800~2000ms（步进 100），并把右键主入口交给双指轻点
+  /// （对齐妙控板 / Windows 精确式触控板），彻底避开与选中操作抢手势。
+  static const int longPressMinMs = 800;
+  static const int longPressMaxMs = 2000;
+  static const int longPressStepMs = 100;
+  static const int longPressDefaultMs = 1200;
+
+  static int _normLongPressMs(num value) {
+    final n = (value / longPressStepMs).round() * longPressStepMs;
+    return n.clamp(longPressMinMs, longPressMaxMs);
+  }
+
+  int _longPressMs = longPressDefaultMs;
   int get longPressMs => _longPressMs;
+
+  // ---------------------------------------- 启动默认项（每次冷启动自动应用）
+  /// 启动时是否默认打开 HID 总开关；蓝牙注册仍受「蓝牙模式」闸门限制。
+  bool _bootHidEnabled = true;
+  bool get bootHidEnabled => _bootHidEnabled;
+
+  /// 启动时是否默认进入触控板模式；关闭则指针输入置为 off（按键/语音照常）。
+  bool _bootTouchpadEnabled = true;
+  bool get bootTouchpadEnabled => _bootTouchpadEnabled;
+
+  /// 启动时是否默认打开飞鼠；默认关闭，避免一进 App 光标就跟着手机倾斜跑。
+  bool _bootAirMouseEnabled = false;
+  bool get bootAirMouseEnabled => _bootAirMouseEnabled;
 
   // ------------------------------------------------------------ 触控板手势
   /// 手势 → 鼠标键的映射。'off' 表示该手势不发送任何按键。
@@ -367,7 +400,10 @@ class AppSettings extends ChangeNotifier {
   Future<void> load() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      _longPressMs = sp.getInt(_kLongPressMs) ?? 500;
+      _longPressMs = sp.getInt(_kLongPressMs) ?? longPressDefaultMs;
+      _bootHidEnabled = sp.getBool(_kBootHid) ?? true;
+      _bootTouchpadEnabled = sp.getBool(_kBootTouchpad) ?? true;
+      _bootAirMouseEnabled = sp.getBool(_kBootAirMouse) ?? false;
       _twoFingerClick = sp.getString(_kTwoFinger) ?? 'right';
       _threeFingerClick = sp.getString(_kThreeFinger) ?? 'middle';
       _longPressAction = sp.getString(_kLongPressAction) ?? 'lookup';
@@ -433,7 +469,7 @@ class AppSettings extends ChangeNotifier {
     } catch (_) {
       // 读取失败就用默认值，不影响功能
     }
-    _longPressMs = _longPressMs.clamp(100, 2000);
+    _longPressMs = _normLongPressMs(_longPressMs);
     // 恢复上次的日志转发开关（DebugLog 在 main 里已 install）
     DebugLog.instance.setForward(_debugForward);
     _loaded = true;
@@ -460,6 +496,27 @@ class AppSettings extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> setBootHidEnabled(bool v) async {
+    if (v == _bootHidEnabled) return;
+    _bootHidEnabled = v;
+    notifyListeners();
+    await _persist(_kBootHid, v);
+  }
+
+  Future<void> setBootTouchpadEnabled(bool v) async {
+    if (v == _bootTouchpadEnabled) return;
+    _bootTouchpadEnabled = v;
+    notifyListeners();
+    await _persist(_kBootTouchpad, v);
+  }
+
+  Future<void> setBootAirMouseEnabled(bool v) async {
+    if (v == _bootAirMouseEnabled) return;
+    _bootAirMouseEnabled = v;
+    notifyListeners();
+    await _persist(_kBootAirMouse, v);
+  }
+
   Future<void> setLongPressAction(String action) async {
     if (action == _longPressAction) return;
     _longPressAction = action;
@@ -471,7 +528,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> setLongPressMs(int ms) async {
-    final v = ms.clamp(100, 2000);
+    final v = _normLongPressMs(ms);
     if (v == _longPressMs) return;
     _longPressMs = v;
     notifyListeners();
@@ -948,6 +1005,13 @@ class AppSettings extends ChangeNotifier {
     await boolField(['palmRejection', 'palm_rejection'], setPalmRejection);
     await numField(['longPressMs', 'long_press_ms'],
         (v) => setLongPressMs(v.round()));
+    // 启动默认项也可由电脑端下发的 profile 覆盖
+    await boolField(['bootHidEnabled', 'boot_hid_enabled'],
+        setBootHidEnabled);
+    await boolField(['bootTouchpadEnabled', 'boot_touchpad_enabled'],
+        setBootTouchpadEnabled);
+    await boolField(['bootAirMouseEnabled', 'boot_air_mouse_enabled'],
+        setBootAirMouseEnabled);
     await textField(['longPressAction', 'long_press_action'],
         setLongPressAction);
     await textField(['twoFingerClick', 'two_finger_click'],
