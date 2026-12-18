@@ -217,7 +217,12 @@ jobs:
   release:
     name: GitHub Release
     needs: [windows, macos, android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # macOS runner 常因容量不足排队失败（The job was not acquired by Runner...），
+    # 不让它连坐阻断 Release：只要 Windows 与 Android 成功就发布，macOS 成功时才附带。
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.windows.result == 'success' &&
+      needs.android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,21 +233,34 @@ jobs:
           path: artifacts
 
       - name: Repack artifacts
+        id: repack
         run: |
           set -euo pipefail
           find artifacts -maxdepth 3 -type f | sort | head -40
           (cd artifacts/szvoxap-windows && zip -q -r ../szvoxap-windows.zip .)
-          (cd artifacts/szvoxap-macos-server && zip -q -r ../szvoxap-macos.zip .)
+          files="artifacts/szvoxap-windows.zip"
+          if [ -d artifacts/szvoxap-macos-server ]; then
+            (cd artifacts/szvoxap-macos-server && zip -q -r ../szvoxap-macos.zip .)
+            files="$files"$'\n'"artifacts/szvoxap-macos.zip"
+          else
+            echo "::warning::macOS 作业未成功（可能 GitHub macOS runner 容量不足），本次 Release 不包含 macOS 包"
+          fi
           cp artifacts/szvoxap-android-debug/app-debug.apk "artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
+          files="$files"$'\n'"artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
           if [ -f artifacts/szvoxap-android-release/app-release.apk ]; then
             cp artifacts/szvoxap-android-release/app-release.apk "artifacts/szvoxap-android-release-${GITHUB_REF_NAME}.apk"
+            files="$files"$'\n'"artifacts/szvoxap-android-release-${GITHUB_REF_NAME}.apk"
           fi
+          echo "release files:"
+          echo "$files"
+          {
+            echo "files<<EOF"
+            echo "$files"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            artifacts/szvoxap-windows.zip
-            artifacts/szvoxap-macos.zip
-            artifacts/szvoxap-android-*.apk
+          files: ${{ steps.repack.outputs.files }}
