@@ -219,7 +219,10 @@ jobs:
     needs: [windows, macos, android]
     # macOS runner 常因容量不足排队失败（The job was not acquired by Runner...），
     # 不让它连坐阻断 Release：只要 Windows 与 Android 成功就发布，macOS 成功时才附带。
+    # 注意：这里必须显式 always()，否则 GitHub 会隐式追加 success()，
+    # macOS cancelled 时整条 if 仍为 false 导致 Release 被跳过。
     if: >-
+      always() &&
       startsWith(github.ref, 'refs/tags/v') &&
       needs.windows.result == 'success' &&
       needs.android.result == 'success'
