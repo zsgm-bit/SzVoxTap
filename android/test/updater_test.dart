@@ -48,6 +48,19 @@ void main() {
     expect(release.assets.last.size, 0);
   });
 
+  test('安装器状态映射：签名不一致必须给出明确原因', () {
+    expect(installStateMessage('started'), contains('系统安装器'));
+    expect(installStateMessage('need_permission'), contains('安装未知应用'));
+    expect(installStateMessage('signature_mismatch'), contains('签名'));
+    expect(installStateMessage('signature_mismatch'), contains('卸载'));
+    expect(installStateMessage(''), contains('打开发布页'));
+
+    expect(installStateIsError('started'), isFalse);
+    expect(installStateIsError('need_permission'), isFalse);
+    expect(installStateIsError('signature_mismatch'), isTrue);
+    expect(installStateIsError(''), isTrue);
+  });
+
   test('缺少 tag_name 时抛出 UpdateException', () {
     expect(
       () => AppRelease.fromJson({'assets': []}),

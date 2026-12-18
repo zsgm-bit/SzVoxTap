@@ -21,13 +21,18 @@ class _QrScanPageState extends State<QrScanPage> {
     // 提前启动会与之竞态导致黑屏/无画面。
     autoStart: true,
     detectionSpeed: DetectionSpeed.normal,
-    // 电脑屏幕上的二维码模块很小，用 1080p 取景才扫得动
+    // 电脑屏幕上的二维码模块很小，用 1080p 取景才扫得动。
+    // useNewCameraSelector 走 CameraX ResolutionSelector（找不到 1080p 时
+    // 自动退到最接近的可用档位），而不是旧的 setTargetResolution —— 后者在
+    // 部分机型上找不到匹配分辨率会直接让相机启动失败/黑屏。
     cameraResolution: const Size(1920, 1080),
+    useNewCameraSelector: true,
     formats: const [BarcodeFormat.qrCode],
   );
 
   bool _handled = false;
   bool _torchOn = false;
+  bool _autoRetried = false;
   String? _lastLoggedError;
 
   @override
@@ -53,6 +58,13 @@ class _QrScanPageState extends State<QrScanPage> {
       _lastLoggedError = text;
       if (err != null) {
         debugPrint('scan: camera error -> $text');
+        // 相机被占用 / 启动竞态在非 debug 包上更常见，自动重试一次再交给用户手动重试。
+        if (!_autoRetried) {
+          _autoRetried = true;
+          Future.delayed(const Duration(milliseconds: 600), () {
+            if (mounted) _retryCamera();
+          });
+        }
       } else if (_controller.value.isRunning) {
         debugPrint('scan: camera started');
       }
@@ -167,6 +179,18 @@ class _QrScanPageState extends State<QrScanPage> {
                         style: const TextStyle(
                             color: Colors.white70, fontSize: 13, height: 1.5),
                       ),
+                      if (_autoRetried)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            '已自动重试一次；若仍失败请检查相机权限，或关闭其它占用相机的应用',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                                color: Color(0xFF8A93A3),
+                                fontSize: 11,
+                                height: 1.4),
+                          ),
+                        ),
                       const SizedBox(height: 12),
                       OutlinedButton(
                         onPressed: _retryCamera,

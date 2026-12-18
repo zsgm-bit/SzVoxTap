@@ -76,8 +76,22 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        //
+        // Flutter Gradle Plugin 会把版本快照写进 android/android/local.properties（已 gitignore），
+        // 本地增量构建时该文件可能残留升级前的旧值（实测卡在 0.6.0+2），导致打包出的 APK
+        // versionName 停留在旧版、应用内更新判断永远认为有新版。这里直接以 pubspec.yaml 为准。
+        val pubspec = file("../../pubspec.yaml")
+        val pubspecVersion = if (pubspec.isFile) {
+            pubspec.readLines()
+                .firstOrNull { it.trim().startsWith("version:") }
+                ?.substringAfter("version:")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        versionCode = pubspecVersion?.substringAfter('+')?.toIntOrNull() ?: flutter.versionCode
+        versionName = pubspecVersion?.substringBefore('+') ?: flutter.versionName
     }
 
     signingConfigs {

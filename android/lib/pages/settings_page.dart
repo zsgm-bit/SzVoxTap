@@ -217,6 +217,14 @@ class _SettingsPageState extends State<SettingsPage> {
                       const _NavDivider(),
                     ],
                     _NavRow(
+                      icon: Icons.system_update_alt_rounded,
+                      title: '检查更新',
+                      subtitle: '当前 v$appVersionName · 一键检查 GitHub 最新版本',
+                      onTap: () =>
+                          _open(const AboutSettingsPage(autoCheck: true)),
+                    ),
+                    const _NavDivider(),
+                    _NavRow(
                       icon: Icons.info_outline_rounded,
                       title: '关于',
                       subtitle: 'szVoxTap · 版本 $appVersion',
@@ -1266,13 +1274,26 @@ class DebugSettingsPage extends StatelessWidget {
 
 /// 二级页：关于 + 检查更新 / 下载安装更新。
 class AboutSettingsPage extends StatefulWidget {
-  const AboutSettingsPage({super.key});
+  const AboutSettingsPage({super.key, this.autoCheck = false});
+
+  /// 从设置主页「检查更新」进入时立即自动检查，做到真正一键。
+  final bool autoCheck;
 
   @override
   State<AboutSettingsPage> createState() => _AboutSettingsPageState();
 }
 
 class _AboutSettingsPageState extends State<AboutSettingsPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoCheck) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _checkUpdate();
+      });
+    }
+  }
+
   bool _checking = false;
   bool _downloading = false;
   double _progress = 0;
@@ -1396,14 +1417,8 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
       final state = await NativeBridge.instance.installApk(path);
       if (!mounted) return;
       setState(() {
-        _statusIsError = false;
-        if (state == 'need_permission') {
-          _status = '请在系统设置中允许「安装未知应用」，授权后返回再点“安装更新”';
-        } else if (state == 'started') {
-          _status = '已拉起系统安装器，请按提示完成更新';
-        } else {
-          _status = '安装器未启动，可打开发布页手动下载';
-        }
+        _statusIsError = installStateIsError(state);
+        _status = installStateMessage(state);
       });
     } catch (e) {
       if (!mounted) return;
@@ -1442,12 +1457,64 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _LinkRow(
-                label: '更新',
-                value: _checking
-                    ? '正在检查更新…'
-                    : (_downloading ? '下载中…' : '检查最新版本'),
-                onTap: _checking || _downloading ? () {} : _checkUpdate,
+              Row(
+                children: [
+                  const Text('当前版本',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+                  const Spacer(),
+                  Text('v$appVersionName',
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFFD5DBE5))),
+                ],
+              ),
+              if (release != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    children: [
+                      const Text('最新版本',
+                          style:
+                              TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+                      const Spacer(),
+                      Text(release.tagName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: _hasUpdate
+                                ? const Color(0xFF00B578)
+                                : const Color(0xFFD5DBE5),
+                          )),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 38,
+                child: ElevatedButton.icon(
+                  onPressed: _checking || _downloading ? null : _checkUpdate,
+                  icon: Icon(
+                    _checking
+                        ? Icons.hourglass_top_rounded
+                        : Icons.system_update_alt_rounded,
+                    size: 17,
+                  ),
+                  label: Text(
+                    _checking
+                        ? '正在检查更新…'
+                        : (_downloading ? '下载中…' : '检查更新'),
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0x1A00B578),
+                    foregroundColor: const Color(0xFF00B578),
+                    disabledBackgroundColor: const Color(0x0D00B578),
+                    disabledForegroundColor: const Color(0x6600B578),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                    elevation: 0,
+                  ),
+                ),
               ),
               if (_status != null)
                 Padding(
@@ -1472,7 +1539,24 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
               ],
               if (_hasUpdate && release != null) ...[
                 const _Divider(),
-                _InfoRow(label: '最新版本', value: release.tagName),
+                if (asset != null)
+                  _InfoRow(
+                    label: '安装包',
+                    value:
+                        '${asset.name} · ${(asset.size / 1048576).toStringAsFixed(0)} MB',
+                  ),
+                if (asset != null &&
+                    asset.name.toLowerCase().contains('debug'))
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4, bottom: 4),
+                    child: Text(
+                      '发布页目前只有 debug 签名包；若当前是正式版，覆盖安装会被系统拒绝，需先卸载或手动下载。',
+                      style: TextStyle(
+                          fontSize: 11,
+                          height: 1.4,
+                          color: Color(0xFFE0A44D)),
+                    ),
+                  ),
                 if (notes.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),

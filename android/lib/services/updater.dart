@@ -118,6 +118,24 @@ AppAsset? selectApkAsset(AppRelease release) {
   return official.isNotEmpty ? official.first : apks.first;
 }
 
+/// 原生安装器返回状态 → 给用户看的明确结论。
+/// 签名不一致是最容易被误认为「一键更新没反应」的情况（系统安装器直接拒绝）。
+String installStateMessage(String state) {
+  switch (state) {
+    case 'started':
+      return '已拉起系统安装器，请按提示完成更新';
+    case 'need_permission':
+      return '请在系统设置中允许「安装未知应用」，授权后返回再点「安装更新」';
+    case 'signature_mismatch':
+      return '安装包签名与当前版本不一致，无法覆盖安装：请先卸载当前版本，或打开发布页手动下载';
+    default:
+      return '安装器未启动，可打开发布页手动下载';
+  }
+}
+
+bool installStateIsError(String state) =>
+    state == 'signature_mismatch' || state.isEmpty;
+
 class UpdateCheckResult {
   const UpdateCheckResult({
     required this.currentVersion,

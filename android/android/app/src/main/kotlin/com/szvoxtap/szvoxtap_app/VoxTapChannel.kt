@@ -3,6 +3,7 @@ package com.szvoxtap.szvoxtap_app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
@@ -18,6 +19,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Dart 与原生之间的唯一门面：BLE / HID / 音频 / 权限 / 控制包。
@@ -592,6 +594,12 @@ class VoxTapChannel(
                     } catch (_: Exception) {
                     }
                     result.success("need_permission")
+                } else if (!isSameSigner(file)) {
+                    // GitHub Release 提供的是 CI 的 debug 签名包，与用户已安装的本地
+                    // release 包（或另一台机器生成的 debug 包）证书不同，系统安装器会
+                    // 直接拒绝覆盖安装。提前给出明确原因，避免「点了更新没任何反应」。
+                    Log.w(TAG, "update.install: signature mismatch for ${file.name}")
+                    result.success("signature_mismatch")
                 } else {
                     try {
                         val uri = FileProvider.getUriForFile(
@@ -612,6 +620,29 @@ class VoxTapChannel(
 
             else -> result.notImplemented()
         }
+    }
+
+    /** 取 APK 与当前应用的签名证书 SHA-256 摘要集合，用于覆盖安装前的兼容性判断。 */
+    private fun signerDigests(info: PackageInfo?): Set<String> {
+        val signers = info?.signingInfo?.apkContentsSigners ?: return emptySet()
+        return signers.map { signature ->
+            val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+            digest.joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /**
+     * 待安装 APK 与当前应用是否同签名。读取失败时不阻断，交由系统安装器判断。
+     */
+    private fun isSameSigner(file: File): Boolean = try {
+        val pm = activity.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val target = signerDigests(pm.getPackageArchiveInfo(file.absolutePath, flags))
+        val current = signerDigests(pm.getPackageInfo(activity.packageName, flags))
+        target.isNotEmpty() && target == current
+    } catch (e: Exception) {
+        Log.w(TAG, "update.install: cannot read signers, let installer decide: ${e.message}")
+        true
     }
 
     /**
