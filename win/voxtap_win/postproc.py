@@ -2,6 +2,7 @@
 """识别结果后处理：热词替换 → 标点格式 → （可选）豆包智能整理。"""
 from __future__ import annotations
 
+import hashlib
 import importlib
 import re
 from pathlib import Path
@@ -63,7 +64,7 @@ class PostProc:
         self.punctuation = punctuation if punctuation in PUNCT_MODES else "keep_all"
         self.hotwords_path = Path(hotwords_path) if hotwords_path else None
         self.rules: list[tuple[str, str]] = []
-        self._sig: tuple[int, int] | None = None
+        self._sig: tuple[int, int, bytes] | None = None
         self.refresh(force=True)
 
     def refresh(self, force: bool = False) -> None:
@@ -74,8 +75,12 @@ class PostProc:
                 self.rules = []
             return
         try:
+            raw = self.hotwords_path.read_bytes()
             st = self.hotwords_path.stat()
-            sig: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+            # 除 mtime/size 外再加内容摘要：NTFS 时间戳粒度较粗，同长度等长替换
+            # （szVoxTap -> VoxTapOK）可能在同一个时间片内完成，只看 mtime+size 会漏重载。
+            sig: tuple[int, int, bytes] | None = (
+                st.st_mtime_ns, len(raw), hashlib.blake2b(raw, digest_size=8).digest())
         except OSError:
             sig = None
         if not force and sig == self._sig:

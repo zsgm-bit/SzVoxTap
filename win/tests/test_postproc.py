@@ -2,6 +2,10 @@
 """识别后处理：标点格式、热词文件解析与热重载。"""
 from __future__ import annotations
 
+import os
+
+import os
+
 from voxtap_win.postproc import PostProc, format_text, load_hotwords
 
 
@@ -62,6 +66,32 @@ def test_postproc_reloads_when_hotwords_file_changes(tmp_path):
     # 文件被删除后规则清空
     path.unlink()
     assert post.apply("vox tap") == "vox tap"
+
+
+def test_postproc_reloads_same_size_and_same_mtime(tmp_path):
+    """等长替换且 mtime 未变（NTFS 粗粒度）也必须重载，防 CI 偶发漏判。"""
+    path = tmp_path / "hotwords.txt"
+    path.write_text("vox tap -> szVoxTap\n", encoding="utf-8")
+    post = PostProc(path, "keep_all")
+    st = path.stat()
+    path.write_text("vox tap -> VoxTapOK\n", encoding="utf-8")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert path.stat().st_size == st.st_size
+    assert path.stat().st_mtime_ns == st.st_mtime_ns
+    assert post.apply("vox tap") == "VoxTapOK"
+
+
+def test_postproc_reloads_same_size_and_same_mtime(tmp_path):
+    """等长替换且 mtime 未变（NTFS 粗粒度）也必须重载，防 CI 偶发漏判。"""
+    path = tmp_path / "hotwords.txt"
+    path.write_text("vox tap -> szVoxTap\n", encoding="utf-8")
+    post = PostProc(path, "keep_all")
+    st = path.stat()
+    path.write_text("vox tap -> VoxTapOK\n", encoding="utf-8")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert path.stat().st_size == st.st_size
+    assert path.stat().st_mtime_ns == st.st_mtime_ns
+    assert post.apply("vox tap") == "VoxTapOK"
 
 
 def test_postproc_without_hotwords_is_identity_plus_formatting():
