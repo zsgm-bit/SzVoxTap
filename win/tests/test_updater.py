@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from voxtap_win import buildinfo, updater
+from voxtap_win import __version__, buildinfo, updater
 
 
 class _FakeResponse:
@@ -191,9 +191,9 @@ def test_install_update_single_exe_asset(tmp_path, monkeypatch):
 def test_display_version_with_and_without_build_tag(monkeypatch):
     monkeypatch.delenv("VOX_BUILD_TAG", raising=False)
     assert not getattr(sys, "frozen", False)
-    assert buildinfo.display_version() == "v0.6.0"
+    assert buildinfo.display_version() == "v" + __version__
     assert buildinfo.build_tag() == ""
 
     monkeypatch.setenv("VOX_BUILD_TAG", "20261217113523")
-    assert buildinfo.display_version() == "v0.6.0 (20261217113523)"
+    assert buildinfo.display_version() == "v%s (20261217113523)" % __version__
     assert buildinfo.build_tag() == "20261217113523"

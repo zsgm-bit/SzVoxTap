@@ -144,4 +144,11 @@ def test_auto_engine_resolution(tmp_path, monkeypatch):
     # 没有可用选择时，上游默认引擎兜底（本地 SDK 优先于云端 API）
     (tmp_path / "ui.json").write_text(json.dumps({}), encoding="utf-8")
     monkeypatch.setattr(asr, "upstream_available", lambda: True)
+    upstream = tmp_path / "upstream_app"
+    upstream.mkdir()
+    monkeypatch.setattr(asr, "UPSTREAM_APP", upstream)
+    # CI 上没有 third_party/DoubaoVoiceIME：缺 voice_ime.py 时回退云端 API
+    assert asr.resolve_auto_engine() == "doubao_api"
+    # 有本地 SDK（voice_ime.py）时必须优先选它
+    (upstream / "voice_ime.py").write_text("# local sdk stub\n", encoding="utf-8")
     assert asr.resolve_auto_engine() == "doubao_sdk"
