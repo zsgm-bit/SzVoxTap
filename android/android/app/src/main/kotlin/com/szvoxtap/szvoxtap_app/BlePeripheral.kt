@@ -49,8 +49,9 @@ class BlePeripheral(
         private const val DEFAULT_MTU = 23
     }
 
-    private val manager: BluetoothManager? =
+    private val manager: BluetoothManager? by lazy {
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    }
     private val handler = Handler(Looper.getMainLooper())
 
     private var server: BluetoothGattServer? = null
@@ -392,18 +393,25 @@ class BlePeripheral(
             return false
         }
         val chunkSize = (mtu - 3).coerceAtLeast(20)
-        var offset = 0
-        while (offset < packet.size) {
-            val end = minOf(offset + chunkSize, packet.size)
-            characteristic.value = packet.copyOfRange(offset, end)
-            val ok = gatt.notifyCharacteristicChanged(device, characteristic, false)
-            if (!ok) {
-                Log.w(TAG, "notify failed at $offset")
-                return false
+        return try {
+            var offset = 0
+            while (offset < packet.size) {
+                val end = minOf(offset + chunkSize, packet.size)
+                characteristic.value = packet.copyOfRange(offset, end)
+                val ok = gatt.notifyCharacteristicChanged(device, characteristic, false)
+                if (!ok) {
+                    Log.w(TAG, "notify failed at $offset")
+                    return false
+                }
+                offset = end
             }
-            offset = end
+            true
+        } catch (t: Throwable) {
+            // BLE 断连/权限回收/蓝牙关闭时 notify 可能抛异常：返回 false 让上层回落，
+            // 绝不能把异常抛到调用方（音频采集线程/主线程）导致闪退。
+            Log.w(TAG, "notify exception: ${t.javaClass.simpleName} / ${t.message}")
+            false
         }
-        return true
     }
 
     /**

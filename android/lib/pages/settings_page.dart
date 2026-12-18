@@ -19,6 +19,7 @@ import '../services/transport_service.dart';
 import '../services/updater.dart';
 import 'help_page.dart';
 import 'qr_scan_page.dart';
+import '../widgets/touch_trail.dart';
 
 const double _rowLabelWidth = 84.0;
 
@@ -56,8 +57,10 @@ class _SettingsPageState extends State<SettingsPage> {
     await _transport.stopTcp();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已断开电脑连接'),
-          backgroundColor: Color(0xFF00B578)),
+      const SnackBar(
+        content: Text('已断开电脑连接'),
+        backgroundColor: Color(0xFF00B578),
+      ),
     );
   }
 
@@ -73,6 +76,8 @@ class _SettingsPageState extends State<SettingsPage> {
         backgroundColor: ok ? const Color(0xFF00B578) : const Color(0xFFE85D5D),
       ),
     );
+    // 扫码连接成功后自动切回主页面
+    if (ok) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   @override
@@ -97,20 +102,26 @@ class _SettingsPageState extends State<SettingsPage> {
           IconButton(
             tooltip: '帮助',
             icon: const Icon(Icons.help_outline_rounded),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const HelpPage()),
-            ),
+            onPressed: () =>
+                Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => const HelpPage())),
           ),
         ],
       ),
       body: AnimatedBuilder(
-        animation: Listenable.merge(
-            [_transport, hid, ble, audio, _settings, air, InputModeController.instance]),
+        animation: Listenable.merge([
+          _transport,
+          hid,
+          ble,
+          audio,
+          _settings,
+          air,
+          InputModeController.instance,
+        ]),
         builder: (context, _) {
-          final sideKeysOn = _settings.leftSideKeys
-                      .where((e) => e.enabled)
-                      .length +
-                  _settings.rightSideKeys.where((e) => e.enabled).length;
+          final sideKeysOn =
+              _settings.leftSideKeys.where((e) => e.enabled).length +
+              _settings.rightSideKeys.where((e) => e.enabled).length;
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
             children: [
@@ -156,7 +167,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       icon: Icons.pan_tool_alt_rounded,
                       title: '手势与指针',
                       subtitle:
-                          '指针 ${hid.pointerSensitivity.toStringAsFixed(1)}x'
+                          '${_settings.touchpadDpi} DPI'
                           ' · 长按 ${_settings.longPressMs}ms'
                           ' · ${_settings.platformMode == 'mac' ? 'MAC' : 'WIN'}',
                       onTap: () => _open(const GestureSettingsPage()),
@@ -184,7 +195,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: '飞鼠',
                       subtitle:
                           '${InputModeController.instance.mode == InputMode.airmouse ? '已开启' : '已关闭'}'
-                          ' · 灵敏度 ${_settings.airSensitivity.toStringAsFixed(1)}x',
+                          ' · ${_settings.airDpi} DPI',
                       onTap: () => _open(const AirMouseSettingsPage()),
                     ),
                   ],
@@ -198,8 +209,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       _NavRow(
                         icon: Icons.bug_report_outlined,
                         title: '调试',
-                        subtitle: _settings.debugMode ||
-                                _settings.debugForward
+                        subtitle: _settings.debugMode || _settings.debugForward
                             ? '调试浮层${_settings.debugForward ? ' · 日志转发已开启' : ''}'
                             : '调试浮层与日志已关闭',
                         onTap: () => _open(const DebugSettingsPage()),
@@ -263,8 +273,10 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
     await _transport.stopTcp();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已断开电脑连接'),
-          backgroundColor: Color(0xFF00B578)),
+      const SnackBar(
+        content: Text('已断开电脑连接'),
+        backgroundColor: Color(0xFF00B578),
+      ),
     );
   }
 
@@ -275,19 +287,22 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
     _codeController.text = code;
     setState(() {});
     // 扫码即连接：沿用粘贴连接码的同一条路径，避免只填框却提示“已连接”。
-    await _connectByCode();
+    final ok = await _connectByCode();
+    if (ok && mounted) {
+      // 扫码连接成功后自动切回主页面
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
   }
 
-  Future<void> _connectByCode() async {
+  Future<bool> _connectByCode() async {
     final code = _codeController.text.trim();
     if (code.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('先粘贴或扫描连接码')),
-      );
-      return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('先粘贴或扫描连接码')));
+      return false;
     }
     final ok = await _transport.connectAndWait(code);
-    if (!mounted) return;
+    if (!mounted) return ok;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -295,6 +310,7 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
         backgroundColor: ok ? const Color(0xFF00B578) : const Color(0xFFE85D5D),
       ),
     );
+    return ok;
   }
 
   @override
@@ -320,60 +336,69 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
               // 真实链路优先级：TCP（USB/Wi-Fi）> 蓝牙 HID > BLE
               final tcpOn = _transport.tcpConnected;
               final usb = tcpOn && (_transport.tcpMode ?? '') == 'usb';
-              final btOn = hid.channel == 'bt' ||
-                  hid.channel == 'ble' ||
-                  ble.connected;
+              final btOn =
+                  hid.channel == 'bt' || hid.channel == 'ble' || ble.connected;
               final connected = tcpOn || btOn;
               final error = _transport.tcpError;
               final color = error != null
                   ? const Color(0xFFE85D5D)
                   : (connected
-                      ? const Color(0xFF00B578)
-                      : const Color(0xFF6E7686));
-              final title = error ??
+                        ? const Color(0xFF00B578)
+                        : const Color(0xFF6E7686));
+              final title =
+                  error ??
                   (!connected
                       ? '当前未连接电脑'
                       : usb
-                          ? 'USB 直连 · ${_transport.tcpAddress ?? ''}'
-                          : tcpOn
-                              ? 'Wi-Fi 直连 · ${_transport.tcpAddress ?? ''}'
-                              : hid.channel == 'bt'
-                                  ? '蓝牙 HID 已连接'
-                                  : hid.channel == 'ble'
-                                      ? '蓝牙 BLE 已连接'
-                                      : '蓝牙 BLE 已连接');
+                      ? 'USB 直连 · ${_transport.tcpAddress ?? ''}'
+                      : tcpOn
+                      ? 'Wi-Fi 直连 · ${_transport.tcpAddress ?? ''}'
+                      : hid.channel == 'bt'
+                      ? '蓝牙 HID 已连接'
+                      : hid.channel == 'ble'
+                      ? '蓝牙 BLE 已连接'
+                      : '蓝牙 BLE 已连接');
               // 通道/链路明细：合并了原「设备状态」的信息
               final channelText = usb
                   ? 'USB（adb reverse / USB 网络）'
                   : tcpOn
-                      ? 'Wi-Fi（同一局域网）'
-                      : hid.channel == 'bt'
-                          ? '蓝牙 HID'
-                          : hid.channel == 'ble'
-                              ? '蓝牙 BLE GATT'
-                              : btOn
-                                  ? '蓝牙 BLE'
-                                  : '无';
+                  ? 'Wi-Fi（同一局域网）'
+                  : hid.channel == 'bt'
+                  ? '蓝牙 HID'
+                  : hid.channel == 'ble'
+                  ? '蓝牙 BLE GATT'
+                  : btOn
+                  ? '蓝牙 BLE'
+                  : '无';
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
                     children: [
                       Container(
-                        width: 10, height: 10,
+                        width: 10,
+                        height: 10,
                         decoration: BoxDecoration(
-                          color: color, shape: BoxShape.circle,
-                          boxShadow: [BoxShadow(
-                            color: color.withValues(alpha: 0.45),
-                            blurRadius: 10)],
+                          color: color,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: color.withValues(alpha: 0.45),
+                              blurRadius: 10,
+                            ),
+                          ],
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Text(title,
-                            style: TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600,
-                                color: color)),
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: color,
+                          ),
+                        ),
                       ),
                       if (connected)
                         SizedBox(
@@ -388,7 +413,12 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                   const SizedBox(height: 6),
                   _InfoRow(label: '通道', value: channelText),
                   _InfoRow(label: '输入', value: hid.statusText),
-                  _InfoRow(label: 'BLE', value: ble.message),
+                  _InfoRow(
+                    label: 'BLE',
+                    value: _transport.bluetoothMode
+                        ? ble.message
+                        : '未启用（未切到蓝牙模式）',
+                  ),
                   if (_transport.tcpAddress != null)
                     _InfoRow(label: '远端', value: _transport.tcpAddress!),
                   const SizedBox(height: 8),
@@ -405,9 +435,13 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () => NativeBridge.instance
-                              .hidRegister()
-                              .catchError((_) => false),
+                          onPressed: () async {
+                            // 注册 HID 属于蓝牙活动：先显式切到蓝牙模式再注册
+                            if (!_transport.bluetoothMode) {
+                              await _transport.select(Transport.ble);
+                            }
+                            await hid.register(silent: false);
+                          },
                           child: const Text('注册 HID'),
                         ),
                       ),
@@ -431,14 +465,17 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
               final pick = tcpOn ? (usbLive ? 'usb' : 'wifi') : _tcpPick;
               // 高亮优先级：真实连接 > 用户选择。否则会出现「明明连着 USB，
               // 却因为 transport 默认是 ble 而把蓝牙卡片点亮」的错位。
-              final btActive = btLive ||
-                  (!tcpOn && _transport.transport == Transport.ble);
-              final usbActive = usbLive ||
-                  (!tcpOn && !btLive &&
+              final btActive = btLive || (!tcpOn && _transport.bluetoothMode);
+              final usbActive =
+                  usbLive ||
+                  (!tcpOn &&
+                      !btLive &&
                       _transport.transport == Transport.tcp &&
                       pick == 'usb');
-              final wifiActive = wifiLive ||
-                  (!tcpOn && !btLive &&
+              final wifiActive =
+                  wifiLive ||
+                  (!tcpOn &&
+                      !btLive &&
                       _transport.transport == Transport.tcp &&
                       pick == 'wifi');
               return Column(
@@ -471,7 +508,8 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                           onTap: () async {
                             await _transport.select(Transport.tcp);
                             await Future.delayed(
-                                const Duration(milliseconds: 300));
+                              const Duration(milliseconds: 300),
+                            );
                             if (mounted) setState(() {});
                           },
                         ),
@@ -534,7 +572,10 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                 child: TextField(
                   controller: _portController,
                   textAlignVertical: TextAlignVertical.center,
-                  style: const TextStyle(fontSize: 13, color: Color(0xFFD5DBE5)),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFFD5DBE5),
+                  ),
                   decoration: _inputDeco(hint: '5005'),
                   onSubmitted: (v) {
                     final p = int.tryParse(v);
@@ -551,12 +592,15 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                     backgroundColor: const Color(0xFF00B578),
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6)),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     textStyle: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  onPressed: _connectByCode,
+                  onPressed: () => _connectByCode(),
                   child: const Text('连接'),
                 ),
               ),
@@ -598,16 +642,19 @@ class SyncSettingsPage extends StatelessWidget {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('配置会随连接自动从电脑端拉取'))),
+                      onPressed: () => ScaffoldMessenger.of(context)
+                          .showSnackBar(
+                            const SnackBar(content: Text('配置会随连接自动从电脑端拉取')),
+                          ),
                       child: const Text('从电脑端拉取'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('当前没有配置冲突'))),
+                      onPressed: () => ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('当前没有配置冲突'))),
                       child: const Text('查看冲突'),
                     ),
                   ),
@@ -673,12 +720,24 @@ class GestureSettingsPage extends StatelessWidget {
             builder: (context, _) => Column(
               children: [
                 _SliderRow(
-                  label: '指针速度',
-                  value: hid.pointerSensitivity,
-                  min: 0.3,
-                  max: 3.0,
-                  display: '${hid.pointerSensitivity.toStringAsFixed(1)}x',
-                  onChanged: hid.setSensitivity,
+                  label: '触控板 WIN',
+                  value: settings.touchpadDpiWin.toDouble(),
+                  min: AppSettings.dpiMin.toDouble(),
+                  max: AppSettings.dpiMax.toDouble(),
+                  display: '${settings.touchpadDpiWin}',
+                  onChanged: (v) => settings.setTouchpadDpiWin(
+                    (v / AppSettings.dpiStep).round() * AppSettings.dpiStep,
+                  ),
+                ),
+                _SliderRow(
+                  label: '触控板 MAC',
+                  value: settings.touchpadDpiMac.toDouble(),
+                  min: AppSettings.dpiMin.toDouble(),
+                  max: AppSettings.dpiMax.toDouble(),
+                  display: '${settings.touchpadDpiMac}',
+                  onChanged: (v) => settings.setTouchpadDpiMac(
+                    (v / AppSettings.dpiStep).round() * AppSettings.dpiStep,
+                  ),
                 ),
                 _SliderRow(
                   label: '长按时间',
@@ -724,10 +783,7 @@ class GestureSettingsPage extends StatelessWidget {
                 _ChoiceRow(
                   label: '系统模式',
                   value: settings.platformMode,
-                  options: const [
-                    ('win', 'WIN（竖屏）'),
-                    ('mac', 'MAC（全屏横屏）'),
-                  ],
+                  options: const [('win', 'WIN（竖屏）'), ('mac', 'MAC（全屏横屏）')],
                   onChanged: (v) {
                     settings.setPlatformMode(v);
                     transport.syncPlatformMode();
@@ -816,6 +872,7 @@ class GestureSettingsPage extends StatelessWidget {
                   value: settings.showTrail,
                   onChanged: settings.setShowTrail,
                 ),
+                const TrailSettingsTiles(),
               ],
             ),
           ),
@@ -926,8 +983,8 @@ class MacPadSettingsPage extends StatelessWidget {
                   min: 0.15,
                   max: 1.0,
                   display: '${(settings.macCapsuleOpacity * 100).round()}%',
-                  onChanged: (v) => settings
-                      .setMacCapsuleOpacity((v * 100).round() / 100),
+                  onChanged: (v) =>
+                      settings.setMacCapsuleOpacity((v * 100).round() / 100),
                 ),
                 const _Divider(),
                 const _SubLabel('左侧快捷键'),
@@ -973,7 +1030,11 @@ class AirMouseSettingsPage extends StatelessWidget {
         _Card(
           child: AnimatedBuilder(
             animation: Listenable.merge([
-              settings, air, link, transport, InputModeController.instance
+              settings,
+              air,
+              link,
+              transport,
+              InputModeController.instance,
             ]),
             builder: (context, _) {
               final tcp = transport.tcpConnected;
@@ -984,34 +1045,54 @@ class AirMouseSettingsPage extends StatelessWidget {
                 children: [
                   _InfoRow(label: '状态', value: air.statusText),
                   _InfoRow(label: '光标', value: linkText),
-                  _SwitchRow(
-                    label: '开启飞鼠',
-                    value: InputModeController.instance.mode == InputMode.airmouse,
-                    onChanged: (v) => InputModeController.instance.select(
-                      v ? InputMode.airmouse : InputMode.touchpad,
+                  if (InputModeController.airMouseAllowed)
+                    _SwitchRow(
+                      label: '开启飞鼠',
+                      value:
+                          InputModeController.instance.mode ==
+                          InputMode.airmouse,
+                      onChanged: (v) => InputModeController.instance.select(
+                        v ? InputMode.airmouse : InputMode.touchpad,
+                      ),
+                    )
+                  else
+                    _InfoRow(label: '飞鼠', value: 'MAC 模式已禁用'),
+                  _SliderRow(
+                    label: '飞鼠 WIN',
+                    value: settings.airDpiWin.toDouble(),
+                    min: AppSettings.dpiMin.toDouble(),
+                    max: AppSettings.dpiMax.toDouble(),
+                    display: '${settings.airDpiWin}',
+                    onChanged: (v) => settings.setAirDpiWin(
+                      (v / AppSettings.dpiStep).round() * AppSettings.dpiStep,
                     ),
                   ),
                   _SliderRow(
-                    label: '灵敏度',
-                    value: settings.airSensitivity,
-                    min: 1.0, max: 5.0,
-                    display: '${settings.airSensitivity.toStringAsFixed(1)}x',
-                    onChanged: settings.setAirSensitivity,
+                    label: '飞鼠 MAC',
+                    value: settings.airDpiMac.toDouble(),
+                    min: AppSettings.dpiMin.toDouble(),
+                    max: AppSettings.dpiMax.toDouble(),
+                    display: '${settings.airDpiMac}',
+                    onChanged: (v) => settings.setAirDpiMac(
+                      (v / AppSettings.dpiStep).round() * AppSettings.dpiStep,
+                    ),
                   ),
                   _SliderRow(
                     label: '平滑',
                     value: settings.airSmoothing,
-                    min: 0.0, max: 0.8,
+                    min: 0.0,
+                    max: 0.8,
                     display: settings.airSmoothing.toStringAsFixed(2),
                     onChanged: settings.setAirSmoothing,
                   ),
                   _SliderRow(
                     label: '箭头大小',
                     value: settings.airArrowSize,
-                    min: 12, max: 56,
+                    min: 12,
+                    max: 56,
                     display: settings.airArrowSize.toStringAsFixed(0),
-                    onChanged: (v) => settings.setAirArrow(
-                        settings.airArrowColor, v),
+                    onChanged: (v) =>
+                        settings.setAirArrow(settings.airArrowColor, v),
                   ),
                   _SwitchRow(
                     label: '上下反向',
@@ -1022,7 +1103,9 @@ class AirMouseSettingsPage extends StatelessWidget {
                     label: '箭头颜色',
                     color: Color(settings.airArrowColor),
                     onPick: (c) => settings.setAirArrow(
-                      c.toARGB32(), settings.airArrowSize),
+                      c.toARGB32(),
+                      settings.airArrowSize,
+                    ),
                   ),
                   // 找回光标：两个动作分工不同，别合并
                   //   重定位 = 把「手机当前姿态」设为零点（不需要读坐标，蓝牙也能用）
@@ -1069,9 +1152,8 @@ class DebugSettingsPage extends StatelessWidget {
   Future<void> _copyDebugLog(BuildContext context) async {
     await DebugLog.instance.copyToClipboard();
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('调试日志已复制到剪贴板')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('调试日志已复制到剪贴板')));
   }
 
   void _showDebugLog(BuildContext context) {
@@ -1089,8 +1171,10 @@ class DebugSettingsPage extends StatelessWidget {
               builder: (context, _) {
                 final lines = DebugLog.instance.lines;
                 if (lines.isEmpty) {
-                  return const Text('暂无调试日志',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF6E7686)));
+                  return const Text(
+                    '暂无调试日志',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF6E7686)),
+                  );
                 }
                 return SingleChildScrollView(
                   reverse: true,
@@ -1276,7 +1360,8 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
           final pct = (got * 100 / total).clamp(0, 100).toDouble();
           setState(() {
             _progress = pct;
-            _status = '正在下载更新… ${pct.round()}%'
+            _status =
+                '正在下载更新… ${pct.round()}%'
                 '（${(got / 1048576).toStringAsFixed(1)} / '
                 '${(total / 1048576).toStringAsFixed(1)} MB）';
           });
@@ -1396,7 +1481,9 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                           ? '${notes.substring(0, 300)}…'
                           : notes,
                       style: const TextStyle(
-                          fontSize: 11, color: Color(0xFF7A8290)),
+                        fontSize: 11,
+                        color: Color(0xFF7A8290),
+                      ),
                     ),
                   ),
                 if (asset == null)
@@ -1418,16 +1505,26 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                               backgroundColor: const Color(0xFF00B578),
                               foregroundColor: Colors.white,
                               shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(6)),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
                               textStyle: const TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w600),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                            onPressed: _downloading ? null : _downloadAndInstall,
-                            child: Text(_downloading
-                                ? '下载中…'
-                                : (_downloadedPath != null ? '安装更新' : '下载并更新')),
+                            onPressed: _downloading
+                                ? null
+                                : _downloadAndInstall,
+                            child: Text(
+                              _downloading
+                                  ? '下载中…'
+                                  : (_downloadedPath != null
+                                        ? '安装更新'
+                                        : '下载并更新'),
+                            ),
                           ),
                         ),
                       ),
@@ -1444,7 +1541,9 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                           textStyle: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         child: const Text('打开发布页'),
                       ),
@@ -1462,11 +1561,7 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
 
 /// 二级设置页统一骨架：深色背景 + 标题栏 + 可滚动内容。
 class _SubPage extends StatelessWidget {
-  const _SubPage({
-    required this.title,
-    required this.children,
-    this.actions,
-  });
+  const _SubPage({required this.title, required this.children, this.actions});
 
   final String title;
   final List<Widget> children;
@@ -1511,37 +1606,37 @@ class _ConnectionOverviewCard extends StatelessWidget {
       builder: (context, _) {
         final tcpOn = transport.tcpConnected;
         final usb = tcpOn && (transport.tcpMode ?? '') == 'usb';
-        final btOn = hid.channel == 'bt' || hid.channel == 'ble' || ble.connected;
+        final btOn =
+            hid.channel == 'bt' || hid.channel == 'ble' || ble.connected;
         final connected = tcpOn || btOn;
         final error = transport.tcpError;
         final color = error != null
             ? const Color(0xFFE85D5D)
-            : (connected
-                ? const Color(0xFF00B578)
-                : const Color(0xFF6E7686));
-        final title = error ??
+            : (connected ? const Color(0xFF00B578) : const Color(0xFF6E7686));
+        final title =
+            error ??
             (!connected
                 ? '当前未连接电脑'
                 : usb
-                    ? 'USB 直连 · ${transport.tcpAddress ?? ''}'
-                    : tcpOn
-                        ? 'Wi-Fi 直连 · ${transport.tcpAddress ?? ''}'
-                        : hid.channel == 'bt'
-                            ? '蓝牙 HID 已连接'
-                            : hid.channel == 'ble'
-                                ? '蓝牙 BLE 已连接'
-                                : '蓝牙 BLE 已连接');
+                ? 'USB 直连 · ${transport.tcpAddress ?? ''}'
+                : tcpOn
+                ? 'Wi-Fi 直连 · ${transport.tcpAddress ?? ''}'
+                : hid.channel == 'bt'
+                ? '蓝牙 HID 已连接'
+                : hid.channel == 'ble'
+                ? '蓝牙 BLE 已连接'
+                : '蓝牙 BLE 已连接');
         final channelText = usb
             ? 'USB（adb reverse / USB 网络）'
             : tcpOn
-                ? 'Wi-Fi（同一局域网）'
-                : hid.channel == 'bt'
-                    ? '蓝牙 HID'
-                    : hid.channel == 'ble'
-                        ? '蓝牙 BLE GATT'
-                        : btOn
-                            ? '蓝牙 BLE'
-                            : '无';
+            ? 'Wi-Fi（同一局域网）'
+            : hid.channel == 'bt'
+            ? '蓝牙 HID'
+            : hid.channel == 'ble'
+            ? '蓝牙 BLE GATT'
+            : btOn
+            ? '蓝牙 BLE'
+            : '无';
         final subtitle = connected
             ? '$channelText · ${hid.statusText}'
             : '选择「连接与网络」配置蓝牙或 Wi-Fi/USB 直连';
@@ -1579,7 +1674,9 @@ class _ConnectionOverviewCard extends StatelessWidget {
                     Text(
                       subtitle,
                       style: const TextStyle(
-                          fontSize: 11, color: Color(0xFF6E7686)),
+                        fontSize: 11,
+                        color: Color(0xFF6E7686),
+                      ),
                     ),
                   ],
                 ),
@@ -1593,7 +1690,9 @@ class _ConnectionOverviewCard extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       textStyle: const TextStyle(
-                          fontSize: 11, fontWeight: FontWeight.w600),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     child: const Text('断开'),
                   ),
@@ -1671,8 +1770,11 @@ class _NavRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            const Icon(Icons.chevron_right_rounded,
-                size: 20, color: Color(0xFF4A515E)),
+            const Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: Color(0xFF4A515E),
+            ),
           ],
         ),
       ),
@@ -1766,8 +1868,10 @@ class _FieldLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text(text,
-        style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290)));
+    return Text(
+      text,
+      style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290)),
+    );
   }
 }
 
@@ -1784,8 +1888,10 @@ class _Tag extends StatelessWidget {
         color: const Color(0xFF00B578).withValues(alpha: 0.2),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Text(text,
-          style: const TextStyle(fontSize: 10, color: Color(0xFF00B578))),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 10, color: Color(0xFF00B578)),
+      ),
     );
   }
 }
@@ -1805,12 +1911,16 @@ class _InfoRow extends StatelessWidget {
         children: [
           SizedBox(
             width: 64,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290)),
+            ),
           ),
           Expanded(
-            child: Text(value,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
         ],
       ),
@@ -1819,7 +1929,11 @@ class _InfoRow extends StatelessWidget {
 }
 
 class _LinkRow extends StatelessWidget {
-  const _LinkRow({required this.label, required this.value, required this.onTap});
+  const _LinkRow({
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
 
   final String label;
   final String value;
@@ -1837,9 +1951,10 @@ class _LinkRow extends StatelessWidget {
           children: [
             SizedBox(
               width: 64,
-              child: Text(label,
-                  style:
-                      const TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+              child: Text(
+                label,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF7A8290)),
+              ),
             ),
             Expanded(
               child: Text(
@@ -1914,8 +2029,10 @@ class _SliderRow extends StatelessWidget {
       children: [
         SizedBox(
           width: _rowLabelWidth,
-          child: Text(label,
-              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+          ),
         ),
         Expanded(
           child: Slider(
@@ -1928,9 +2045,11 @@ class _SliderRow extends StatelessWidget {
         ),
         SizedBox(
           width: 44,
-          child: Text(display,
-              textAlign: TextAlign.right,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF7A8290))),
+          child: Text(
+            display,
+            textAlign: TextAlign.right,
+            style: const TextStyle(fontSize: 11, color: Color(0xFF7A8290)),
+          ),
         ),
       ],
     );
@@ -1961,8 +2080,10 @@ class _ChoiceRow extends StatelessWidget {
         children: [
           SizedBox(
             width: _rowLabelWidth,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
           Expanded(
             child: Wrap(
@@ -1974,7 +2095,9 @@ class _ChoiceRow extends StatelessWidget {
                     onTap: () => onChanged(key),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 5),
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
                       decoration: BoxDecoration(
                         color: value == key
                             ? const Color(0xFF2D6BFF).withValues(alpha: 0.22)
@@ -2029,8 +2152,10 @@ class _DropdownRow extends StatelessWidget {
         children: [
           SizedBox(
             width: _rowLabelWidth,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
           Expanded(
             child: _DropdownBox(
@@ -2076,14 +2201,15 @@ class _DropdownBox extends StatelessWidget {
           isDense: true,
           dropdownColor: const Color(0xFF1C2028),
           borderRadius: BorderRadius.circular(10),
-          icon: const Icon(Icons.expand_more_rounded,
-              size: 17, color: Color(0xFF6E7686)),
+          icon: const Icon(
+            Icons.expand_more_rounded,
+            size: 17,
+            color: Color(0xFF6E7686),
+          ),
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
-            color: enabled
-                ? const Color(0xFFD5DBE5)
-                : const Color(0xFF606775),
+            color: enabled ? const Color(0xFFD5DBE5) : const Color(0xFF606775),
           ),
           items: [
             for (final (key, text) in options)
@@ -2125,8 +2251,10 @@ class _SideKeyRow extends StatelessWidget {
         children: [
           SizedBox(
             width: 54,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
           Switch(
             value: slot.enabled,
@@ -2174,9 +2302,13 @@ class _RadioRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Icon(
-              selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              selected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
               size: 20,
-              color: selected ? const Color(0xFF2D6BFF) : const Color(0xFF4A515E),
+              color: selected
+                  ? const Color(0xFF2D6BFF)
+                  : const Color(0xFF4A515E),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -2195,7 +2327,10 @@ class _RadioRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF7A8290)),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF7A8290),
+                    ),
                   ),
                 ],
               ),
@@ -2254,7 +2389,11 @@ class _TransportCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon, size: 18, color: active ? accent : const Color(0xFF7A8290)),
+                Icon(
+                  icon,
+                  size: 18,
+                  color: active ? accent : const Color(0xFF7A8290),
+                ),
                 const Spacer(),
                 // 实时连接指示：绿点 = 这条链路真的连着
                 Container(
@@ -2270,22 +2409,28 @@ class _TransportCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            Text(title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: active ? const Color(0xFFE4E9F2) : const Color(0xFFB9C1CE))),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: active
+                    ? const Color(0xFFE4E9F2)
+                    : const Color(0xFFB9C1CE),
+              ),
+            ),
             const SizedBox(height: 2),
-            Text(live ? '已连接' : subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 10,
-                    color: live
-                        ? const Color(0xFF00B578)
-                        : const Color(0xFF6E7686))),
+            Text(
+              live ? '已连接' : subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10,
+                color: live ? const Color(0xFF00B578) : const Color(0xFF6E7686),
+              ),
+            ),
           ],
         ),
       ),
@@ -2312,8 +2457,10 @@ class _SwitchRow extends StatelessWidget {
         children: [
           SizedBox(
             width: _rowLabelWidth,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
           const Spacer(),
           Switch(
@@ -2339,8 +2486,12 @@ class _ColorRow extends StatelessWidget {
   final ValueChanged<Color> onPick;
 
   static const _palette = <Color>[
-    Color(0xFF26B36B), Color(0xFF2D6BFF), Color(0xFF00B578),
-    Color(0xFFFFB020), Color(0xFFE85D5D), Color(0xFFB98CFF),
+    Color(0xFF26B36B),
+    Color(0xFF2D6BFF),
+    Color(0xFF00B578),
+    Color(0xFFFFB020),
+    Color(0xFFE85D5D),
+    Color(0xFFB98CFF),
   ];
 
   @override
@@ -2351,8 +2502,10 @@ class _ColorRow extends StatelessWidget {
         children: [
           SizedBox(
             width: _rowLabelWidth,
-            child: Text(label,
-                style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE))),
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
+            ),
           ),
           Expanded(
             child: Wrap(
@@ -2362,7 +2515,8 @@ class _ColorRow extends StatelessWidget {
                   GestureDetector(
                     onTap: () => onPick(c),
                     child: Container(
-                      width: 24, height: 24,
+                      width: 24,
+                      height: 24,
                       decoration: BoxDecoration(
                         color: c,
                         shape: BoxShape.circle,

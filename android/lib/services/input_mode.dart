@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'air_mouse.dart';
+import 'app_settings.dart';
 import 'hid_service.dart';
 import 'native_bridge.dart';
 
@@ -19,8 +20,20 @@ enum InputMode { touchpad, airmouse, off }
 /// [AirMouse.start]/[AirMouse.stop] 保持底层语义，由本控制器或测试直接调用，
 /// 它们不会反向调用控制器，避免递归。
 class InputModeController extends ChangeNotifier {
-  InputModeController._();
+  InputModeController._() {
+    AppSettings.instance.addListener(_onSettingsChanged);
+  }
   static final InputModeController instance = InputModeController._();
+
+  /// MAC 模式下禁用飞鼠（减少干扰）：任何入口请求飞鼠都回落到触控板。
+  static bool get airMouseAllowed =>
+      AppSettings.instance.platformMode != 'mac';
+
+  void _onSettingsChanged() {
+    if (!airMouseAllowed && _mode == InputMode.airmouse) {
+      select(InputMode.touchpad);
+    }
+  }
 
   /// 弱网暂停后手动恢复的冷却时长。
   static const resumeCooldown = Duration(seconds: 10);
@@ -51,6 +64,9 @@ class InputModeController extends ChangeNotifier {
 
   /// 选择模式；与当前模式相同时不重复通知电脑端，但会补齐底层状态。
   void select(InputMode next) {
+    if (next == InputMode.airmouse && !airMouseAllowed) {
+      next = InputMode.touchpad;
+    }
     if (_mode == InputMode.airmouse && next != InputMode.airmouse) {
       // stop() 内部会清掉滤波余量/武装状态，是离开飞鼠的统一收尾。
       AirMouse.instance.disarm();
@@ -65,6 +81,10 @@ class InputModeController extends ChangeNotifier {
 
   /// 飞鼠胶囊/开关统一入口：开 ↔ 关（关即回到触控）。
   void toggleAirMouse() {
+    if (!airMouseAllowed) {
+      if (_mode != InputMode.touchpad) select(InputMode.touchpad);
+      return;
+    }
     select(
       _mode == InputMode.airmouse ? InputMode.touchpad : InputMode.airmouse,
     );
@@ -86,9 +106,15 @@ class InputModeController extends ChangeNotifier {
   }
 
   /// 尝试恢复指针；冷却中返回 false，成功返回 true。
-  bool resumePointer() {
+  bool resumePointer() => _resume(force: false);
+
+  /// 链路质量/连接自动恢复后调用：不受 10 秒手动恢复冷却限制，
+  /// 弱网/断连恢复后立即恢复指针，不需要用户手动确认。
+  bool autoResumePointer() => _resume(force: true);
+
+  bool _resume({required bool force}) {
     if (!_pointerPaused) return true;
-    if (cooldownRemaining > Duration.zero) return false;
+    if (!force && cooldownRemaining > Duration.zero) return false;
     _pointerPaused = false;
     _weakReason = null;
     lastResumeAt = DateTime.now();
@@ -97,14 +123,19 @@ class InputModeController extends ChangeNotifier {
     NativeBridge.instance.resetPointerFrame();
     notifyListeners();
     // 必须同步电脑端：否则手机已经恢复发指针包，PC 的 InputSession 仍在拒绝。
-    unawaited(_notifyPointerResume());
+    unawaited(_notifyPointerResume(force: force));
     return true;
   }
 
-  Future<void> _notifyPointerResume() async {
+  Future<void> _notifyPointerResume({bool force = false}) async {
     try {
       await NativeBridge.instance.ctrlSend(
-        jsonEncode({'cmd': 'link.resume', 'reason': '用户手动恢复'}),
+        jsonEncode({
+          'cmd': 'link.resume',
+          'reason': force ? '自动恢复' : '用户手动恢复',
+          // 自动恢复不受冷却限制，同步告知电脑端直接放行
+          if (force) 'force': true,
+        }),
       );
     } catch (_) {
       // 断链时通知失败无妨：重连后 TransportService 会重新同步状态。
@@ -117,6 +148,7 @@ class InputModeController extends ChangeNotifier {
   bool canSendPointer({required InputMode source}) {
     if (_pointerPaused) return false;
     if (source == InputMode.off || _mode == InputMode.off) return false;
+    if (source == InputMode.airmouse && !airMouseAllowed) return false;
     return _mode == source;
   }
 
@@ -126,7 +158,9 @@ class InputModeController extends ChangeNotifier {
   void _ensureUnderlying(InputMode mode) {
     switch (mode) {
       case InputMode.airmouse:
-        if (!AirMouse.instance.active) AirMouse.instance.start();
+        if (airMouseAllowed && !AirMouse.instance.active) {
+          AirMouse.instance.start();
+        }
         break;
       case InputMode.touchpad:
         final hid = HidService.instance;

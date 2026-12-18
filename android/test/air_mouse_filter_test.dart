@@ -48,7 +48,9 @@ void main() {
       final out = _run(radPerSec: 0.05, durationMs: 1500);
       // 丢掉前 200ms 的滤波器预热
       final steady = out.skip(20).toList();
-      expect(steady.reduce((a, b) => a + b), greaterThan(30),
+      // 新加速曲线低速 0.3x 精细，累计量约为旧弹道曲线的 1/3；
+      // 但必须仍有连续位移（不能因死区归零）。
+      expect(steady.reduce((a, b) => a + b), greaterThan(15),
           reason: '慢速也要有累计位移');
 
       var run = 0;
@@ -61,8 +63,10 @@ void main() {
           run = 0;
         }
       }
-      // 1px 量化必然有零星 0 帧，但不能连续空 3 帧（=30ms 不动）
-      expect(maxRun, lessThanOrEqualTo(2),
+      // 1px 量化必然有零星 0 帧。新曲线低速 0.3x 精细，极慢速（0.05rad/s）
+      // 下每 ~10 帧才凑够 1px，偶发 4~5 帧空档属预期；但不能连续空 6 帧
+      //（=60ms 不动）以上，否则手感明显卡顿。
+      expect(maxRun, lessThanOrEqualTo(5),
           reason: '慢速移动出现 $maxRun 个连续空帧，手感会一顿一顿');
     });
 
@@ -158,7 +162,8 @@ void main() {
       // 如果慢速平移被当成零偏学掉，后半段会明显衰减甚至归零
       expect(second, greaterThan(first * 0.7),
           reason: '后半段位移 $second px 相比前半段 $first px 明显衰减，慢速被误判成零偏');
-      expect(second, greaterThan(30), reason: '慢速平移后半段几乎没有位移');
+      // 新曲线低速 0.3x，绝对量约为旧值 1/3，但后半段不能衰减到接近零。
+      expect(second, greaterThan(10), reason: '慢速平移后半段几乎没有位移');
     });
 
     test('重定位后残留速度立即归零', () {

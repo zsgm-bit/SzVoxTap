@@ -52,6 +52,11 @@ datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
 datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
                "third_party/DoubaoVoiceIME/app")
+# 本地 SDK（voice_ime.py）在打包态按 <_MEIPASS>/dll 找 audioeffect-mt.dll /
+# sscronet.dll；只铺在 third_party/.../app/dll 会报「缺少语音引擎文件」，
+# 因此把 app/dll 同时铺一份到 _MEIPASS/dll。
+datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app", "dll"),
+               "dll")
 
 # 构建时间戳随包附带：界面显示 v0.6.0 (20261217113523)，与 exe 文件名一致
 _build_info_dir = os.path.join(ROOT, "build", "build_info")

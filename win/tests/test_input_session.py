@@ -88,8 +88,13 @@ def test_seq_dedup_and_event_counts():
     assert sess.accepted_count == 2
     assert sess.rejected_count == 1
     assert sess.duplicate_count == 1
-    assert sess.summary() == {"mode": "touchpad", "quality": "good",
-                              "pointer_paused": False, "late": 0, "resync": 0}
+    summary = sess.summary()
+    assert summary["mode"] == "touchpad"
+    assert summary["quality"] == "good"
+    assert summary["pointer_paused"] is False
+    assert summary["late"] == 0 and summary["resync"] == 0
+    # 分层 Tooltip 字段存在
+    assert {"rtt", "jitter", "loss", "recover_progress", "released"} <= summary.keys()
 
 
 def test_runtime_filters_pointer_by_mode_and_keeps_buttons():
@@ -123,9 +128,11 @@ def test_runtime_link_commands_and_status_summary():
     }), "dev-b")
     sess = rt._sessions["dev-b"]
     assert sess.pointer_paused is True
-    assert statuses[-1]["input_sessions"]["dev-b"] == {
-        "mode": "touchpad", "quality": "severe", "pointer_paused": True,
-        "late": 0, "resync": 0}
+    dev_summary = statuses[-1]["input_sessions"]["dev-b"]
+    assert dev_summary["mode"] == "touchpad"
+    assert dev_summary["quality"] == "severe"
+    assert dev_summary["pointer_paused"] is True
+    assert dev_summary["late"] == 0 and dev_summary["resync"] == 0
 
     # 冷却期内恢复被拒；force 恢复后状态摘要同步更新
     rt._on_packet(pack_ctrl({"cmd": "link.resume"}), "dev-b")

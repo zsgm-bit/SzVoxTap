@@ -94,6 +94,11 @@ android {
         release {
             // 没有独立 keystore 时 checkReleaseSigning 会让构建失败，不再静默用 debug 签名
             signingConfig = signingConfigs.getByName("release")
+            // R8 会删除 ML Kit 组件注册器的无参构造导致扫码相机不可用，见 proguard-rules.pro
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }

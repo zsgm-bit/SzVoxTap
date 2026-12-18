@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
@@ -16,8 +16,10 @@ enum VoiceMode {
   final String title;
   final String description;
 
-  static VoiceMode fromId(int id) =>
-      VoiceMode.values.firstWhere((mode) => mode.id == id, orElse: () => VoiceMode.audioStream);
+  static VoiceMode fromId(int id) => VoiceMode.values.firstWhere(
+    (mode) => mode.id == id,
+    orElse: () => VoiceMode.audioStream,
+  );
 
   bool get available => this == VoiceMode.audioStream;
 }
@@ -76,6 +78,7 @@ class AudioService extends ChangeNotifier {
         _recording = true;
         _opusSupported = event['opus'] != false;
         _status = _opusSupported ? '录音中（Opus）' : '录音中（PCM 兜底）';
+        debugPrint('语音：录音已启动（$_status）');
         notifyListeners();
         // 权限弹窗期间已经松手/取消：启动完成后立刻停掉，避免“幽灵录音”。
         if (_intent == _VoiceIntent.none) {
@@ -86,6 +89,7 @@ class AudioService extends ChangeNotifier {
         _recording = false;
         _level = 0;
         _status = '待机';
+        debugPrint('语音：录音已停止');
         // 原生停止后意图也随之清空；若这次停止不是我们主动发起的，
         // 同步复位意图，避免界面继续显示「常开中」却已无音频。
         _intent = _VoiceIntent.none;
@@ -96,6 +100,7 @@ class AudioService extends ChangeNotifier {
         _intent = _VoiceIntent.none;
         _level = 0;
         _status = event['message']?.toString() ?? '录音失败';
+        debugPrint('语音：录音错误 - $_status');
         notifyListeners();
         break;
     }
@@ -116,6 +121,7 @@ class AudioService extends ChangeNotifier {
     if (_intent == _VoiceIntent.hold) return;
     // 常开/点按仍在进行时，按下按钮由界面负责结束；这里不叠加会话。
     if (_intent != _VoiceIntent.none) return;
+    debugPrint('语音：长按开始');
     _intent = _VoiceIntent.hold;
     notifyListeners();
     await _reconcile();
@@ -124,6 +130,7 @@ class AudioService extends ChangeNotifier {
   /// 松手/取消：结束按住录音并让电脑端收尾本句。
   Future<void> endHold() async {
     if (_intent != _VoiceIntent.hold) return;
+    debugPrint('语音：长按结束');
     _intent = _VoiceIntent.none;
     notifyListeners();
     await _reconcile();
@@ -131,6 +138,7 @@ class AudioService extends ChangeNotifier {
 
   /// 五指点按：普通语音开关（点一下开始，再点一下停止并发送识别）。
   Future<void> toggleVoice() async {
+    debugPrint('语音：五指点按开关');
     if (_intent != _VoiceIntent.none) {
       await stopAll();
       return;
@@ -153,6 +161,7 @@ class AudioService extends ChangeNotifier {
   /// 开启时如果正在按住说话，会无缝升级为常开（不会中断录音）；
   /// 关闭时结束录音并让电脑端把已切出的句子收尾。
   Future<void> setAlwaysOn(bool on) async {
+    debugPrint('语音：常开${on ? '开启' : '关闭'}');
     if (on) {
       if (_intent == _VoiceIntent.alwaysOn) return;
       _intent = _VoiceIntent.alwaysOn;
@@ -175,6 +184,7 @@ class AudioService extends ChangeNotifier {
   /// 结束任意语音会话（常开/点按/按住）。
   Future<void> stopAll() async {
     if (_intent == _VoiceIntent.none && !_recording) return;
+    debugPrint('语音：会话结束');
     _intent = _VoiceIntent.none;
     notifyListeners();
     await _reconcile();
@@ -183,7 +193,9 @@ class AudioService extends ChangeNotifier {
   // ------------------------------------------------------------ 原生同步
   /// 把原生录音状态同步到 [_intent]（串行队列，天然处理启动/停止竞态）。
   Future<void> _reconcile() {
-    _reconcileQueue = _reconcileQueue.then((_) => _reconcileOnce()).catchError((_) {});
+    _reconcileQueue = _reconcileQueue
+        .then((_) => _reconcileOnce())
+        .catchError((_) {});
     return _reconcileQueue;
   }
 
@@ -206,6 +218,7 @@ class AudioService extends ChangeNotifier {
           if (_intent != _VoiceIntent.none) {
             _intent = _VoiceIntent.none;
             _status = '录音启动失败（检查麦克风权限）';
+            debugPrint('语音：$_status');
             notifyListeners();
           }
           return;

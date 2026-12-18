@@ -52,6 +52,7 @@ class AirMouse extends ChangeNotifier {
   /// 开始操控：接近静止时以当前姿态为零点；甩腕中按下则不动零偏（交给静止期回收）。
   void arm() {
     if (!_active || _armed) return;
+    if (AppSettings.instance.platformMode == 'mac') return;
     _armed = true;
     _filter.reanchorOnArm();
     _lastSend = null;
@@ -167,6 +168,8 @@ class AirMouse extends ChangeNotifier {
 
   void start() {
     if (_active) return;
+    // MAC 模式不启用飞鼠，避免全屏触控板被误切到体感操控。
+    if (AppSettings.instance.platformMode == 'mac') return;
     _active = true;
     _samples = 0;
     _pxPerSec = 0;
@@ -237,6 +240,7 @@ class AirMouse extends ChangeNotifier {
 
   void _onGyro(GyroscopeEvent e) {
     if (!_active) return;
+    if (AppSettings.instance.platformMode == 'mac') return;
     _samples++;
     final now = e.timestamp;
     final last = _lastTs;

@@ -33,12 +33,22 @@ _TYPE_KEYS = {key for _label, key in ENGINE_TYPES}
 # 内置引擎（如默认豆包 API）同样允许编辑：协议 / 地址 / 密钥 / 模型等
 BUILTIN_PROTOCOLS: list[tuple[str, str]] = [
     ("豆包输入法云端（DoubaoVoiceIME，免密钥）", "doubao_cloud"),
+    ("豆包本地 SDK（本地 DLL + 设备凭据）", "doubao_local"),
     ("标准 API（OpenAI 兼容转写）", "openai"),
     ("HTTP 流式协议（本项目）", "http"),
 ]
 _BUILTIN_PROTOCOL_KEYS = {key for _label, key in BUILTIN_PROTOCOLS}
 # 参考 DoubaoVoiceIME 豆包输入法云端默认参数；GUI 可修改并保存到 engines.json
 BUILTIN_DEFAULTS: dict[str, dict] = {
+    "doubao_sdk": {
+        # 本地 DLL（SAMI Core）+ 本地设备凭据，识别服务仍走豆包服务器。
+        # 无 URL/密钥可编辑——所有字段置灰，仅可禁用/启用。
+        "protocol": "doubao_local",
+        "url": "", "app_id": "", "app_key": "",
+        "token": "", "model": "", "cluster": "", "language": "",
+        "timeout": 30.0,
+        "source": "本地 DLL（豆包输入法 SAMI Core），凭据来自豆包输入法",
+    },
     "doubao_api": {
         "protocol": "doubao_cloud",
         "url": "wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws",
@@ -66,10 +76,17 @@ BUILTIN_DEFAULTS: dict[str, dict] = {
         "protocol": "doubao_cloud", "url": "", "app_id": "", "app_key": "",
         "token": "", "model": "", "cluster": "", "language": "", "timeout": 30.0,
     },
-    "doubao_sdk": {
-        "protocol": "doubao_cloud", "url": "", "app_id": "", "app_key": "",
-        "token": "", "model": "", "cluster": "", "language": "", "timeout": 30.0,
-    },
+}
+
+# 各内置引擎在「内置云端」协议下真正会被 asr.create_engine 消费的字段；
+# 其余字段在对话框中会置灰并说明无效，避免“改了保存但没有效果”。
+BUILTIN_CLOUD_FIELDS: dict[str, set[str]] = {
+    "doubao_sdk": set(),  # 本地 DLL 无用户可配字段，全部置灰并就近说明原因
+    "doubao_api": {"url", "app_id", "app_key"},
+    "wetype": {"url", "app_key"},
+    "baidu": {"url"},
+    "ifly": {"url", "app_id", "app_key", "token"},
+    "qwen": set(),
 }
 
 
@@ -236,6 +253,7 @@ def reset_builtin_config(name: str) -> dict:
 
 
 def validate_builtin_config(cfg: dict) -> str:
+    name = str(cfg.get("name") or "doubao_api")
     protocol = str(cfg.get("protocol") or "doubao_cloud")
     url = str(cfg.get("url") or "").strip()
     if protocol in ("openai", "http"):
@@ -243,7 +261,10 @@ def validate_builtin_config(cfg: dict) -> str:
             return "请填写服务地址 URL"
         if not (url.startswith("http://") or url.startswith("https://")):
             return "服务地址需以 http:// 或 https:// 开头"
-    else:
+        return ""
+    # 内置云端通道：豆包 API 必须有完整参数；其他内置引擎的覆盖字段可留空
+    # （留空即使用引擎自带默认地址/凭据），填了才校验格式。
+    if name == "doubao_api":
         if not url:
             return "请填写豆包服务地址（wss://...）"
         if not url.startswith(("ws://", "wss://", "http://", "https://")):
@@ -252,6 +273,9 @@ def validate_builtin_config(cfg: dict) -> str:
             return "请填写豆包 App ID"
         if not str(cfg.get("app_key") or "").strip():
             return "请填写豆包 App Key"
+        return ""
+    if url and not url.startswith(("ws://", "wss://", "http://", "https://")):
+        return "服务地址需以 ws:// 或 wss:// 开头"
     return ""
 
 
@@ -262,7 +286,11 @@ def test_builtin_config(cfg: dict) -> tuple[bool, str]:
     if cfg.get("protocol") == "doubao_cloud":
         # 豆包云端走上游 WebSocket/protobuf 私有协议，标准库无法安全握手；
         # 这里只校验字段，必须明确告知，避免把「校验通过」误读成「服务连通」。
-        return True, ("豆包输入法云端参数格式合法（仅字段校验，未做真实握手）；"
+        name = str(cfg.get("name") or "doubao_api")
+        if name == "doubao_api":
+            return True, ("豆包输入法云端参数格式合法（仅字段校验，未做真实握手）；"
+                          "实际连通性以首次识别结果为准")
+        return True, ("内置引擎参数格式合法（仅字段校验，未做真实握手）；"
                       "实际连通性以首次识别结果为准")
     return test_engine({
         "name": cfg.get("name") or "doubao_api",

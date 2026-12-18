@@ -2,6 +2,7 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../services/app_settings.dart';
 import '../services/link_quality.dart';
 import '../services/native_bridge.dart';
 import '../services/weak_net.dart';
@@ -16,10 +17,12 @@ class HidService extends ChangeNotifier {
 
   StreamSubscription<Map<String, dynamic>>? _sub;
   bool _enabled = true;      // 用户开关（默认开）
+  /// 只有 TransportService 明确切到蓝牙模式后才为 true：非蓝牙模式下
+  /// 绝不调用原生注册 HID，避免启动蓝牙进程/广播。
+  bool _bluetoothMode = false;
   bool _registered = false;
   bool _hostConnected = false;
-  String _message = '未注册';
-  double _pointerSensitivity = 2.5;
+  String _message = '未启用蓝牙模式';
   String _channel = 'none';  // bt / tcp / none
 
   // 触控板亚像素余量：慢速移动时不足 1px 的增量累积到下次一起发
@@ -57,10 +60,12 @@ class HidService extends ChangeNotifier {
   }
 
   bool get enabled => _enabled;
+  bool get bluetoothMode => _bluetoothMode;
   bool get registered => _registered;
   bool get hostConnected => _hostConnected;
   String get message => _message;
-  double get pointerSensitivity => _pointerSensitivity;
+  /// 当前平台模式下触控板的灵敏度倍率（来自 AppSettings 的独立 DPI）
+  double get pointerSensitivity => AppSettings.instance.touchpadSensitivity;
 
   /// 实际生效的输入通道：bt（蓝牙 HID）/ tcp（IP 直连、USB 网络）/ none
   String get channel => _channel;
@@ -123,17 +128,30 @@ class HidService extends ChangeNotifier {
     refreshChannel();
   }
 
+  /// 兼容旧接口 / 电脑端单值下发：只更新当前平台模式的触控板 DPI
   void setSensitivity(double value) {
-    _pointerSensitivity = value.clamp(0.3, 3.0);
+    unawaited(AppSettings.instance.setTouchpadSensitivity(value));
     notifyListeners();
   }
 
-  /// 用户开关：关掉就自动 unregister，再开自动 register。
+  /// 由 TransportService 在切到/离开蓝牙模式时调用。
+  void setBluetoothMode(bool on) {
+    if (_bluetoothMode == on) return;
+    _bluetoothMode = on;
+    if (!on) {
+      _registered = false;
+      _hostConnected = false;
+      _message = '未启用蓝牙模式';
+    }
+    notifyListeners();
+  }
+
+  /// 用户开关：关掉就自动 unregister，再开自动 register（仅蓝牙模式下生效）。
   Future<void> setEnabled(bool v) async {
     if (_enabled == v) return;
     _enabled = v;
     if (v) {
-      await register();
+      if (_bluetoothMode) await register();
     } else {
       await unregister();
     }
@@ -141,6 +159,14 @@ class HidService extends ChangeNotifier {
   }
 
   Future<void> register({bool silent = false}) async {
+    // 非蓝牙模式硬闸门：即使被其他入口调用，也绝不启动蓝牙 HID。
+    if (!_bluetoothMode) {
+      _registered = false;
+      _hostConnected = false;
+      _message = '未启用蓝牙模式';
+      notifyListeners();
+      return;
+    }
     final ok = await NativeBridge.instance.hidRegister(silent: silent);
     _registered = ok;
     _message = ok ? 'HID 已注册' : 'HID 注册失败（需先在系统蓝牙里配对电脑）';
@@ -165,8 +191,9 @@ class HidService extends ChangeNotifier {
   /// 步进均匀；返回的 Future 在下一个节拍真正发出后完成。
   Future<void> move(double dx, double dy) async {
     if (!_enabled) return;
-    _resX += dx * _pointerSensitivity;
-    _resY += dy * _pointerSensitivity;
+    final sens = AppSettings.instance.touchpadSensitivity;
+    _resX += dx * sens;
+    _resY += dy * sens;
     _scheduleFlush();
     final completer = Completer<void>();
     _moveWaiters.add(completer);
@@ -303,9 +330,31 @@ class HidService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // 当前处于按下状态的鼠标键。用来拦掉「没有按下配对的抬起」：
+  // 触控板在语音开始/屏幕旋转时会做防御性释放，之前无条件给电脑发
+  // right-up，系统/应用把孤立的右键抬起当成右键点击 → 凭空弹出右键菜单。
+  final Set<String> _buttonsDown = <String>{};
+
+  /// 当前仍按住的鼠标键（只读）。
+  Set<String> get buttonsDown => Set<String>.unmodifiable(_buttonsDown);
+
   Future<void> button(String name, bool down) async {
     if (!_enabled) return;
+    if (down) {
+      _buttonsDown.add(name);
+    } else {
+      // 从未按下（或已经抬起过）的键，直接丢弃这次抬起，不发给电脑。
+      if (!_buttonsDown.remove(name)) return;
+    }
     await NativeBridge.instance.hidButton(name, down);
+  }
+
+  /// 只释放真正按住的键（语音让路、横竖屏切换等中断场景调用）。
+  /// 不再盲目发 left/right/middle 三个抬起，避免凭空触发右键菜单。
+  Future<void> releaseHeldButtons() async {
+    for (final name in _buttonsDown.toList()) {
+      await button(name, false);
+    }
   }
 
   /// 一次完整点按（左/右/中键）；连续两次自然构成系统双击。

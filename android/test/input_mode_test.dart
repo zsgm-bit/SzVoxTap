@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:szvoxtap_app/services/app_settings.dart';
 import 'package:szvoxtap_app/services/input_mode.dart';
 
 void main() {
@@ -66,6 +68,25 @@ void main() {
     expect(controller.canSendPointer(source: InputMode.touchpad), isTrue);
   });
 
+  test('链路恢复自动恢复指针：忽略 10 秒冷却立即恢复并可再次发指针', () {
+    controller.select(InputMode.airmouse);
+    controller.pausePointer('弱网');
+    expect(controller.pointerPaused, isTrue);
+    // 手动恢复仍受冷却限制
+    expect(controller.resumePointer(), isFalse);
+    expect(controller.pointerPaused, isTrue);
+
+    // 弱网恢复走自动恢复，不受冷却限制
+    expect(controller.autoResumePointer(), isTrue);
+    expect(controller.pointerPaused, isFalse);
+    expect(controller.weakReason, isNull);
+    expect(controller.cooldownRemaining, Duration.zero);
+    expect(controller.canSendPointer(source: InputMode.airmouse), isTrue);
+
+    // 未暂停时调用自动恢复是幂等的
+    expect(controller.autoResumePointer(), isTrue);
+  });
+
   test('重复 pausePointer 不刷新冷却起点，且暂停时两种模式都发不出指针', () {
     controller.select(InputMode.airmouse);
     controller.pausePointer('弱网');
@@ -75,5 +96,29 @@ void main() {
     expect(controller.weakReason, '链路断开');
     expect(controller.canSendPointer(source: InputMode.airmouse), isFalse);
     expect(controller.canSendPointer(source: InputMode.touchpad), isFalse);
+  });
+
+  test('MAC 模式禁用飞鼠：任何入口回落到触控板，运行中切 MAC 自动退出', () async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = AppSettings.instance;
+    await settings.load();
+    await settings.setPlatformMode('mac');
+    expect(InputModeController.airMouseAllowed, isFalse);
+
+    controller.select(InputMode.airmouse);
+    expect(controller.mode, InputMode.touchpad);
+    expect(controller.canSendPointer(source: InputMode.airmouse), isFalse);
+    controller.toggleAirMouse();
+    expect(controller.mode, InputMode.touchpad);
+
+    // 飞鼠运行中切到 MAC：监听器自动收回触控板
+    await settings.setPlatformMode('win');
+    controller.select(InputMode.airmouse);
+    expect(controller.mode, InputMode.airmouse);
+    await settings.setPlatformMode('mac');
+    expect(controller.mode, InputMode.touchpad);
+
+    await settings.setPlatformMode('win');
+    expect(InputModeController.airMouseAllowed, isTrue);
   });
 }

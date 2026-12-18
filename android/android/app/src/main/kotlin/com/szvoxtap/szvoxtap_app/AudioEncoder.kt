@@ -93,15 +93,20 @@ class AudioEncoder(
     }
 
     fun stop() {
-        if (!running) {
-            return
-        }
+        val wasRunning = running
         running = false
-        thread?.join(600)
+        val worker = thread
         thread = null
+        try {
+            worker?.interrupt()
+            worker?.join(800)
+        } catch (_: InterruptedException) {
+        }
         releaseAll()
-        onEvent(mapOf("type" to "audio", "event" to "stopped"))
-        Log.i(TAG, "audio stopped")
+        if (wasRunning) {
+            onEvent(mapOf("type" to "audio", "event" to "stopped"))
+            Log.i(TAG, "audio stopped")
+        }
     }
 
     private fun releaseAll() {
@@ -137,33 +142,57 @@ class AudioEncoder(
         }
     }
 
+    private fun safeOnFrame(data: ByteArray, isOpus: Boolean) {
+        try {
+            onFrame(data, isOpus)
+        } catch (t: Throwable) {
+            // 发送侧异常（断链/权限/蓝牙 close）绝不能冒泡到采集线程导致整进程崩溃
+            Log.w(TAG, "onFrame failed: $t")
+        }
+    }
+
     private fun loop() {
         val buffer = ShortArray(FRAME_SAMPLES)
         var ptsUs = 0L
         var frames = 0
-        while (running) {
-            val recorder = record ?: break
-            val read = recorder.read(buffer, 0, FRAME_SAMPLES)
-            if (read <= 0) {
-                continue
+        try {
+            while (running) {
+                val recorder = record ?: break
+                val read = try {
+                    recorder.read(buffer, 0, FRAME_SAMPLES)
+                } catch (t: Throwable) {
+                    if (running) Log.w(TAG, "AudioRecord.read failed: $t")
+                    break
+                }
+                if (!running) break
+                if (read < 0) {
+                    Log.w(TAG, "AudioRecord.read error=$read")
+                    break
+                }
+                if (read == 0) continue
+                val pcm = pcmBytes(buffer, read)
+                if (read >= FRAME_SAMPLES) {
+                    runCatching { emitLevel(buffer, read) }
+                }
+                val encoder = codec
+                if (encoder == null) {
+                    safeOnFrame(pcm, false)
+                } else {
+                    ptsUs += read * 1_000_000L / SAMPLE_RATE
+                    encode(encoder, pcm, ptsUs)
+                }
+                frames++
+                if (frames % 250 == 0) {
+                    Log.i(TAG, "captured ${frames * FRAME_SAMPLES / SAMPLE_RATE}s")
+                }
             }
-            val pcm = pcmBytes(buffer, read)
-            if (read >= FRAME_SAMPLES) {
-                emitLevel(buffer, read)
-            }
-            val encoder = codec
-            if (encoder == null) {
-                onFrame(pcm, false)
-            } else {
-                ptsUs += read * 1_000_000L / SAMPLE_RATE
-                encode(encoder, pcm, ptsUs)
-            }
-            frames++
-            if (frames % 250 == 0) {
-                Log.i(TAG, "captured ${frames * FRAME_SAMPLES / SAMPLE_RATE}s")
-            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "audio loop stopped: $t")
+        } finally {
+            // 正常停止时把编码器里剩余的帧冲出来；释放统一由 stop() 负责，
+            // 避免在采集线程里与 AudioRecord.read 竞态。
+            runCatching { codec?.let { drain(it, flush = true) } }
         }
-        codec?.let { drain(it, flush = true) }
     }
 
     private fun pcmBytes(samples: ShortArray, count: Int): ByteArray {
@@ -214,7 +243,7 @@ class AudioEncoder(
                 buffer.position(info.offset)
                 val data = ByteArray(info.size)
                 buffer.get(data)
-                onFrame(data, true)
+                safeOnFrame(data, true)
             }
             encoder.releaseOutputBuffer(index, false)
             if (!flush && (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {

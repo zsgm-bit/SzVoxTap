@@ -7,9 +7,7 @@ import 'pages/splash_screen.dart';
 import 'services/app_config.dart';
 import 'services/app_settings.dart';
 import 'services/audio_service.dart';
-import 'services/ble_service.dart';
 import 'services/debug_log.dart';
-import 'services/hid_service.dart';
 import 'services/native_bridge.dart';
 import 'services/screen_mode.dart';
 import 'services/transport_service.dart';
@@ -34,8 +32,6 @@ void main() async {
   appVersionName = pkg.version;
   final baseVersion = "$appVersionName+${pkg.buildNumber}";
   appVersion = kBuildTag.isEmpty ? baseVersion : "$baseVersion ($kBuildTag)";
-  BleService.instance;
-  HidService.instance;
   AudioService.instance;
   AppSettings.instance.load();
   ScreenMode.attach();
@@ -107,16 +103,10 @@ class _AppShellState extends State<_AppShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     ScreenMode.reapply();
+    // 回到前台只做当前传输模式的恢复：默认网络模式走 TCP 重连；
+    // 蓝牙模式（HID 注册 / BLE 广播）由蓝牙模式的保活定时器负责，
+    // 非蓝牙模式下绝不触发任何蓝牙活动。
     TransportService.instance.ensureConnected().catchError((_) {});
-    // 回到前台时自动补齐基础服务：HID 注册 / BLE 广播 / TCP 重连。
-    // 这里用静默模式：权限未授予时不弹框，避免打断用户当前操作（如扫码相机权限）。
-    if (HidService.instance.enabled && !HidService.instance.registered) {
-      HidService.instance.register(silent: true).catchError((_) {});
-    }
-    final ble = BleService.instance;
-    if (ble.state == BleState.idle || ble.state == BleState.error) {
-      ble.startAdvertising(silent: true).catchError((_) {});
-    }
   }
 
   @override

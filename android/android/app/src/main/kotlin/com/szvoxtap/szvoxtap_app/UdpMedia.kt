@@ -1,9 +1,11 @@
 package com.szvoxtap.szvoxtap_app
 
+import android.os.Looper
 import android.util.Log
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.concurrent.Executors
 
 /**
  * UDP 媒体面：音频帧、飞鼠增量、光标回传。
@@ -34,6 +36,12 @@ class UdpMedia(
     @Volatile private var session: ByteArray = ByteArray(0)
     private var rxThread: Thread? = null
     private var beatThread: Thread? = null
+    // 主线程（Flutter 触控/传感器回调）不能直接做 socket 发送，否则会抛
+    // NetworkOnMainThreadException 被误判成 UDP 不通而回落 TCP；统一丢给
+    // 这条单线程发送队列（保序；指针帧丢一个下一帧就补上了）。
+    private val txExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "voxtap-udp-tx").apply { isDaemon = true }
+    }
     private val seqLock = Any()
     private var seq = 0
 
@@ -126,9 +134,33 @@ class UdpMedia(
         out[7] = ((frameLen shr 8) and 0xFF).toByte()
         System.arraycopy(session, 0, out, 8, 8)
         System.arraycopy(packet, 8, out, HEADER_SIZE, frameLen)
+        val targetHost = host
+        val targetPort = port
+        val onMain = try {
+            Looper.myLooper() == Looper.getMainLooper()
+        } catch (_: Throwable) {
+            false
+        }
+        if (onMain) {
+            return try {
+                txExec.execute {
+                    if (!isReady() || socket !== sock) return@execute
+                    try {
+                        sock.send(DatagramPacket(out, out.size,
+                            InetAddress.getByName(targetHost), targetPort))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "UDP 发送失败: ${e.javaClass.simpleName} / ${e.message}")
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "UDP 发送排队失败: ${e.javaClass.simpleName} / ${e.message}")
+                false
+            }
+        }
         return try {
             sock.send(DatagramPacket(out, out.size,
-                InetAddress.getByName(host), port))
+                InetAddress.getByName(targetHost), targetPort))
             true
         } catch (e: Exception) {
             Log.w(TAG, "UDP 发送失败: ${e.javaClass.simpleName} / ${e.message}")

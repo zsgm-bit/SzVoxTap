@@ -12,7 +12,8 @@ https://github.com/HZDavy/MoteDeck
   "bindings": {
     "home":  {"tap": [36], "double": [], "long": []},
     "up":    {"tap": [38], "double": [], "long": []}
-  }
+  },
+  "labels": {"home": "桌面"}
 }
 ```
 
@@ -140,12 +141,24 @@ def _empty_binding() -> dict[str, list[int]]:
     return {p: [] for p, _ in PRESSES}
 
 
+LABEL_MAX_LEN = 12
+
+
+def _clean_label(text) -> str:
+    """规整用户自定义键面名称：去掉首尾空白/换行，限制长度。"""
+    value = str(text or "")
+    value = "".join(ch for ch in value if ch >= " " and ch != "\x7f")
+    return value.strip()[:LABEL_MAX_LEN]
+
+
 class KeyMap:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or _config_path()
         self.bindings: dict[str, dict[str, list[int]]] = self._defaults()
         self.mac_side_keys: dict[str, list[dict]] = self._default_side_keys()
         self.show_mac_side_keys: bool = True
+        # 用户自定义的键面显示名称（按键 id → 名称），优先级高于按键映射自动名
+        self.labels: dict[str, str] = {}
         self.load()
 
     @staticmethod
@@ -174,6 +187,14 @@ class KeyMap:
             return
 
         version = int(data.get("version") or 1) if isinstance(data.get("version"), (int, str)) else 1
+        raw_labels = data.get("labels")
+        if isinstance(raw_labels, dict):
+            for bid, value in raw_labels.items():
+                if bid not in self.bindings:
+                    continue
+                name = _clean_label(value)
+                if name:
+                    self.labels[bid] = name
         raw = data.get("bindings") if isinstance(data.get("bindings"), dict) else None
         if raw is None:
             # v1：扁平结构 {action: [vk, ...]}
@@ -222,8 +243,12 @@ class KeyMap:
                     if action not in SIDE_KEY_ACTION_KEYS:
                         valid = False
                         break
-                    parsed.append({"enabled": bool(item.get("enabled", True)),
-                                   "action": action})
+                    slot = {"enabled": bool(item.get("enabled", True)),
+                            "action": action}
+                    label = _clean_label(item.get("label", item.get("name")))
+                    if label:
+                        slot["label"] = label
+                    parsed.append(slot)
                 if valid:
                     self.mac_side_keys[side] = parsed
 
@@ -233,6 +258,7 @@ class KeyMap:
             payload = {
                 "version": DATA_VERSION,
                 "bindings": self.bindings,
+                "labels": self.labels,
                 "macSideKeys": {
                     "visible": bool(self.show_mac_side_keys),
                     "left": self.mac_side_keys["left"],
@@ -250,7 +276,8 @@ class KeyMap:
         return [dict(slot) for slot in self.mac_side_keys.get(side, [])]
 
     def set_side_key(self, side: str, index: int, enabled: bool | None = None,
-                     action: str | None = None) -> None:
+                     action: str | None = None,
+                     label: str | None = None) -> None:
         if side not in self.mac_side_keys or not (0 <= index < 3):
             return
         slot = self.mac_side_keys[side][index]
@@ -258,6 +285,12 @@ class KeyMap:
             slot["enabled"] = bool(enabled)
         if action is not None and action in SIDE_KEY_ACTION_KEYS:
             slot["action"] = action
+        if label is not None:
+            clean = _clean_label(label)
+            if clean:
+                slot["label"] = clean
+            else:
+                slot.pop("label", None)
         self.save()
 
     def reset_side_keys(self) -> None:
@@ -289,11 +322,32 @@ class KeyMap:
         adapter = get_adapter()
         return " + ".join(adapter.vk_display(k) for k in keys)
 
+    def set_label(self, button: str, name: str) -> str:
+        """设置键面显示名称；空名称表示清除，返回最终生效的自定义名称。"""
+        if button not in self.bindings:
+            return ""
+        clean = _clean_label(name)
+        if clean:
+            self.labels[button] = clean
+        else:
+            self.labels.pop(button, None)
+        self.save()
+        return clean
+
+    def display_label(self, button: str) -> str:
+        """用户显式命名的键面名称（未设置返回空字符串）。"""
+        return self.labels.get(button, "")
+
     def custom_labels(self) -> dict[str, str]:
-        """需要显示自定义键名的按键：Cus1/Cus2 始终显示实际映射，
-        其余按键仅在单击绑定改过默认值时显示映射名（方向键左右等随之变化）。"""
+        """需要显示自定义键名的按键：用户显式命名的名称优先（所有按键均支持），
+        未命名时 Cus1/Cus2 始终显示实际映射，其余按键仅在单击绑定改过默认值
+        时显示映射名（方向键左右等随之变化）。"""
         out: dict[str, str] = {}
         for bid, _ in BUTTONS:
+            explicit = self.labels.get(bid)
+            if explicit:
+                out[bid] = explicit
+                continue
             if bid in ("fn", "voice"):
                 continue
             keys = self.keys(bid, "tap")
@@ -323,12 +377,14 @@ class KeyMap:
 
     def reset_all(self) -> None:
         self.bindings = self._defaults()
+        self.labels = {}
         self.save()
 
     def export(self) -> dict:
         return {
             "version": DATA_VERSION,
             "bindings": self.bindings,
+            "labels": self.labels,
             "macSideKeys": {
                 "visible": bool(self.show_mac_side_keys),
                 "left": self.side_keys("left"),
@@ -345,6 +401,7 @@ class KeyMap:
             self.bindings = self._defaults()
             self.mac_side_keys = self._default_side_keys()
             self.show_mac_side_keys = True
+            self.labels = {}
             self.load()
             self.save()
             return True

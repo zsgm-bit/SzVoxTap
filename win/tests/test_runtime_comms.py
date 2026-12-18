@@ -65,3 +65,44 @@ def test_text_packet_uses_inject_mode():
     rt.inject_mode = "paste"
     rt._on_packet(pack(PacketType.TEXT, 2, b"abc"))
     assert adapter.calls[-1] == ("text", "abc", "paste")
+
+
+def _btn(name: str, down: bool, seq: int):
+    return pack(PacketType.INPUT, seq,
+                json.dumps({"k": "button", "b": name, "d": down}).encode())
+
+
+def test_stray_button_up_is_dropped():
+    """孤立的抬键（无按下配对）不能注入。
+
+    回归：手机端语音开关/屏幕旋转时防御性释放，曾无条件发 right-up，
+    Windows 应用（Notepad3）把 WM_RBUTTONUP 当成右键点击弹出菜单。
+    """
+    adapter = _FakeAdapter()
+    rt = ServerRuntime(adapter=adapter)
+    for seq, name in enumerate(("right", "left", "middle"), start=1):
+        rt._on_packet(_btn(name, False, seq), "dev9")
+    assert adapter.calls == []
+
+
+def test_paired_button_down_up_is_injected_once():
+    adapter = _FakeAdapter()
+    rt = ServerRuntime(adapter=adapter)
+    rt._on_packet(_btn("right", True, 1), "dev9")
+    rt._on_packet(_btn("right", False, 2), "dev9")
+    rt._on_packet(_btn("right", False, 3), "dev9")  # 重复抬起：丢弃
+    assert adapter.calls == [("button", "right", True),
+                             ("button", "right", False)]
+
+
+def test_release_all_buttons_on_disconnect_and_reset():
+    adapter = _FakeAdapter()
+    rt = ServerRuntime(adapter=adapter)
+    rt._on_packet(_btn("left", True, 1), "dev9")
+    rt._release_all_buttons()
+    assert adapter.calls == [("button", "left", True),
+                             ("button", "left", False)]
+    # 清空后，再来一次孤立的抬起也要丢弃
+    adapter.calls.clear()
+    rt._on_packet(_btn("left", False, 2), "dev9")
+    assert adapter.calls == []

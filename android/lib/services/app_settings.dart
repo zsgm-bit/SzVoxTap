@@ -18,6 +18,10 @@ class AppSettings extends ChangeNotifier {
   static const _kThreeFinger = 'gesture.threeFingerClick';
   static const _kLongPressAction = 'gesture.longPressAction';
   static const _kAirSensitivity = 'air.sensitivity';
+  static const _kAirDpiWin = 'air.dpiWin';
+  static const _kAirDpiMac = 'air.dpiMac';
+  static const _kTouchpadDpiWin = 'touchpad.dpiWin';
+  static const _kTouchpadDpiMac = 'touchpad.dpiMac';
   static const _kAirSmoothing = 'air.smoothing';
   static const _kAirInvertY = 'air.invertY';
   static const _kAirArrowColor = 'air.arrowColor';
@@ -224,10 +228,41 @@ class AppSettings extends ChangeNotifier {
   String _longPressAction = 'lookup';
   String get longPressAction => _longPressAction;
 
+  // ---------------------------------------------------------------- DPI
+  /// DPI 档位范围：100 ~ 1000，步进 50；实际倍率 = DPI / 200（1000 DPI = 5.0x，
+  /// 与旧版飞鼠灵敏度 1.0~5.0x 对应，旧配置可无损迁移）。
+  static const int dpiMin = 100;
+  static const int dpiMax = 1000;
+  static const int dpiStep = 50;
+  static const double dpiPerX = 200.0;
+
+  static int _normDpi(num value) {
+    final n = (value / dpiStep).round() * dpiStep;
+    return n.clamp(dpiMin, dpiMax);
+  }
+
+  /// 触控板与飞鼠使用不同的 DPI，且 WIN / MAC 模式也各自独立保存。
+  int _touchpadDpiWin = 500;
+  int _touchpadDpiMac = 400;
+  int _airDpiWin = 500;
+  int _airDpiMac = 450;
+
+  int get touchpadDpiWin => _touchpadDpiWin;
+  int get touchpadDpiMac => _touchpadDpiMac;
+  int get airDpiWin => _airDpiWin;
+  int get airDpiMac => _airDpiMac;
+
+  /// 当前平台模式下生效的触控板 / 飞鼠 DPI
+  int get touchpadDpi =>
+      platformMode == 'mac' ? _touchpadDpiMac : _touchpadDpiWin;
+  int get airDpi => platformMode == 'mac' ? _airDpiMac : _airDpiWin;
+
+  /// 当前平台模式下触控板的灵敏度倍率（兼容旧接口）
+  double get touchpadSensitivity => touchpadDpi / dpiPerX;
+
   // ---------------------------------------------------------------- 飞鼠
-  /// 陀螺仪灵敏度（1.0 ~ 6.0，越大光标跑得越快）
-  double _airSensitivity = 2.6;
-  double get airSensitivity => _airSensitivity;
+  /// 当前平台模式下飞鼠的灵敏度倍率（兼容旧接口）
+  double get airSensitivity => airDpi / dpiPerX;
 
   /// 平滑系数（0 = 完全跟手，0.9 = 很顺但略滞后）
   double _airSmoothing = 0.55;
@@ -364,7 +399,21 @@ class AppSettings extends ChangeNotifier {
           (sp.getDouble(_kMacCapsuleOpacity) ?? 0.85).clamp(0.15, 1.0);
       _leftSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'left');
       _rightSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'right');
-      _airSensitivity = (sp.getDouble(_kAirSensitivity) ?? 2.6).clamp(1.0, 5.0);
+      _touchpadDpiWin = _normDpi(sp.getInt(_kTouchpadDpiWin) ?? 500);
+      _touchpadDpiMac = _normDpi(sp.getInt(_kTouchpadDpiMac) ?? 400);
+      final hasAirWin = sp.containsKey(_kAirDpiWin);
+      final hasAirMac = sp.containsKey(_kAirDpiMac);
+      _airDpiWin = _normDpi(sp.getInt(_kAirDpiWin) ?? 500);
+      _airDpiMac = _normDpi(sp.getInt(_kAirDpiMac) ?? 450);
+      if (!hasAirWin && !hasAirMac) {
+        // 旧版本只有单一 air.sensitivity：迁移到当前两个模式，避免老用户手感丢失
+        final legacyAir = sp.getDouble(_kAirSensitivity);
+        if (legacyAir != null) {
+          final dpi = _normDpi(legacyAir * dpiPerX);
+          _airDpiWin = dpi;
+          _airDpiMac = dpi;
+        }
+      }
       _airSmoothing = (sp.getDouble(_kAirSmoothing) ?? 0.55).clamp(0.0, 0.8);
       _airInvertY = sp.getBool(_kAirInvertY) ?? false;
       _airArrowColor = sp.getInt(_kAirArrowColor) ?? 0xFF26B36B;
@@ -432,14 +481,54 @@ class AppSettings extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> setAirSensitivity(double v) async {
-    // 1~5x：6x 时手腕 1° 就甩半个屏幕，微操不可控，上限压到 5
-    _airSensitivity = v.clamp(1.0, 5.0);
+  Future<void> setTouchpadDpiWin(int v) async {
+    final next = _normDpi(v);
+    if (next == _touchpadDpiWin) return;
+    _touchpadDpiWin = next;
     notifyListeners();
-    try {
-      final sp = await SharedPreferences.getInstance();
-      await sp.setDouble(_kAirSensitivity, _airSensitivity);
-    } catch (_) {}
+    await _persist(_kTouchpadDpiWin, next);
+  }
+
+  Future<void> setTouchpadDpiMac(int v) async {
+    final next = _normDpi(v);
+    if (next == _touchpadDpiMac) return;
+    _touchpadDpiMac = next;
+    notifyListeners();
+    await _persist(_kTouchpadDpiMac, next);
+  }
+
+  Future<void> setAirDpiWin(int v) async {
+    final next = _normDpi(v);
+    if (next == _airDpiWin) return;
+    _airDpiWin = next;
+    notifyListeners();
+    await _persist(_kAirDpiWin, next);
+  }
+
+  Future<void> setAirDpiMac(int v) async {
+    final next = _normDpi(v);
+    if (next == _airDpiMac) return;
+    _airDpiMac = next;
+    notifyListeners();
+    await _persist(_kAirDpiMac, next);
+  }
+
+  /// 只修改当前平台模式对应的触控板 DPI
+  Future<void> setTouchpadDpi(int v) => platformMode == 'mac'
+      ? setTouchpadDpiMac(v)
+      : setTouchpadDpiWin(v);
+
+  /// 只修改当前平台模式对应的飞鼠 DPI
+  Future<void> setAirDpi(int v) =>
+      platformMode == 'mac' ? setAirDpiMac(v) : setAirDpiWin(v);
+
+  /// 旧接口：按倍率设置当前平台模式的触控板灵敏度
+  Future<void> setTouchpadSensitivity(double v) =>
+      setTouchpadDpi((v * dpiPerX).round());
+
+  Future<void> setAirSensitivity(double v) async {
+    // 旧接口/电脑端单值下发：只作用于当前平台模式，另一模式保持自己的 DPI
+    await setAirDpi((v * dpiPerX).round());
   }
 
   Future<void> setAirSmoothing(double v) async {
@@ -653,9 +742,11 @@ class AppSettings extends ChangeNotifier {
       if (item is! Map) return null;
       final action = item['action']?.toString() ?? '';
       if (!sideKeyActions.any((e) => e.$1 == action)) return null;
+      final rawLabel = (item['label'] ?? item['name'] ?? '').toString().trim();
       out.add(SideKeySlot(
         enabled: item['enabled'] != false,
         action: action,
+        label: rawLabel.length > 12 ? rawLabel.substring(0, 12) : rawLabel,
       ));
     }
     return out;
@@ -696,7 +787,9 @@ class AppSettings extends ChangeNotifier {
   bool _sameSideKeys(List<SideKeySlot> a, List<SideKeySlot> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].enabled != b[i].enabled || a[i].action != b[i].action) {
+      if (a[i].enabled != b[i].enabled ||
+          a[i].action != b[i].action ||
+          a[i].label != b[i].label) {
         return false;
       }
     }
@@ -712,7 +805,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> setSideKey(String side, int index,
-      {bool? enabled, String? action}) async {
+      {bool? enabled, String? action, String? label}) async {
     if (index < 0 || index >= 3) return;
     if (side != 'left' && side != 'right') return;
     final list = List<SideKeySlot>.from(
@@ -724,7 +817,12 @@ class AppSettings extends ChangeNotifier {
       if (!sideKeyActions.any((e) => e.$1 == action)) return;
       next = next.copyWith(action: action);
     }
-    if (next.enabled == cur.enabled && next.action == cur.action) return;
+    if (label != null) next = next.copyWith(label: label.trim());
+    if (next.enabled == cur.enabled &&
+        next.action == cur.action &&
+        next.label == cur.label) {
+      return;
+    }
     list[index] = next;
     if (side == 'left') {
       _leftSideKeys = list;
@@ -819,6 +917,23 @@ class AppSettings extends ChangeNotifier {
           ? 'mac'
           : 'win');
     }
+    final touchGroup = cfg['touchpad'];
+    final touchMap = touchGroup is Map ? touchGroup : null;
+    final tpWin = asNum(pickIn(touchMap, ['dpiWin', 'touchpadDpiWin']) ??
+        pick(['touchpadDpiWin', 'touchpad_dpi_win', 'dpiWin']));
+    final tpMac = asNum(pickIn(touchMap, ['dpiMac', 'touchpadDpiMac']) ??
+        pick(['touchpadDpiMac', 'touchpad_dpi_mac', 'dpiMac']));
+    if (tpWin != null) await setTouchpadDpiWin(tpWin.round());
+    if (tpMac != null) await setTouchpadDpiMac(tpMac.round());
+    if (tpWin == null && tpMac == null) {
+      final tpSens = asNum(pickIn(touchMap, ['sensitivity'])) ??
+          asNum(pickIn(cfg, [
+            'touchpadSensitivity',
+            'touchpad_sensitivity',
+            'sensitivity',
+          ]));
+      if (tpSens != null) await setTouchpadSensitivity(tpSens.toDouble());
+    }
     await numField(['scrollSpeed', 'scroll_speed'], setScrollSpeed);
     await boolField(
         ['multiFingerGestures', 'multiFinger', 'multi_finger'],
@@ -898,11 +1013,19 @@ class AppSettings extends ChangeNotifier {
     }
 
     // ---- 飞鼠参数 ----
-    final air = pick(['airmouse', 'airMouse', 'air']);
+    final airGroup = pick(['airmouse', 'airMouse', 'air']);
+    final air = airGroup is Map ? airGroup : null;
     dynamic airPick(List<String> names) =>
-        pickIn(air is Map ? air : null, names) ?? pick(names);
-    final airSens = asNum(airPick(['airSensitivity', 'air_sensitivity', 'sensitivity']));
-    if (airSens != null) await setAirSensitivity(airSens.toDouble());
+        pickIn(air, names) ?? pick(names);
+    final airWin = asNum(airPick(['airDpiWin', 'air_dpi_win', 'dpiWin']));
+    final airMac = asNum(airPick(['airDpiMac', 'air_dpi_mac', 'dpiMac']));
+    if (airWin != null) await setAirDpiWin(airWin.round());
+    if (airMac != null) await setAirDpiMac(airMac.round());
+    if (airWin == null && airMac == null) {
+      final airSens = asNum(
+          airPick(['airSensitivity', 'air_sensitivity', 'sensitivity']));
+      if (airSens != null) await setAirSensitivity(airSens.toDouble());
+    }
     final airSmooth = asNum(airPick(['airSmoothing', 'air_smoothing', 'smoothing']));
     if (airSmooth != null) await setAirSmoothing(airSmooth.toDouble());
     final invert = asBool(airPick(['airInvertY', 'air_invert_y', 'invertY']));
@@ -919,15 +1042,25 @@ class AppSettings extends ChangeNotifier {
 }
 
 class SideKeySlot {
-  const SideKeySlot({required this.enabled, required this.action});
+  const SideKeySlot({
+    required this.enabled,
+    required this.action,
+    this.label = '',
+  });
 
   final bool enabled;
   final String action;
 
-  SideKeySlot copyWith({bool? enabled, String? action}) => SideKeySlot(
+  /// 侧键自定义名称（空字符串表示沿用动作默认名 / 按键自定义名）。
+  final String label;
+
+  SideKeySlot copyWith({bool? enabled, String? action, String? label}) =>
+      SideKeySlot(
         enabled: enabled ?? this.enabled,
         action: action ?? this.action,
+        label: label ?? this.label,
       );
 
-  Map<String, Object> toJson() => {'enabled': enabled, 'action': action};
+  Map<String, Object> toJson() =>
+      {'enabled': enabled, 'action': action, 'label': label};
 }

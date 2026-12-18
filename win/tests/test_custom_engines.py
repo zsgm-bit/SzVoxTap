@@ -388,3 +388,95 @@ def test_create_engine_builtin_overrides_upstream_constants(tmp_path, monkeypatc
     assert api_mod.WS_URL == "wss://custom.test/ws"
     assert api_mod.APP_ID == "999"
     assert api_mod.APP_KEY == "NEWKEY"
+
+
+def test_builtin_cloud_overrides_all_other_engines_and_alias(tmp_path, monkeypatch):
+    import types
+    from voxtap_win import asr
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(asr, "upstream_available", lambda: True)
+    monkeypatch.setattr(asr, "ensure_upstream", lambda: None)
+    monkeypatch.setattr(asr, "_logger", None)
+    common_mod = types.ModuleType("api_common")
+    common_mod.logger = None
+    monkeypatch.setitem(sys.modules, "api_common", common_mod)
+
+    def _module(name, cls_name, attrs):
+        mod = types.ModuleType(name)
+
+        class _Engine:
+            pass
+
+        _Engine.__name__ = cls_name
+        setattr(mod, cls_name, _Engine)
+        for key, value in attrs.items():
+            setattr(mod, key, value)
+        monkeypatch.setitem(sys.modules, name, mod)
+        return mod, _Engine
+
+    # 微信：HOST ← 服务地址、SIGN_KEY ← AppKey
+    engine_config.save_builtin_config("wetype", {
+        "url": "wss://wx.example.test/ws", "app_key": "WXKEY"})
+    wetype, wechat_cls = _module("api_wetype", "WeChatEngine", {
+        "HOST": "old.host", "SIGN_KEY": "old-key"})
+    assert isinstance(asr.create_engine("wetype"), wechat_cls)
+    assert wetype.HOST == "wx.example.test"
+    assert wetype.SIGN_KEY == "WXKEY"
+    engine_config.reset_builtin_config("wetype")
+    asr.create_engine("wetype")
+    assert wetype.HOST == "old.host" and wetype.SIGN_KEY == "old-key"
+
+    # 百度：HOST / BASE ← 服务地址拆出的主机与路径
+    engine_config.save_builtin_config("baidu", {
+        "url": "https://bd.example.test/custom/v2"})
+    baidu, baidu_cls = _module("api_baidu", "BaiduEngine", {
+        "HOST": "old.bd", "BASE": "/v2"})
+    assert isinstance(asr.create_engine("baidu"), baidu_cls)
+    assert baidu.HOST == "bd.example.test"
+    assert baidu.BASE == "/custom/v2"
+
+    # 讯飞：HOST/PATH/APPID/API_KEY/API_SECRET
+    engine_config.save_builtin_config("ifly", {
+        "url": "wss://xf.example.test/iat/v2",
+        "app_id": "APP1", "app_key": "KEY1", "token": "SEC1"})
+    ifly, ifly_cls = _module("api_ifly", "IflyEngine", {
+        "HOST": "old.xf", "PATH": "/v2/iat", "APPID": "100IME",
+        "API_KEY": "old-key", "API_SECRET": "old-secret"})
+    assert isinstance(asr.create_engine("ifly"), ifly_cls)
+    assert ifly.HOST == "xf.example.test"
+    assert ifly.PATH == "/iat/v2"
+    assert ifly.APPID == "APP1"
+    assert ifly.API_KEY == "KEY1"
+    assert ifly.API_SECRET == "SEC1"
+
+    # 千问：官方地址写死，无覆盖项，不能因保存的无效字段报错
+    engine_config.save_builtin_config("qwen", {
+        "url": "wss://ignored.test", "app_key": "ignored"})
+    qwen, qwen_cls = _module("api_qwen", "QwenEngine", {"HOST": "fixed"})
+    assert isinstance(asr.create_engine("qwen"), qwen_cls)
+    assert qwen.HOST == "fixed"
+
+    # doubao_sdk 现为真实的本地 SDK 引擎，不再归一到云端 doubao_api
+    assert asr.normalize_engine_name("doubao_sdk") == "doubao_sdk"
+    assert asr.ENGINE_SPECS["doubao_sdk"] == ("voice_ime", "AsrEngine")
+    voice_mod, sdk_cls = _module("voice_ime", "AsrEngine", {"AsrEngine": None})
+    voice_mod.AsrEngine = sdk_cls
+    assert isinstance(asr.create_engine("doubao_sdk"), sdk_cls)
+
+
+def test_builtin_cloud_validation_allows_blank_optional_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    for name in ("wetype", "baidu", "ifly", "qwen"):
+        cfg = engine_config.normalize_builtin_config(name, None)
+        assert engine_config.validate_builtin_config(cfg) == ""
+        ok, msg = engine_config.test_builtin_config(cfg)
+        assert ok is True and "仅字段校验" in msg
+    bad = engine_config.normalize_builtin_config("wetype", {
+        "url": "ftp://bad.example"})
+    assert "ws://" in engine_config.validate_builtin_config(bad)
+    # doubao_sdk 现为真实内置引擎，无用户可配字段（全置灰）
+    assert "doubao_sdk" in engine_config.BUILTIN_DEFAULTS
+    assert engine_config.BUILTIN_CLOUD_FIELDS["doubao_sdk"] == set()
+    sdk_cfg = engine_config.normalize_builtin_config("doubao_sdk", None)
+    assert engine_config.validate_builtin_config(sdk_cfg) == ""

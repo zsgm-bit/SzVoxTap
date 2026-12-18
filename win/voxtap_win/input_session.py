@@ -26,6 +26,9 @@ class LinkQuality(str, Enum):
     GOOD = "good"
     WEAK = "weak"
     SEVERE = "severe"
+    # 恢复确认中：指标已正常但须连续确认后才允许切回 good。
+    # 与手机端 link_quality.dart 的 recovering 对齐——禁止橙/红直接跳灰。
+    RECOVERING = "recovering"
 
 
 def _parse_mode(value) -> InputMode:
@@ -43,7 +46,9 @@ def _parse_quality(value) -> LinkQuality:
         return value
     text = str(value or "").strip().lower()
     aliases = {"bad": LinkQuality.SEVERE, "poor": LinkQuality.WEAK,
-               "ok": LinkQuality.GOOD, "fine": LinkQuality.GOOD}
+               "ok": LinkQuality.GOOD, "fine": LinkQuality.GOOD,
+               "recovering": LinkQuality.RECOVERING,
+               "恢复中": LinkQuality.RECOVERING}
     if text in aliases:
         return aliases[text]
     try:
@@ -65,6 +70,14 @@ class InputSession:
         self.pause_reason = ""
         self.resume_cooldown_until = 0.0
         self.last_seen = 0.0
+        # 分层 Tooltip 用的链路指标（手机上报，仅展示不参与判定）
+        self.rtt_ms = 0
+        self.jitter_ms = 0
+        self.loss_pct = 0
+        self.recover_progress = 0.0
+        self.recover_text = ""
+        self.profile = "meeting"
+        self.released: list[str] = []
         self.stats = {"seen": 0, "accepted": 0, "rejected": 0,
                       "duplicate": 0, "late": 0, "resync": 0}
         self.last_reject_reason = ""
@@ -231,4 +244,12 @@ class InputSession:
             "pointer_paused": self.pointer_paused,
             "late": self.stats["late"],
             "resync": self.stats["resync"],
+            # 分层 Tooltip 指标（仅展示）
+            "rtt": self.rtt_ms,
+            "jitter": self.jitter_ms,
+            "loss": self.loss_pct,
+            "recover_progress": round(self.recover_progress, 2),
+            "recover_text": self.recover_text,
+            "profile": self.profile,
+            "released": list(self.released),
         }

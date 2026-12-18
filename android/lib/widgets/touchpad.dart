@@ -9,10 +9,10 @@ import '../services/cursor_link.dart';
 import '../services/haptic_service.dart';
 import '../services/hid_service.dart';
 import '../services/input_mode.dart';
-import '../services/link_quality.dart';
 import '../services/touchpad_gesture.dart';
 import '../services/transport_service.dart';
 import 'mouse_buttons.dart';
+import 'touch_trail.dart';
 
 /// 触控板：
 ///
@@ -46,7 +46,8 @@ class Touchpad extends StatefulWidget {
   State<Touchpad> createState() => _TouchpadState();
 }
 
-class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
+class _TouchpadState extends State<Touchpad>
+    with WidgetsBindingObserver
     implements TouchpadGestureSink {
   late final TouchpadGestureEngine _engine;
 
@@ -67,45 +68,36 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
   /// 双击回中的两次按下最大间隔（毫秒）
   static const _doubleGapMs = 300;
 
-  /// 移动轨迹：24ms 节流采样，淡蓝点由大变小、渐隐后自动移除。
-  /// 是否显示由设置页「显示轨迹」开关控制。
-  final List<_Trail> _trails = <_Trail>[];
-  int _trailSeq = 0;
-  DateTime _lastTrailAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  void _addTrail(Offset pos) {
-    if (!AppSettings.instance.showTrail) return;
-    final now = DateTime.now();
-    if (now.difference(_lastTrailAt).inMilliseconds < 24) return;
-    _lastTrailAt = now;
-    final id = ++_trailSeq;
-    setState(() => _trails.add(_Trail(id: id, pos: pos)));
-  }
-
-  void _onSettingsChanged() {
-    if (!AppSettings.instance.showTrail && _trails.isNotEmpty) {
-      setState(() => _trails.clear());
-    }
-  }
-
   /// 是否处于飞鼠模式：唯一真源是 InputModeController，不看 AirMouse.active。
-  bool get _airMode =>
-      InputModeController.instance.mode == InputMode.airmouse;
+  bool get _airMode => InputModeController.instance.mode == InputMode.airmouse;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    AppSettings.instance.addListener(_onSettingsChanged);
     _engine = TouchpadGestureEngine(sink: this);
+    _voiceWasActive = AudioService.instance.active;
+    AudioService.instance.addListener(_onVoiceState);
   }
 
   @override
   void dispose() {
-    AppSettings.instance.removeListener(_onSettingsChanged);
+    AudioService.instance.removeListener(_onVoiceState);
     WidgetsBinding.instance.removeObserver(this);
     _engine.dispose();
     super.dispose();
+  }
+
+  /// 语音会话（按住说话 / 常开）期间触控板让路：
+  /// 说话时贴在触控板上的手掌/余指不能再触发长按右键、点击或移动，
+  /// 否则光标会被抢走、目标窗口失去焦点，识别结果粘贴不进去。
+  bool _voiceWasActive = false;
+
+  void _onVoiceState() {
+    final active = AudioService.instance.active;
+    if (active == _voiceWasActive) return;
+    _voiceWasActive = active;
+    if (active) _abortActiveInput();
   }
 
   /// 横竖屏翻转 / 窗口尺寸变化：取消未完成手势并释放可能按住的鼠标键，
@@ -127,20 +119,17 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
     _airSuppressed = false;
     _airTravel = 0;
     _lastAirUp = null;
-    if (_trails.isNotEmpty) {
-      setState(() => _trails.clear());
-    }
-    // 防御性释放三个鼠标键：旋转瞬间若恰好按住某键，不让电脑端卡键。
-    unawaited(HidService.instance.button('left', false));
-    unawaited(HidService.instance.button('right', false));
-    unawaited(HidService.instance.button('middle', false));
+    // 只释放真正按住的键。这里以前无条件发 left/right/middle 三个「抬起」，
+    // 电脑端把孤立的 right-up 当成右键点击 —— 一按语音键就弹出右键菜单。
+    unawaited(HidService.instance.releaseHeldButtons());
   }
 
   // ------------------------------------------------------------ 手势输出
   @override
   void moveBy(double dx, double dy) {
     if (!InputModeController.instance.canSendPointer(
-        source: InputMode.touchpad)) {
+      source: InputMode.touchpad,
+    )) {
       return;
     }
     unawaited(HidService.instance.move(dx, dy));
@@ -149,7 +138,8 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
   @override
   void scrollBy(double dx, double dy) {
     if (!InputModeController.instance.canSendPointer(
-        source: InputMode.touchpad)) {
+      source: InputMode.touchpad,
+    )) {
       return;
     }
     unawaited(HidService.instance.scroll(dx, dy));
@@ -171,10 +161,12 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
 
   @override
   void gesture(String action) {
-    unawaited(HidService.instance.gesture(
-      action,
-      mode: AppSettings.instance.platformMode,
-    ));
+    unawaited(
+      HidService.instance.gesture(
+        action,
+        mode: AppSettings.instance.platformMode,
+      ),
+    );
   }
 
   @override
@@ -230,12 +222,13 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
         TransportService.instance,
       ]),
       builder: (context, _) {
-        // 触控区域不再做蓝色高亮反馈；长按移动的轨迹由「显示轨迹」开关控制。
+        // 触控区域常态不做高亮；飞鼠操控区按下时只在操控区内部显示
+        // 蓝底描边高亮，不涉及标题行与下方左/中/右三键条。
         final fullscreen = widget.fullscreen;
         final held = AirMouse.instance.armed;
-        final showTrail = AppSettings.instance.showTrail;
-        final hintColor =
-            held ? Colors.white : const Color(0xFF6E7686);
+        final pressed = _airMode && (_airDown || held);
+        final hintColor = held ? Colors.white : const Color(0xFF6E7686);
+        final titleColor = held ? Colors.white : const Color(0xFF6E7686);
         final showMouseBar = widget.showMouseButtons && !fullscreen;
         final radius = fullscreen ? 0.0 : 16.0;
         return Container(
@@ -256,272 +249,286 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       _engine.setCanvas(constraints.biggest);
-                      return Stack(
-                        children: [
-                          Positioned.fill(
-                            child: Listener(
-                              behavior: HitTestBehavior.opaque,
-                              onPointerDown: (evt) {
-                                // 飞鼠开启 → 本区域是「飞鼠操控区」，与触控板
-                                // 手势互斥：按住 = 指针移动（armed），松手 = 锁定。
-                                if (_airMode) {
-                                  if (_pos.isEmpty) {
-                                    final now = DateTime.now();
-                                    _pos[evt.pointer] = evt.localPosition;
-                                    _airDown = true;
-                                    _airDownAt = now;
-                                    _airTravel = 0;
-                                    _airArmed = false;
-                                    final lastUp = _lastAirUp;
-                                    final gap = lastUp == null
-                                        ? 1 << 30
-                                        : now.difference(lastUp).inMilliseconds;
-                                    _airSuppressed = lastUp != null &&
-                                        gap <= _doubleGapMs;
-                                    if (_airSuppressed) {
-                                      _lastAirUp = null;
+                      // 触控轨迹层（星光 / 刀光）：外包触控区 Stack，不拦截原有手势
+                      return TouchTrailOverlay(
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: Listener(
+                                behavior: HitTestBehavior.opaque,
+                                onPointerDown: (evt) {
+                                  // 语音会话期间触控板整体让路，避免手掌/余指
+                                  // 在说话时点出右键、移动光标或抢走目标焦点。
+                                  if (AudioService.instance.active) return;
+                                  // 飞鼠开启 → 本区域是「飞鼠操控区」，与触控板
+                                  // 手势互斥：按住 = 指针移动（armed），松手 = 锁定。
+                                  if (_airMode) {
+                                    if (_pos.isEmpty) {
+                                      final now = DateTime.now();
+                                      final lastUp = _lastAirUp;
+                                      final gap = lastUp == null
+                                          ? 1 << 30
+                                          : now
+                                                .difference(lastUp)
+                                                .inMilliseconds;
+                                      final suppressed =
+                                          lastUp != null && gap <= _doubleGapMs;
+                                      _pos[evt.pointer] = evt.localPosition;
+                                      _airDownAt = now;
+                                      _airTravel = 0;
+                                      if (suppressed) _lastAirUp = null;
+                                      setState(() {
+                                        _airDown = true;
+                                        _airArmed = false;
+                                        _airSuppressed = suppressed;
+                                      });
+                                      // 大按钮按下反馈：立即震动，按住变蓝、松手回落
                                       unawaited(
-                                          HapticService.instance.feedback());
-                                      unawaited(
-                                          CursorLink.instance.recenter());
+                                        HapticService.instance.feedback(),
+                                      );
+                                      if (suppressed) {
+                                        unawaited(
+                                          CursorLink.instance.recenter(),
+                                        );
+                                      }
                                     }
-                                  }
-                                  return;
-                                }
-                                _engine.config = _gestureConfig();
-                                _engine.onDown(
-                                  evt.pointer,
-                                  evt.localPosition,
-                                  pressure: evt.pressure,
-                                  radius: evt.radiusMajor,
-                                );
-                              },
-                              onPointerMove: (evt) {
-                                if (_airMode || _airDown) {
-                                  final prev = _pos[evt.pointer];
-                                  if (prev == null) return;
-                                  final d = evt.localPosition - prev;
-                                  _pos[evt.pointer] = evt.localPosition;
-                                  if (!_airDown || _airArmed || _airSuppressed) {
                                     return;
                                   }
-                                  final downAt = _airDownAt;
-                                  if (downAt == null) return;
-                                  _airTravel += d.distance;
-                                  final heldMs = DateTime.now()
-                                      .difference(downAt)
-                                      .inMilliseconds;
-                                  if (heldMs > _armDelayMs ||
-                                      _airTravel > _armMovePx) {
-                                    _airArmed = true;
-                                    unawaited(
-                                        HapticService.instance.feedback());
-                                    AirMouse.instance.arm();
+                                  _engine.config = _gestureConfig();
+                                  _engine.onDown(
+                                    evt.pointer,
+                                    evt.localPosition,
+                                    pressure: evt.pressure,
+                                    radius: evt.radiusMajor,
+                                  );
+                                },
+                                onPointerMove: (evt) {
+                                  if (AudioService.instance.active) return;
+                                  if (_airMode || _airDown) {
+                                    final prev = _pos[evt.pointer];
+                                    if (prev == null) return;
+                                    final d = evt.localPosition - prev;
+                                    _pos[evt.pointer] = evt.localPosition;
+                                    if (!_airDown ||
+                                        _airArmed ||
+                                        _airSuppressed) {
+                                      return;
+                                    }
+                                    final downAt = _airDownAt;
+                                    if (downAt == null) return;
+                                    _airTravel += d.distance;
+                                    final heldMs = DateTime.now()
+                                        .difference(downAt)
+                                        .inMilliseconds;
+                                    if (heldMs > _armDelayMs ||
+                                        _airTravel > _armMovePx) {
+                                      setState(() => _airArmed = true);
+                                      unawaited(
+                                        HapticService.instance.feedback(),
+                                      );
+                                      AirMouse.instance.arm();
+                                    }
+                                    return;
                                   }
-                                  return;
-                                }
-                                _engine.config = _gestureConfig();
-                                final tracked = _engine.onMove(
-                                  evt.pointer,
-                                  evt.localPosition,
-                                  pressure: evt.pressure,
-                                );
-                                if (tracked && _engine.activePointers == 1) {
-                                  _addTrail(evt.localPosition);
-                                }
-                              },
-                              onPointerUp: (evt) {
-                                if (_airDown) {
-                                  _pos.remove(evt.pointer);
-                                  final wasShort = !_airArmed &&
-                                      !_airSuppressed &&
-                                      _airTravel <= _armMovePx;
-                                  if (_airArmed) AirMouse.instance.disarm();
-                                  if (wasShort) _lastAirUp = DateTime.now();
-                                  _airDown = _airArmed = _airSuppressed = false;
-                                  return;
-                                }
-                                if (_airMode) {
-                                  _pos.remove(evt.pointer);
-                                  return;
-                                }
-                                _engine.config = _gestureConfig();
-                                _engine.onUp(evt.pointer);
-                              },
-                              onPointerCancel: (evt) {
-                                if (_airDown) {
-                                  _pos.remove(evt.pointer);
-                                  if (_airArmed) AirMouse.instance.disarm();
-                                  _airDown =
-                                      _airArmed = _airSuppressed = false;
-                                  return;
-                                }
-                                if (_airMode) {
-                                  _pos.remove(evt.pointer);
-                                  return;
-                                }
-                                _engine.onCancel(evt.pointer);
-                              },
-                              child: Stack(
-                                children: [
-                                  // 顶部状态文字（绿点已移除：状态由文字与边框表达）；
-                                  // MAC 全屏触控板不显示标题行。
-                                  if (!fullscreen)
+                                  _engine.config = _gestureConfig();
+                                  _engine.onMove(
+                                    evt.pointer,
+                                    evt.localPosition,
+                                    pressure: evt.pressure,
+                                  );
+                                },
+                                onPointerUp: (evt) {
+                                  if (AudioService.instance.active) return;
+                                  if (_airDown) {
+                                    _pos.remove(evt.pointer);
+                                    final wasShort =
+                                        !_airArmed &&
+                                        !_airSuppressed &&
+                                        _airTravel <= _armMovePx;
+                                    if (_airArmed) AirMouse.instance.disarm();
+                                    if (wasShort) _lastAirUp = DateTime.now();
+                                    if (mounted) {
+                                      setState(() {
+                                        _airDown = _airArmed = _airSuppressed =
+                                            false;
+                                      });
+                                    } else {
+                                      _airDown = _airArmed = _airSuppressed =
+                                          false;
+                                    }
+                                    return;
+                                  }
+                                  if (_airMode) {
+                                    _pos.remove(evt.pointer);
+                                    return;
+                                  }
+                                  _engine.config = _gestureConfig();
+                                  _engine.onUp(evt.pointer);
+                                },
+                                onPointerCancel: (evt) {
+                                  if (_airDown) {
+                                    _pos.remove(evt.pointer);
+                                    if (_airArmed) AirMouse.instance.disarm();
+                                    if (mounted) {
+                                      setState(() {
+                                        _airDown = _airArmed = _airSuppressed =
+                                            false;
+                                      });
+                                    } else {
+                                      _airDown = _airArmed = _airSuppressed =
+                                          false;
+                                    }
+                                    return;
+                                  }
+                                  if (_airMode) {
+                                    _pos.remove(evt.pointer);
+                                    return;
+                                  }
+                                  _engine.onCancel(evt.pointer);
+                                },
+                                child: Stack(
+                                  children: [
+                                    // 飞鼠按压高亮：只画在操控区内部，避开顶部标题行
+                                    // 与卡片下方的左/中/右三键条。
                                     Positioned(
-                                    left: 16,
-                                    top: 14,
-                                    child: Row(
-                                      children: [
-                                        RichText(
-                                          text: TextSpan(
-                                            children: [
-                                              TextSpan(
-                                                text: _airMode
-                                                    ? '飞鼠'
-                                                    : '触控',
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: hid.enabled
-                                                      ? const Color(0xFF6BE3A2)
-                                                      : const Color(0xFF6E7686),
-                                                ),
-                                              ),
-                                              TextSpan(
-                                                text: _airMode
-                                                    ? (AirMouse
-                                                            .instance.armed
-                                                        ? ' · 操控中（松手锁定）'
-                                                        : ' · 按住移动')
-                                                    : !hid.enabled
-                                                        ? ' · 已关闭'
-                                                        : (hid.channel == 'bt' ||
-                                                                hid.channel == 'ble')
-                                                            ? ' · 蓝牙'
-                                                            : hid.channel ==
-                                                                    'tcp'
-                                                                ? ' · HID'
-                                                                : ' · 未连接',
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: held
-                                                      ? Colors.white
-                                                      : hintColor,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  // 中心淡图标：飞鼠模式换成操控提示；MAC 全屏隐藏以保持整屏干净
-                                  Center(
-                                    child: fullscreen && !_airMode
-                                        ? const SizedBox.shrink()
-                                        : _airMode
-                                        ? Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                Icons.air_rounded,
-                                                size: 44,
-                                                color: hintColor,
-                                              ),
-                                              const SizedBox(height: 8),
-                                              Text(
-                                                '按住后晃动 / 倾斜手机\n移动光标，点按为点击',
-                                                textAlign: TextAlign.center,
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  height: 1.5,
-                                                  color: hintColor,
-                                                ),
-                                              ),
-                                            ],
-                                          )
-                                        : const Icon(
-                                            Icons.touch_app_outlined,
-                                            size: 44,
-                                            color: Color(0xFF2C313A),
-                                          ),
-                                  ),
-                                  // 轨迹层：不参与命中测试，由「显示轨迹」开关控制
-                                  if (showTrail)
-                                    Positioned.fill(
+                                      left: 8,
+                                      right: 8,
+                                      top: fullscreen ? 8 : 40,
+                                      bottom: 8,
                                       child: IgnorePointer(
-                                        child: Stack(
-                                          children: [
-                                            for (final t in _trails)
-                                              Positioned(
-                                                key: ValueKey(t.id),
-                                                left: t.pos.dx - 6,
-                                                top: t.pos.dy - 6,
-                                                child: TweenAnimationBuilder<
-                                                    double>(
-                                                  tween: Tween<double>(
-                                                      begin: 1, end: 0),
-                                                  duration: const Duration(
-                                                      milliseconds: 700),
-                                                  onEnd: () => setState(() =>
-                                                      _trails.removeWhere(
-                                                          (x) => x.id == t.id)),
-                                                  builder:
-                                                      (context, v, child) =>
-                                                          Opacity(
-                                                    opacity: 0.8 * v,
-                                                    child: Transform.scale(
-                                                      scale: 0.35 + 0.65 * v,
-                                                      child: child,
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 90,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: pressed
+                                                ? const Color(0xFF16305C)
+                                                : Colors.transparent,
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                            border: Border.all(
+                                              color: pressed
+                                                  ? const Color(0xFF3D7BFF)
+                                                  : Colors.transparent,
+                                              width: 1.5,
+                                            ),
+                                            boxShadow: pressed
+                                                ? const [
+                                                    BoxShadow(
+                                                      color: Color(0x662D6BFF),
+                                                      blurRadius: 18,
+                                                      spreadRadius: 1,
                                                     ),
-                                                  ),
-                                                  child: const SizedBox(
-                                                    width: 12,
-                                                    height: 12,
-                                                    child: DecoratedBox(
-                                                      decoration: BoxDecoration(
-                                                        color:
-                                                            Color(0xFF9DBBFF),
-                                                        shape: BoxShape.circle,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                          ],
+                                                  ]
+                                                : null,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                ],
+                                    // 顶部状态文字（绿点已移除：状态由文字与边框表达）；
+                                    // MAC 全屏触控板不显示标题行。
+                                    if (!fullscreen)
+                                      Positioned(
+                                        left: 16,
+                                        top: 14,
+                                        child: Row(
+                                          children: [
+                                            RichText(
+                                              text: TextSpan(
+                                                children: [
+                                                  TextSpan(
+                                                    text: _airMode
+                                                        ? '飞鼠'
+                                                        : '触控板',
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: hid.enabled
+                                                          ? const Color(
+                                                              0xFF6BE3A2,
+                                                            )
+                                                          : const Color(
+                                                              0xFF6E7686,
+                                                            ),
+                                                    ),
+                                                  ),
+                                                  TextSpan(
+                                                    text: _airMode
+                                                        ? (AirMouse
+                                                                  .instance
+                                                                  .armed
+                                                              ? ' · 操控中（松手锁定）'
+                                                              : ' · 按住移动')
+                                                        : !hid.enabled
+                                                        ? ' · 已关闭'
+                                                        : (hid.channel ==
+                                                                  'bt' ||
+                                                              hid.channel ==
+                                                                  'ble')
+                                                        ? ' · 蓝牙'
+                                                        : hid.channel == 'tcp'
+                                                        ? ' · HID'
+                                                        : ' · 未连接',
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      color: titleColor,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    // 中心淡图标：飞鼠模式换成操控提示；MAC 全屏隐藏以保持整屏干净
+                                    Center(
+                                      child: fullscreen && !_airMode
+                                          ? const SizedBox.shrink()
+                                          : _airMode
+                                          ? Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.air_rounded,
+                                                  size: 44,
+                                                  color: hintColor,
+                                                ),
+                                                const SizedBox(height: 8),
+                                                Text(
+                                                  '按住后晃动 / 倾斜手机\n移动光标，点按为点击',
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    height: 1.5,
+                                                    color: hintColor,
+                                                  ),
+                                                ),
+                                              ],
+                                            )
+                                          : const Icon(
+                                              Icons.touch_app_outlined,
+                                              size: 44,
+                                              color: Color(0xFF2C313A),
+                                            ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          // MAC / WIN 模式切换：触控板右上角（MAC 全屏下由胶囊负责）
-                          if (widget.showPlatformToggle && !fullscreen)
-                            const Positioned(
-                              right: 12,
-                              top: 10,
-                              child: _PlatformModeToggle(),
-                            ),
-                          // 弱网暂停：指针停发，按键/语音/文字仍可用。
-                          if (InputModeController.instance.pointerPaused)
-                            const Positioned(
-                              left: 12,
-                              right: 12,
-                              bottom: 10,
-                              child: _WeakNetworkBanner(),
-                            )
-                          // 轻/中度弱网软提示：指针仍可用，已自动降频合并+校验，
-                          // 不做静默处理，让用户知道链路在波动。
-                          else if (TransportService.instance.linkQuality ==
-                              LinkQuality.weak)
-                            const Positioned(
-                              left: 12,
-                              bottom: 10,
-                              child: _WeakNetHint(),
-                            ),
-                        ],
-
+                            // MAC / WIN 模式切换：触控板右上角（MAC 全屏下由胶囊负责；
+                            // 飞鼠模式不需要系统模式切换，隐藏）
+                            if (widget.showPlatformToggle &&
+                                !fullscreen &&
+                                !_airMode)
+                              const Positioned(
+                                right: 12,
+                                top: 10,
+                                child: _PlatformModeToggle(),
+                              ),
+                          ],
+                        ),
                       );
                     },
                   ),
@@ -530,126 +537,6 @@ class _TouchpadState extends State<Touchpad> with WidgetsBindingObserver
                 if (showMouseBar) const MouseButtonBar(),
               ],
             ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// 轻/中度弱网软提示：只告知「已自动优化」，不禁用指针、不打断操作。
-class _WeakNetHint extends StatelessWidget {
-  const _WeakNetHint();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: const Color(0xFF2A2410).withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFF6E5A1E)),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.wifi_tethering, size: 13, color: Color(0xFFE0C24A)),
-          SizedBox(width: 5),
-          Text('网络波动 · 已自动优化触控',
-              style: TextStyle(fontSize: 10.5, color: Color(0xFFE0C24A))),
-        ],
-      ),
-    );
-  }
-}
-
-/// 弱网 / 断链指针暂停横幅：显示暂停原因与恢复冷却，恢复按钮受 10s 冷却约束。
-class _WeakNetworkBanner extends StatefulWidget {
-  const _WeakNetworkBanner();
-
-  @override
-  State<_WeakNetworkBanner> createState() => _WeakNetworkBannerState();
-}
-
-class _WeakNetworkBannerState extends State<_WeakNetworkBanner> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    _tick = null;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = InputModeController.instance;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        if (!controller.pointerPaused) return const SizedBox.shrink();
-        final remaining = controller.cooldownRemaining;
-        final ready = remaining == Duration.zero;
-        final reason = controller.weakReason;
-        final prefix = (reason == null || reason == '弱网')
-            ? '弱网'
-            : '弱网（$reason）';
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: const Color(0xFF3A2310).withValues(alpha: 0.95),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: const Color(0xFF8A5A18)),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.wifi_off_rounded,
-                  size: 14, color: Color(0xFFF0A020)),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  '$prefix，已暂停触控/飞鼠，仅保留按键/语音/文字',
-                  style: const TextStyle(fontSize: 11, color: Color(0xFFE8D1A8)),
-                ),
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: ready ? () => controller.resumePointer() : null,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: ready
-                        ? const Color(0xFFF0A020).withValues(alpha: 0.22)
-                        : const Color(0xFF2A2620),
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(
-                      color: ready
-                          ? const Color(0xFFF0A020)
-                          : const Color(0xFF4A4034),
-                    ),
-                  ),
-                  child: Text(
-                    ready ? '恢复' : '冷却 ${remaining.inSeconds + 1}s',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: ready
-                          ? const Color(0xFFF7D79A)
-                          : const Color(0xFF8B8072),
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ),
         );
       },
@@ -711,19 +598,10 @@ class _PlatformModeToggle extends StatelessWidget {
             fontSize: 10.5,
             fontWeight: FontWeight.w700,
             letterSpacing: 0.4,
-            color: selected
-                ? const Color(0xFF6BE3A2)
-                : const Color(0xFF8B94A3),
+            color: selected ? const Color(0xFF6BE3A2) : const Color(0xFF8B94A3),
           ),
         ),
       ),
     );
   }
-}
-
-class _Trail {
-  const _Trail({required this.id, required this.pos});
-
-  final int id;
-  final Offset pos;
 }

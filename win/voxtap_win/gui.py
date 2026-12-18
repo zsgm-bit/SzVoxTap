@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -25,7 +26,8 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 try:
     from PyQt5.QtCore import (
-        QObject, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal,
+        QEvent, QObject, QRectF, QSize, Qt, QThread, QTimer, QUrl,
+        pyqtSignal,
     )
     from PyQt5.QtGui import (
         QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,
@@ -63,10 +65,10 @@ LOG_DIR = config_dir()
 # 侧栏导航：(图标名, 中文名, 页面标题, 副标题)
 NAV = [
     ("device", "设备", "设备", "遥控器、服务与启动行为"),
-    ("keys", "映射", "映射", "手机按键 → 电脑按键"),
+    ("voice", "语音", "语音", "识别引擎、注入与识别记录"),
+    ("keys", "按键", "按键", "手机按键 → 电脑按键"),
     ("touch", "触控", "触控", "触控板与手势"),
     ("air", "飞鼠", "飞鼠", "体感鼠标参数"),
-    ("voice", "语音", "语音", "识别引擎、注入与识别记录"),
     ("settings", "设置", "设置", "通用、外部程序与 Debug"),
     ("log", "日志", "日志", "最近的连接、按键与语音记录"),
 ]
@@ -74,10 +76,10 @@ NAV = [
 LOG_LIMIT = 5000
 LOG_COUNTS = [50, 100, 200, 500]
 DEVICE_PAGE = 0
-KEYS_PAGE = 1
-TOUCH_PAGE = 2
-AIR_PAGE = 3
-VOICE_PAGE = 4
+VOICE_PAGE = 1
+KEYS_PAGE = 2
+TOUCH_PAGE = 3
+AIR_PAGE = 4
 SETTINGS_PAGE = 5
 LOG_PAGE = 6
 LOG_FILE_NAMES = ("voxtap.log", "diag.log", "phone_debug.log")
@@ -205,6 +207,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "brand": "#1B1F27", "brandHover": "#2C323D", "onBrand": "#FFFFFF",
         "brandSoft": "#F0F1F4",
         "ok": "#00B578", "okBg": "#E8F8F0", "okText": "#0A8F5F",
+        "warn": "#E8833A", "warnText": "#B5621F",
         "bad": "#D33B4A", "badBg": "#FDECEC", "badLine": "#EFC9C9",
         "grayBg": "#F1F3F7",
         "navBg": "#FFFFFF", "navOn": "#EFF1F4",
@@ -225,6 +228,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "brand": "#E5E9F0", "brandHover": "#F2F5F9", "onBrand": "#1B1F27",
         "brandSoft": "#1C212B",
         "ok": "#3CE09B", "okBg": "#0D2B20", "okText": "#3CE09B",
+        "warn": "#F0A24A", "warnText": "#F0A24A",
         "bad": "#FF8A92", "badBg": "#3A1D22", "badLine": "#5C2A31",
         "grayBg": "#1B2029",
         "navBg": "#12151C", "navOn": "#1C212B",
@@ -408,6 +412,10 @@ QSpinBox#connPort { background:transparent; border:1px solid transparent;
 QSpinBox#connPort:hover { border-color:@fieldLine; background:@surface2; }
 QSpinBox#connPort:focus { border-color:@ink3; background:@surface; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color:@ink3; }
+/* 禁用态必须有可见反馈：样式若和可用时一样，用户会以为控件坏了点不开 */
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {
+              background:@surface2; border-color:@lineSoft; color:@ink4; }
+QComboBox:disabled::down-arrow { image:none; }
 /* 下拉框：自绘 chevron，去掉系统按钮的方框（原型 .select） */
 QComboBox { padding-right:24px; }
 QComboBox::drop-down { subcontrol-origin:padding;
@@ -776,6 +784,112 @@ class Dot(QWidget):
         painter.end()
 
 
+# 链路五态：颜色语义 + 呼吸节奏。一套状态语言同时服务语音与操控。
+# (基础色键, 呼吸周期ms, 呼吸最低透明度, 是否实色不呼吸)
+LINK_STATES: dict[str, tuple[str, int, float, bool]] = {
+    "good":       ("ink4", 0,    1.0,  True),   # 正常：灰，静态
+    "weak":       ("warn", 2400, 0.45, False),  # 弱网轻：橙，慢呼吸
+    "severe":     ("warn", 900,  0.70, False),  # 弱网重：橙，快呼吸
+    "recovering": ("warn", 0,    1.0,  True),   # 恢复确认中：橙常亮，停呼吸
+    "severe_off": ("bad",  0,    1.0,  True),   # 暂停/断连：红常亮
+}
+
+
+class LinkDot(QWidget):
+    """链路状态点：五态着色 + 呼吸动画。
+
+    呼吸用 QTimer 改透明度重绘（不是改颜色），因此切换主题只需换基础色键。
+    恢复确认态停止呼吸、常亮——这是「不闪烁」的关键。
+    """
+
+    def __init__(self, color_of, size: int = 8,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color_of = color_of          # callable(name) -> hex
+        self._state = "good"
+        self._opacity = 1.0
+        self._phase = 0.0
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+
+    def state(self) -> str:
+        return self._state
+
+    def set_state(self, state: str) -> None:
+        if state not in LINK_STATES:
+            state = "good"
+        if state == self._state:
+            return
+        self._state = state
+        _base, period, _lo, solid = LINK_STATES[state]
+        self._opacity = 1.0
+        self._phase = 0.0
+        if period and not solid:
+            self._timer.start(max(30, period // 40))
+        else:
+            self._timer.stop()
+        self.update()
+
+    def refresh_color(self) -> None:
+        self.update()
+
+    def _tick(self) -> None:
+        _base, period, lo, _solid = LINK_STATES[self._state]
+        # 一个完整呼吸 = period；透明度在 [lo, 1] 间做余弦。
+        self._phase = (self._phase + max(30, period // 40)) % period
+        ratio = self._phase / float(period)
+        self._opacity = lo + (1.0 - lo) * (
+            0.5 + 0.5 * math.cos(2 * math.pi * ratio))
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        base_key, _period, _lo, _solid = LINK_STATES[self._state]
+        color = QColor(self._color_of(base_key))
+        color.setAlphaF(max(0.0, min(1.0, self._opacity)))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
+        painter.end()
+
+
+class EdgeBar(QWidget):
+    """MAC 全屏场景的顶部纯色条：贴安全区边缘，2~3px，无倒角无阴影。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color = "#9CA3AF"
+        self.setFixedHeight(0)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_state(self, state: str, color_of) -> None:
+        """按状态设色条：弱网轻 35%/2px、弱网重 80%/3px、断连红实色 3px。"""
+        style = {
+            "good":       (0,  "ink4", 1.0),
+            "weak":       (2,  "warn", 0.35),
+            "severe":     (3,  "warn", 0.80),
+            "recovering": (3,  "warn", 0.80),  # 保持当前色条
+            "severe_off": (3,  "bad",  1.0),
+        }.get(state, (0, "ink4", 1.0))
+        height, key, alpha = style
+        c = QColor(color_of(key))
+        c.setAlphaF(alpha)
+        self._color = c.name()
+        self.setFixedHeight(height)
+        self.setVisible(height > 0)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if self.height() <= 0:
+            return
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(self._color))
+        painter.end()
+
+
 class NavButton(QAbstractButton):
     """侧栏导航项：17px 线性图标 + 文字，选中态浅灰底。"""
 
@@ -1002,46 +1116,124 @@ class SlideRow(QWidget):
 
 # ================================================================ 对话框
 class KeyCaptureDialog(QDialog):
-    """弹出后按任意键，取它的虚拟键码作为绑定。"""
+    """弹出后按任意键，取它的虚拟键码作为绑定（支持修饰键组合）。
+
+    修复：原先焦点落在「取消」按钮上，空格/回车会被按钮吃掉（空格直接触发
+    取消、回车触发默认按钮），方向键被焦点导航吃掉，导致这些键「按了没反应
+    或一按就取消」。现在按钮不抢焦点，并在可见期间用应用级事件过滤器把按键
+    统一交给本对话框处理；同时支持 Ctrl / Shift / Alt / Win 组合键。
+    """
+
+    _PURE_MODIFIER_VKS = frozenset((0x10, 0x11, 0x12, 0x5B, 0x5C,
+                                    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5))
+    _MOD_FLAGS = (
+        (Qt.ControlModifier, 0x11),
+        (Qt.ShiftModifier, 0x10),
+        (Qt.AltModifier, 0x12),
+        (Qt.MetaModifier, 0x5B),
+    )
+    _QT_FALLBACK = {
+        Qt.Key_Space: 0x20, Qt.Key_Tab: 0x09, Qt.Key_Backspace: 0x08,
+        Qt.Key_Return: 0x0D, Qt.Key_Enter: 0x0D, Qt.Key_Insert: 0x2D,
+        Qt.Key_Delete: 0x2E, Qt.Key_Home: 0x24, Qt.Key_End: 0x23,
+        Qt.Key_PageUp: 0x21, Qt.Key_PageDown: 0x22,
+        Qt.Key_Left: 0x25, Qt.Key_Up: 0x26, Qt.Key_Right: 0x27,
+        Qt.Key_Down: 0x28, Qt.Key_CapsLock: 0x14, Qt.Key_NumLock: 0x90,
+        Qt.Key_ScrollLock: 0x91,
+    }
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.vks: list[int] | None = None
+        self._app_filter = None
         self.setModal(True)
-        self.resize(340, 140)
+        self.resize(360, 150)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 18, 18, 12)
         lay.setSpacing(10)
-        lbl = QLabel("请按下要绑定的按键\n（按 Esc 取消录入）")
-        lbl.setAlignment(Qt.AlignCenter)
+        self._hint = QLabel(
+            "请在电脑键盘上按下要绑定的按键\n（可加 Ctrl / Shift / Alt 组合；Esc 取消）")
+        self._hint.setAlignment(Qt.AlignCenter)
         font = QFont("Microsoft YaHei UI", 10)
         font.setBold(True)
-        lbl.setFont(font)
-        lay.addWidget(lbl)
+        self._hint.setFont(font)
+        lay.addWidget(self._hint)
         row = QHBoxLayout()
         row.addStretch(1)
         btn = QPushButton("取消")
+        btn.setFocusPolicy(Qt.NoFocus)   # 不抢焦点：空格/回车才不会被它吃掉
+        btn.setAutoDefault(False)
+        btn.setDefault(False)
         btn.clicked.connect(self.reject)
         row.addWidget(btn)
         lay.addLayout(row)
 
+    # ---- 应用级拦截：可见期间所有按键先到这里，不让按钮抢走 ----
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        app = QApplication.instance()
+        if app is not None and self._app_filter is None:
+            app.installEventFilter(self)
+            self._app_filter = app
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._remove_filter()
+        super().hideEvent(event)
+
+    def _remove_filter(self) -> None:
+        app, self._app_filter = self._app_filter, None
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if (event.type() == QEvent.KeyPress
+                and QApplication.activeModalWidget() is self):
+            self._take_key(event)
+            return True
+        return super().eventFilter(obj, event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() == Qt.Key_Escape:
+        self._take_key(event)
+
+    def _take_key(self, event) -> None:
+        if event.isAutoRepeat():
+            return
+        qt = event.key()
+        vk = int(event.nativeVirtualKey() or 0)
+        if qt == Qt.Key_Escape:
             self.reject()
             return
-        vk = int(event.nativeVirtualKey() or 0)
+        if vk in self._PURE_MODIFIER_VKS or qt in (
+                Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta,
+                Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R):
+            self._hint.setText("修饰键已按下，请继续按主键…\n（Esc 取消）")
+            return
         if not vk:
-            # 极少数情况拿不到原生键码，退回 Qt 键值换算
-            qt = event.key()
-            if Qt.Key_A <= qt <= Qt.Key_Z:
-                vk = 0x41 + (qt - Qt.Key_A)
-            elif Qt.Key_0 <= qt <= Qt.Key_9:
-                vk = 0x30 + (qt - Qt.Key_0)
-            elif Qt.Key_F1 <= qt <= Qt.Key_F12:
-                vk = 0x70 + (qt - Qt.Key_F1)
-        if vk:
-            self.vks = [vk]
-            self.accept()
+            vk = self._fallback_vk(qt)
+        if not vk:
+            return
+        vks: list[int] = []
+        mods = event.modifiers()
+        for flag, mod_vk in self._MOD_FLAGS:
+            if mods & flag:
+                vks.append(mod_vk)
+        vks.append(vk)
+        self.vks = vks
+        self.accept()
+
+    @classmethod
+    def _fallback_vk(cls, qt: int) -> int:
+        """极少数拿不到原生键码时，退回 Qt 键值换算。"""
+        if Qt.Key_A <= qt <= Qt.Key_Z:
+            return 0x41 + (qt - Qt.Key_A)
+        if Qt.Key_0 <= qt <= Qt.Key_9:
+            return 0x30 + (qt - Qt.Key_0)
+        if Qt.Key_F1 <= qt <= Qt.Key_F12:
+            return 0x70 + (qt - Qt.Key_F1)
+        return int(cls._QT_FALLBACK.get(qt, 0))
 
 
 class HelpDialog(QDialog):
@@ -1165,7 +1357,7 @@ class MainWindow(QWidget):
         self.setObjectName("shell")
         self.setWindowTitle("szVoxTap · 电脑端")
         self.setWindowIcon(app_icon())
-        # 无边框 / 无系统标题栏：左下角自带「退出」按钮，空白处可拖动窗口
+        # 无边框 / 无系统标题栏：窗口控制按钮（最小化 / 退出）在右侧标题栏，空白处可拖动窗口
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         # 透明顶层 + 自绘 12px 圆角底板，四角露出桌面形成圆角外框
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -1194,6 +1386,15 @@ class MainWindow(QWidget):
             if (not self._prefs.get("lang")
                     or self._prefs.get("lang") == "zh"):
                 self._prefs["lang"] = "mix"
+        # 旧版默认引擎是云端 doubao_api，且运行中下拉框被禁用导致用户改不了。
+        # 升级后一次性迁移到「豆包本地 SDK（本地 DLL）」并落盘；用户之后显式
+        # 换成别的引擎（如重新选回 doubao_api）时标记已迁移，不再覆盖。
+        if not self._prefs.get("engineDefaultLocal"):
+            if (not self._prefs.get("engine")
+                    or self._prefs.get("engine") == "doubao_api"):
+                self._prefs["engine"] = "doubao_sdk"
+            self._prefs["engineDefaultLocal"] = True
+            save_ui_config(self._prefs)
         self._theme_setting = load_theme()
         self._theme = resolve_theme(self._theme_setting)
         self.setStyleSheet(build_qss(self._theme))
@@ -1271,10 +1472,16 @@ class MainWindow(QWidget):
 
     # ------------------------------------------------------------ 骨架
     def _build_ui(self) -> None:
-        root = QHBoxLayout(self)
-        root.setContentsMargins(1, 1, 1, 1)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._build_sidebar())
+        # MAC 全屏场景的纯色状态条：贴安全区上边缘，2~3px，不遮挡内容。
+        self.edge_bar = EdgeBar()
+        root.addWidget(self.edge_bar)
+        body = QHBoxLayout()
+        body.setContentsMargins(1, 1, 1, 1)
+        body.setSpacing(0)
+        body.addWidget(self._build_sidebar())
 
         right = QWidget()
         right_lay = QVBoxLayout(right)
@@ -1285,14 +1492,15 @@ class MainWindow(QWidget):
         self.stack = QStackedWidget()
         self.stack.setObjectName("stack")
         self.stack.addWidget(self._device_page())        # 0 设备
-        self.stack.addWidget(self._keys_page())          # 1 映射
-        self.stack.addWidget(self._touch_page())         # 2 触控
-        self.stack.addWidget(self._airmouse_page())      # 3 飞鼠
-        self.stack.addWidget(self._voice_page())         # 4 语音
+        self.stack.addWidget(self._voice_page())         # 1 语音
+        self.stack.addWidget(self._keys_page())          # 2 按键
+        self.stack.addWidget(self._touch_page())         # 3 触控
+        self.stack.addWidget(self._airmouse_page())      # 4 飞鼠
         self.stack.addWidget(self._settings_page())      # 5 设置
         self.stack.addWidget(self._log_page())           # 6 日志
         right_lay.addWidget(self.stack, 1)
-        root.addWidget(right, 1)
+        body.addWidget(right, 1)
+        root.addLayout(body)
 
         self.stack.setCurrentIndex(0)
         self._nav_buttons[0].setChecked(True)
@@ -1355,13 +1563,6 @@ class MainWindow(QWidget):
         btn_about = self._side_link("info", "关于", self._open_about,
                                     "版本与项目信息")
         lay.addWidget(btn_about)
-
-        # 无边框窗口的唯一退出入口：左下角「退出」
-        lay.addSpacing(4)
-        btn_exit = self._side_link("exit", "退出", self._quit_app,
-                                   "退出 szVoxTap（结束服务并关闭窗口）")
-        btn_exit.setObjectName("sideExit")
-        lay.addWidget(btn_exit)
 
         status = QWidget()
         status.setVisible(False)  # 原型把连接状态收进横幅，侧栏不再占一行
@@ -1623,9 +1824,10 @@ class MainWindow(QWidget):
         meta.addLayout(top)
         meta.addStretch(1)
 
-        title = QLabel("szVoxTap 手机端")
-        title.setObjectName("bannerTitle")
-        meta.addWidget(title, 0, Qt.AlignLeft)
+        self.lbl_dev_title = QLabel("szVoxTap 手机端")
+        self.lbl_dev_title.setObjectName("bannerTitle")
+        self.lbl_dev_title.setToolTip("szVoxTap 手机端")
+        meta.addWidget(self.lbl_dev_title, 0, Qt.AlignLeft)
         self.lbl_dev_hint = QLabel("等待手机通过二维码或连接码接入")
         self.lbl_dev_hint.setObjectName("bannerHint")
         meta.addWidget(self.lbl_dev_hint, 0, Qt.AlignLeft)
@@ -1658,7 +1860,7 @@ class MainWindow(QWidget):
         # 原型三张单行卡：左「图标 + 标题」，右「状态点 + 文字操作」
         # 1. 按键接收 ●灰点 · 配置
         card, act_btn = self._qcard("keys", ("配置",), "按键接收")
-        act_btn[0].clicked.connect(lambda: self._go_page(1))
+        act_btn[0].clicked.connect(lambda: self._go_page(KEYS_PAGE))
         self.dot_key = card.findChild(Dot, "qcardDot")
         row.addWidget(card, 1)
 
@@ -1957,7 +2159,7 @@ class MainWindow(QWidget):
         foot_wrap.setObjectName("connFoot")
         foot = QHBoxLayout(foot_wrap)
         foot.setContentsMargins(18, 11, 18, 11)
-        foot.setSpacing(34)
+        foot.setSpacing(20)
 
         def stat(k: str, value: QLabel) -> None:
             cell = QHBoxLayout()
@@ -1976,9 +2178,27 @@ class MainWindow(QWidget):
         self.lbl_pkt = QLabel("0")
         self.lbl_uptime = QLabel("00:00")
         stat("设备", self.lbl_peer)
+
+        # 链路状态：小圆点 +「音频流」文字变色（不再显示弱网/断连文字）。
+        # 细节全部进 Tooltip，主界面只保留颜色这一层信息。
+        link_cell = QHBoxLayout()
+        link_cell.setContentsMargins(0, 0, 0, 0)
+        link_cell.setSpacing(7)
+        self.link_dot = LinkDot(self.c, size=8)
+        self.lbl_audio_flow = QLabel("音频流")
+        self.lbl_audio_flow.setObjectName("statKey")
+        link_cell.addWidget(self.link_dot, 0, Qt.AlignVCenter)
+        link_cell.addWidget(self.lbl_audio_flow, 0, Qt.AlignVCenter)
+        foot.addLayout(link_cell)
+
         stat("传输速率", self.lbl_rate)
         stat("已收包", self.lbl_pkt)
         stat("运行时长", self.lbl_uptime)
+        # 设备页底部：增加语音状态、触控状态（与语音页状态灯同一份数据）
+        self.lbl_voice_status = QLabel("待机")
+        self.lbl_touch_status = QLabel("未连接")
+        stat("语音", self.lbl_voice_status)
+        stat("触控", self.lbl_touch_status)
         foot.addStretch(1)
         root.addWidget(foot_wrap)
         self._apply_channel_view()
@@ -2427,6 +2647,29 @@ class MainWindow(QWidget):
         lay.addWidget(note)
         lay.addSpacing(6)
 
+        # 快捷键自定义名称：留空则沿用按键映射自动生成的键名
+        name_row = QWidget()
+        name_lay = QHBoxLayout(name_row)
+        name_lay.setContentsMargins(0, 6, 0, 9)
+        name_lay.setSpacing(9)
+        cap_name = QLabel("显示名称")
+        cap_name.setObjectName("sliderKey")
+        cap_name.setFixedWidth(52)
+        name_lay.addWidget(cap_name, 0, Qt.AlignVCenter)
+        self.ed_key_label = QLineEdit()
+        self.ed_key_label.setPlaceholderText("留空使用默认键名（回车保存）")
+        self.ed_key_label.setMaxLength(12)
+        self.ed_key_label.setToolTip(
+            "自定义该键在手机键面和电脑端预览上显示的名称（最多 12 个字符）；"
+            "留空则自动使用映射键名")
+        self.ed_key_label.editingFinished.connect(self._apply_key_label)
+        name_lay.addWidget(self.ed_key_label, 1)
+        lay.addWidget(name_row)
+        sep_name = QFrame()
+        sep_name.setObjectName("cellLine")
+        sep_name.setFixedHeight(1)
+        lay.addWidget(sep_name)
+
         for index, (press, press_label) in enumerate(PRESSES):
             row = QWidget()
             row_lay = QVBoxLayout(row)
@@ -2509,6 +2752,10 @@ class MainWindow(QWidget):
                 btn.setObjectName(object_name)
                 _repolish(btn)
 
+        if hasattr(self, "ed_key_label"):
+            self.ed_key_label.blockSignals(True)
+            self.ed_key_label.setText(km.display_label(self._current_key))
+            self.ed_key_label.blockSignals(False)
         name = self._button_names.get(self._current_key, self._current_key)
         if hasattr(self, "lbl_key_name"):
             # 详情标题同键面：英文缩写（Home/Cus1/…），方向键保留中文名；
@@ -2537,6 +2784,27 @@ class MainWindow(QWidget):
             return
         self._current_key = button
         self._refresh_keys()
+
+    def _apply_key_label(self) -> None:
+        """保存当前按键的自定义键面名称（空字符串 = 恢复自动键名）。"""
+        if not hasattr(self, "ed_key_label"):
+            return
+        km = get_keymap()
+        key = self._current_key
+        before = km.display_label(key)
+        saved = km.set_label(key, self.ed_key_label.text())
+        if hasattr(self, "ed_key_label") and self.ed_key_label.text() != saved:
+            self.ed_key_label.blockSignals(True)
+            self.ed_key_label.setText(saved)
+            self.ed_key_label.blockSignals(False)
+        if saved == before:
+            return
+        self._refresh_keys()
+        self._push_keymap_now()
+        name = self._button_names.get(key, key)
+        self._append_log(
+            "已设置键面名称 · %s → %s" % (name, saved) if saved
+            else "已清除键面名称 · %s" % name)
 
     def _keys_bottom_bar(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -2583,7 +2851,7 @@ class MainWindow(QWidget):
         title = QLabel("MAC 全屏侧键")
         title.setObjectName("setTitle")
         head.addWidget(title, 0, Qt.AlignVCenter)
-        tip = QLabel("左右边各 3 个，启用 / 动作可分别自定义，修改后立即下发手机")
+        tip = QLabel("左右边各 3 个，启用 / 动作 / 名称可分别自定义，修改后立即下发手机")
         tip.setObjectName("setDesc")
         head.addWidget(tip, 0, Qt.AlignVCenter)
         head.addStretch(1)
@@ -2591,7 +2859,7 @@ class MainWindow(QWidget):
         lbl_show.setObjectName("setDesc")
         head.addWidget(lbl_show, 0, Qt.AlignVCenter)
         self.chk_mac_side = self._mk_switch(bool(km.show_mac_side_keys))
-        self.chk_mac_side.setToolTip("在映射页显示或隐藏 MAC 全屏侧键自定义配置")
+        self.chk_mac_side.setToolTip("在按键页显示或隐藏 MAC 全屏侧键自定义配置")
         self.chk_mac_side.toggled.connect(self._on_mac_side_toggle)
         head.addWidget(self.chk_mac_side, 0, Qt.AlignVCenter)
         outer.addLayout(head)
@@ -2630,13 +2898,27 @@ class MainWindow(QWidget):
                     cb.addItem(label, key)
                 idx_action = cb.findData(slot.get("action") or "home")
                 cb.setCurrentIndex(idx_action if idx_action >= 0 else 0)
-                cb.setFixedWidth(124)
+                cb.setFixedWidth(100)
                 cb.currentIndexChanged.connect(
                     lambda _i, s=side, idx=i, box=cb:
                     self._on_mac_side_changed(s, idx,
                                               action=box.currentData()))
-                row.addWidget(cb, 1)
-                self._mac_side_widgets[(side, i)] = (sw, cb)
+                row.addWidget(cb, 0)
+                ed = QLineEdit()
+                ed.setMaxLength(12)
+                ed.setText(str(slot.get("label") or ""))
+                ed.setFixedWidth(100)
+                ed.setPlaceholderText(
+                    dict(SIDE_KEY_ACTIONS).get(slot.get("action") or "home",
+                                               "侧键名称"))
+                ed.setToolTip("该侧键在手机 MAC 全屏触控板上的显示名称"
+                              "（最多 12 个字符，回车保存；留空则用动作默认名）")
+                ed.editingFinished.connect(
+                    lambda s=side, idx=i, box=ed:
+                    self._on_mac_side_changed(s, idx, label=box.text()))
+                row.addWidget(ed, 0)
+                row.addStretch(1)
+                self._mac_side_widgets[(side, i)] = (sw, cb, ed)
                 grid.addWidget(row_w, i + 1, col)
         outer.addWidget(self._mac_side_body)
         self._mac_side_body.setVisible(bool(km.show_mac_side_keys))
@@ -2650,8 +2932,38 @@ class MainWindow(QWidget):
 
     def _on_mac_side_changed(self, side: str, index: int,
                              enabled: bool | None = None,
-                             action: str | None = None) -> None:
-        get_keymap().set_side_key(side, index, enabled=enabled, action=action)
+                             action: str | None = None,
+                             label: str | None = None) -> None:
+        km = get_keymap()
+        if side not in ("left", "right") or not (0 <= index < 3):
+            return
+        before = km.side_keys(side)[index]
+        km.set_side_key(side, index, enabled=enabled, action=action,
+                        label=label)
+        after = km.side_keys(side)[index]
+        if label is not None:
+            widgets = getattr(self, "_mac_side_widgets", {})
+            pair = widgets.get((side, index))
+            ed = pair[2] if pair is not None and len(pair) > 2 else None
+            if ed is not None:
+                saved = str(after.get("label") or "")
+                if ed.text() != saved:
+                    ed.blockSignals(True)
+                    ed.setText(saved)
+                    ed.blockSignals(False)
+        if after == before:
+            return
+        widgets = getattr(self, "_mac_side_widgets", {})
+        pair = widgets.get((side, index))
+        if pair is not None and len(pair) > 2:
+            from .keymap import SIDE_KEY_ACTIONS
+            ed = pair[2]
+            ed.blockSignals(True)
+            ed.setText(str(after.get("label") or ""))
+            ed.setPlaceholderText(
+                dict(SIDE_KEY_ACTIONS).get(after.get("action") or "home",
+                                           "侧键名称"))
+            ed.blockSignals(False)
         self._push_keymap_now()
         side_label = "左" if side == "left" else "右"
         self._append_log("MAC 侧键 %s侧 %d 已更新" % (side_label, index + 1))
@@ -2660,9 +2972,12 @@ class MainWindow(QWidget):
         widgets = getattr(self, "_mac_side_widgets", None)
         if not widgets:
             return
+        from .keymap import SIDE_KEY_ACTIONS
+        default_names = dict(SIDE_KEY_ACTIONS)
         km = get_keymap()
-        for (side, i), (sw, cb) in widgets.items():
+        for (side, i), pair in widgets.items():
             slot = km.side_keys(side)[i]
+            sw, cb = pair[0], pair[1]
             sw.blockSignals(True)
             sw.setChecked(bool(slot.get("enabled", True)))
             sw.blockSignals(False)
@@ -2670,6 +2985,14 @@ class MainWindow(QWidget):
             idx = cb.findData(slot.get("action") or "home")
             cb.setCurrentIndex(idx if idx >= 0 else 0)
             cb.blockSignals(False)
+            if len(pair) > 2:
+                ed = pair[2]
+                ed.blockSignals(True)
+                ed.setText(str(slot.get("label") or ""))
+                ed.setPlaceholderText(
+                    default_names.get(slot.get("action") or "home",
+                                      "侧键名称"))
+                ed.blockSignals(False)
         if hasattr(self, "chk_mac_side"):
             self.chk_mac_side.blockSignals(True)
             self.chk_mac_side.setChecked(bool(km.show_mac_side_keys))
@@ -2757,10 +3080,18 @@ class MainWindow(QWidget):
 
     def _detect_key(self) -> None:
         self._detecting = True
+        rt = self.runtime
+        ready = bool(rt is not None and getattr(rt, "connected", False))
         if hasattr(self, "lbl_detect"):
-            self.lbl_detect.setText(
-                "等待按键… 请按一下手机上的按键（发送后立即显示，不需要跳转页面）")
-        self._status("正在等待手机按键…")
+            if ready:
+                self.lbl_detect.setText(
+                    "等待按键… 请按一下手机上的按键（收到后会自动选中该键并显示，"
+                    "点右侧「设置」可改绑）")
+            else:
+                self.lbl_detect.setText(
+                    "当前没有已连接的手机：先启动服务并在手机上连上，再点「检测按键」")
+        self._status("正在等待手机按键…" if ready
+                     else "按键检测：当前没有已连接的手机")
 
     # ------------------------------------------------------------ 触控 / 飞鼠一级页
     def _touch_page(self) -> QWidget:
@@ -2788,6 +3119,10 @@ class MainWindow(QWidget):
         lay.setContentsMargins(20, 18, 20, 26)
         lay.setSpacing(0)
 
+        # 语音页顶部：链路状态灯（采集/已发帧/已收帧/识别中/已注入）
+        lay.addWidget(self._pipeline_panel())
+        lay.addSpacing(12)
+
         # 语音页只保留识别设置与加密识别记录
         for index, builder in enumerate((
                 self._engine_panel, self._result_panel)):
@@ -2796,6 +3131,49 @@ class MainWindow(QWidget):
             lay.addWidget(builder())
         lay.addStretch(1)
         return self._scroll(content)
+
+    def _pipeline_panel(self) -> QWidget:
+        """语音链路状态灯：五段实时指示，卡在哪一环一眼可见。"""
+        card = QFrame()
+        card.setObjectName("card")
+        v = QVBoxLayout(card)
+        v.setContentsMargins(16, 12, 16, 12)
+        v.setSpacing(10)
+        title = QLabel("语音链路")
+        title.setObjectName("sectLabel")
+        v.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(18)
+        self._pipeline_dots: dict[str, Dot] = {}
+        self._pipeline_values: dict[str, QLabel] = {}
+        stages = (
+            ("capture", "采集"),
+            ("sent", "已发帧"),
+            ("received", "已收帧"),
+            ("recognizing", "识别中"),
+            ("injected", "已注入"),
+        )
+        for key, label in stages:
+            cell = QHBoxLayout()
+            cell.setContentsMargins(0, 0, 0, 0)
+            cell.setSpacing(6)
+            dot = Dot(size=7, color=self.c("ink4"))
+            dot.setToolTip(label)
+            name = QLabel(label)
+            name.setObjectName("statKey")
+            val = QLabel("—")
+            val.setObjectName("statValue")
+            self._pipeline_dots[key] = dot
+            self._pipeline_values[key] = val
+            cell.addWidget(dot, 0, Qt.AlignVCenter)
+            cell.addWidget(name, 0, Qt.AlignVCenter)
+            cell.addWidget(val, 0, Qt.AlignVCenter)
+            row.addLayout(cell)
+        row.addStretch(1)
+        v.addLayout(row)
+        return card
 
     # ------------------------------------------------------------ 页面 6：设置（二级页签）
     def _settings_page(self) -> QWidget:
@@ -2862,11 +3240,17 @@ class MainWindow(QWidget):
         self.cb_engine = QComboBox()
         for label, key in engine_choices():
             self.cb_engine.addItem(label, key)
-        saved_engine = self._prefs.get("engine") or "doubao_api"
+        saved_engine = self._prefs.get("engine") or "doubao_sdk"
+        # doubao_sdk 现为真实的本地 DLL 引擎，不再劫持到云端 API。
         idx = self.cb_engine.findData(saved_engine)
         if idx >= 0:
             self.cb_engine.setCurrentIndex(idx)
-        self.cb_engine.setToolTip("决定语音识别走哪个服务；可点右上角管理自定义引擎")
+        else:
+            # 保存的引擎已不存在（如自定义引擎被删）：回落到本地 SDK，
+            self.cb_engine.setCurrentIndex(0)
+        self.cb_engine.setToolTip(
+            "决定语音识别走哪个服务；选中即生效（下一次识别用新引擎）；"
+            "可点右上角「编辑引擎…」管理自定义引擎")
         self.cb_engine.currentIndexChanged.connect(self._apply_engine)
 
         self.cb_lang = QComboBox()
@@ -2920,6 +3304,7 @@ class MainWindow(QWidget):
 
         self.chk_inject = self._mk_switch(True)
         self.chk_inject.setToolTip("关闭后只加密记录识别结果，不输入到电脑")
+        self.chk_inject.toggled.connect(self._on_inject_toggled)
         lay.addWidget(self._set_cell("自动输入", "识别完成后输入到光标处",
                                      self.chk_inject, line=True,
                                      pad=(16, 13, 16, 13)))
@@ -2990,19 +3375,19 @@ class MainWindow(QWidget):
 
     def _open_engine_manager(self) -> None:
         current = (self.cb_engine.currentData()
-                   if hasattr(self, "cb_engine") else "doubao_api")
+                   if hasattr(self, "cb_engine") else "doubao_sdk")
         dlg = EngineDialog(self, select_engine=current)
         dlg.exec_()
         self._reload_engine_choices()
         if self.runtime is not None:
             self.runtime.engine = (self.cb_engine.currentData()
                                    if hasattr(self, "cb_engine")
-                                   else "doubao_api")
+                                   else "doubao_sdk")
 
     def _reload_engine_choices(self, keep: str | None = None) -> None:
         if not hasattr(self, "cb_engine"):
             return
-        current = keep or self.cb_engine.currentData() or "doubao_api"
+        current = keep or self.cb_engine.currentData() or "doubao_sdk"
         self.cb_engine.blockSignals(True)
         self.cb_engine.clear()
         for label, key in engine_choices():
@@ -3032,10 +3417,13 @@ class MainWindow(QWidget):
 
     def _touchpad_panel(self) -> QWidget:
         """与手机端「手势与指针」一一对应，按设备保存并下发。"""
-        from . import touchpad
+        from . import device_profile, touchpad
 
-        cfg = touchpad.load_config(self._air_target() or None)
+        did = self._air_target() or None
+        cfg = touchpad.load_config(did)
+        profile = device_profile.load_profile(did)
         self._touch_cfg = cfg
+        self._touch_profile = profile
 
         panel, lay = self._panel()
         head, _title = self._panel_header("触控板与手势")
@@ -3045,13 +3433,28 @@ class MainWindow(QWidget):
         head.addWidget(self.btn_touch_apply, 0, Qt.AlignVCenter)
         lay.addLayout(head)
 
-        self.sl_touch_sens = QSlider(Qt.Horizontal)
-        self.sl_touch_sens.setRange(3, 30)   # 0.3 ~ 3.0
-        self.sl_touch_sens.setValue(int(cfg["sensitivity"] * 10))
-        row_sens = SlideRow("指针速度", self.sl_touch_sens)
-        self.lbl_touch_sens = row_sens.value
-        self.sl_touch_sens.valueChanged.connect(self._touch_changed)
-        lay.addWidget(row_sens)
+        # 触控板 DPI：与手机端一致 100~1000 步进 50，WIN / MAC 各自独立
+        self.sl_touch_dpi_win = QSlider(Qt.Horizontal)
+        self.sl_touch_dpi_win.setRange(device_profile.DPI_MIN,
+                                       device_profile.DPI_MAX)
+        self.sl_touch_dpi_win.setSingleStep(device_profile.DPI_STEP)
+        self.sl_touch_dpi_win.setPageStep(device_profile.DPI_STEP)
+        self.sl_touch_dpi_win.setValue(int(profile["touchpadDpiWin"]))
+        row_win = SlideRow("触控板 WIN", self.sl_touch_dpi_win)
+        self.lbl_touch_dpi_win = row_win.value
+        self.sl_touch_dpi_win.valueChanged.connect(self._touch_changed)
+        lay.addWidget(row_win)
+
+        self.sl_touch_dpi_mac = QSlider(Qt.Horizontal)
+        self.sl_touch_dpi_mac.setRange(device_profile.DPI_MIN,
+                                       device_profile.DPI_MAX)
+        self.sl_touch_dpi_mac.setSingleStep(device_profile.DPI_STEP)
+        self.sl_touch_dpi_mac.setPageStep(device_profile.DPI_STEP)
+        self.sl_touch_dpi_mac.setValue(int(profile["touchpadDpiMac"]))
+        row_mac = SlideRow("触控板 MAC", self.sl_touch_dpi_mac)
+        self.lbl_touch_dpi_mac = row_mac.value
+        self.sl_touch_dpi_mac.valueChanged.connect(self._touch_changed)
+        lay.addWidget(row_mac)
 
         self.sl_touch_long = QSlider(Qt.Horizontal)
         self.sl_touch_long.setRange(1, 20)   # 100 ~ 2000ms，每档 100
@@ -3113,40 +3516,71 @@ class MainWindow(QWidget):
         self._refresh_touch_values()
         return panel
 
+    @staticmethod
+    def _snap_dpi(slider, step: int) -> int:
+        """把滑块值吸附到最近一档 step（鼠标拖动 QSlider 默认是连续整数）。"""
+        raw = slider.value()
+        snapped = int(round(raw / float(step))) * step
+        snapped = max(slider.minimum(), min(slider.maximum(), snapped))
+        if snapped != raw:
+            slider.blockSignals(True)
+            slider.setValue(snapped)
+            slider.blockSignals(False)
+        return snapped
+
     def _refresh_touch_values(self) -> None:
-        self.lbl_touch_sens.setText(
-            "%.1fx" % (self.sl_touch_sens.value() / 10.0))
+        if hasattr(self, "lbl_touch_dpi_win"):
+            self.lbl_touch_dpi_win.setText(
+                "%d DPI" % self.sl_touch_dpi_win.value())
+            self.lbl_touch_dpi_mac.setText(
+                "%d DPI" % self.sl_touch_dpi_mac.value())
         self.lbl_touch_long.setText("%dms" % (self.sl_touch_long.value() * 100))
 
     def _touch_changed(self, *_args) -> None:
-        if not hasattr(self, "lbl_touch_sens"):
+        if not hasattr(self, "lbl_touch_dpi_win"):
             return
+        from . import device_profile
+
+        win = self._snap_dpi(self.sl_touch_dpi_win, device_profile.DPI_STEP)
+        mac = self._snap_dpi(self.sl_touch_dpi_mac, device_profile.DPI_STEP)
         self._refresh_touch_values()
-        self._touch_cfg["sensitivity"] = self.sl_touch_sens.value() / 10.0
+        self._touch_profile["touchpadDpiWin"] = win
+        self._touch_profile["touchpadDpiMac"] = mac
+        # 旧接口字段 sensitivity 与 WIN DPI 同步（1000 DPI = 5.0x → 旧上限 3.0x）
+        self._touch_cfg["sensitivity"] = min(3.0, max(0.3, win / 200.0))
         self._touch_cfg["longPressMs"] = self.sl_touch_long.value() * 100
         self._touch_cfg["longPressAction"] = self.cb_touch_action.currentData()
         self._touch_cfg["twoFingerClick"] = self.cb_touch_two.currentData()
         self._touch_cfg["threeFingerClick"] = self.cb_touch_three.currentData()
 
     def _apply_touchpad(self) -> None:
-        from . import touchpad
+        from . import device_profile, touchpad
 
         self._touch_changed()
-        did = self._air_target()
+        did = self._air_target() or None
         self._touch_cfg = touchpad.save_config(self._touch_cfg, did)
+        self._touch_profile = device_profile.save_profile(did, {
+            "touchpadDpiWin": int(self._touch_profile["touchpadDpiWin"]),
+            "touchpadDpiMac": int(self._touch_profile["touchpadDpiMac"]),
+        })
         if self.runtime is not None:
             self.runtime.push_touchpad_now(did)
         self.btn_touch_apply.setText("已应用")
         QTimer.singleShot(1000, lambda: self.btn_touch_apply.setText("应用到手机"))
 
     def _load_touchpad(self, device_id: str) -> None:
-        from . import touchpad
+        from . import device_profile, touchpad
 
-        cfg = touchpad.load_config(device_id or None)
+        did = device_id or None
+        cfg = touchpad.load_config(did)
+        profile = device_profile.load_profile(did)
         self._touch_cfg = cfg
+        self._touch_profile = profile
         pairs = (
-            (getattr(self, "sl_touch_sens", None),
-             int(cfg["sensitivity"] * 10)),
+            (getattr(self, "sl_touch_dpi_win", None),
+             int(profile["touchpadDpiWin"])),
+            (getattr(self, "sl_touch_dpi_mac", None),
+             int(profile["touchpadDpiMac"])),
             (getattr(self, "sl_touch_long", None),
              int(cfg["longPressMs"] // 100)),
         )
@@ -3164,15 +3598,18 @@ class MainWindow(QWidget):
                 combo.blockSignals(True)
                 combo.setCurrentIndex(max(0, combo.findData(cfg[key])))
                 combo.blockSignals(False)
-        if hasattr(self, "lbl_touch_sens"):
+        if hasattr(self, "lbl_touch_dpi_win"):
             self._refresh_touch_values()
 
     # ------------------------------------------------------------ 飞鼠
     def _airmouse_panel(self) -> QWidget:
-        from . import airmouse
+        from . import airmouse, device_profile
 
-        cfg = airmouse.load_config()
+        did = self._air_target() or None
+        cfg = airmouse.load_config(did)
+        profile = device_profile.load_profile(did)
         self._air_cfg = cfg
+        self._air_profile = profile
 
         panel, lay = self._panel()
         head, _title = self._panel_header("飞鼠（体感鼠标）")
@@ -3191,12 +3628,26 @@ class MainWindow(QWidget):
         head.addWidget(self.btn_air_apply, 0, Qt.AlignVCenter)
         lay.addLayout(head)
 
-        self.sl_air_sens = QSlider(Qt.Horizontal)
-        self.sl_air_sens.setRange(10, 60)
-        self.sl_air_sens.setValue(int(cfg["sensitivity"] * 10))
-        row_sens = SlideRow("灵敏度", self.sl_air_sens)
-        self.lbl_air_sens = row_sens.value
-        lay.addWidget(row_sens)
+        # 飞鼠 DPI：与手机端一致 100~1000 步进 50，WIN / MAC 各自独立
+        self.sl_air_dpi_win = QSlider(Qt.Horizontal)
+        self.sl_air_dpi_win.setRange(device_profile.DPI_MIN,
+                                     device_profile.DPI_MAX)
+        self.sl_air_dpi_win.setSingleStep(device_profile.DPI_STEP)
+        self.sl_air_dpi_win.setPageStep(device_profile.DPI_STEP)
+        self.sl_air_dpi_win.setValue(int(profile["airDpiWin"]))
+        row_win = SlideRow("飞鼠 WIN", self.sl_air_dpi_win)
+        self.lbl_air_dpi_win = row_win.value
+        lay.addWidget(row_win)
+
+        self.sl_air_dpi_mac = QSlider(Qt.Horizontal)
+        self.sl_air_dpi_mac.setRange(device_profile.DPI_MIN,
+                                     device_profile.DPI_MAX)
+        self.sl_air_dpi_mac.setSingleStep(device_profile.DPI_STEP)
+        self.sl_air_dpi_mac.setPageStep(device_profile.DPI_STEP)
+        self.sl_air_dpi_mac.setValue(int(profile["airDpiMac"]))
+        row_mac = SlideRow("飞鼠 MAC", self.sl_air_dpi_mac)
+        self.lbl_air_dpi_mac = row_mac.value
+        lay.addWidget(row_mac)
 
         self.sl_air_smooth = QSlider(Qt.Horizontal)
         self.sl_air_smooth.setRange(0, 90)
@@ -3234,13 +3685,15 @@ class MainWindow(QWidget):
                                       line=False, pad=(16, 13, 0, 0)), 0, 1)
         lay.addLayout(grid)
 
-        for slider in (self.sl_air_sens, self.sl_air_smooth, self.sl_air_size):
+        for slider in (self.sl_air_dpi_win, self.sl_air_dpi_mac,
+                       self.sl_air_smooth, self.sl_air_size):
             slider.valueChanged.connect(self._air_changed)
         self._refresh_air_values()
         return panel
 
     def _refresh_air_values(self) -> None:
-        self.lbl_air_sens.setText("%.1f" % (self.sl_air_sens.value() / 10.0))
+        self.lbl_air_dpi_win.setText("%d DPI" % self.sl_air_dpi_win.value())
+        self.lbl_air_dpi_mac.setText("%d DPI" % self.sl_air_dpi_mac.value())
         # 原型显示 0.55 这种小数，和 App 端设置页一致
         self.lbl_air_smooth.setText("%.2f" % (self.sl_air_smooth.value() / 100.0))
         self.lbl_air_size.setText("%d px" % self.sl_air_size.value())
@@ -3262,20 +3715,31 @@ class MainWindow(QWidget):
             self._apply_airmouse(silent=True)
 
     def _air_changed(self, *_args) -> None:
-        if not hasattr(self, "lbl_air_sens"):
+        if not hasattr(self, "lbl_air_dpi_win"):
             return
+        from . import device_profile
+
+        win = self._snap_dpi(self.sl_air_dpi_win, device_profile.DPI_STEP)
+        mac = self._snap_dpi(self.sl_air_dpi_mac, device_profile.DPI_STEP)
         self._refresh_air_values()
-        self._air_cfg["sensitivity"] = self.sl_air_sens.value() / 10.0
+        self._air_profile["airDpiWin"] = win
+        self._air_profile["airDpiMac"] = mac
+        # 旧接口字段 sensitivity 与 WIN DPI 同步（1000 DPI = 5.0x）
+        self._air_cfg["sensitivity"] = min(5.0, max(1.0, win / 200.0))
         self._air_cfg["smoothing"] = self.sl_air_smooth.value() / 100.0
         self._air_cfg["arrowSize"] = float(self.sl_air_size.value())
         self._air_cfg["invertY"] = self.chk_air_invert.isChecked()
 
     def _apply_airmouse(self, silent: bool = False) -> None:
-        from . import airmouse
+        from . import airmouse, device_profile
 
         self._air_changed()
-        did = self._air_target()
+        did = self._air_target() or None
         self._air_cfg = airmouse.save_config(self._air_cfg, did)
+        self._air_profile = device_profile.save_profile(did, {
+            "airDpiWin": int(self._air_profile["airDpiWin"]),
+            "airDpiMac": int(self._air_profile["airDpiMac"]),
+        })
         if self.runtime is not None:
             self.runtime.push_airmouse_now(did)
         if not silent:
@@ -3295,13 +3759,16 @@ class MainWindow(QWidget):
 
     def _on_air_device_changed(self, _index: int) -> None:
         """切设备时把该设备自己的参数读进滑块。"""
-        from . import airmouse
+        from . import airmouse, device_profile
 
-        cfg = airmouse.load_config(self._air_target() or None)
+        did = self._air_target() or None
+        cfg = airmouse.load_config(did)
+        profile = device_profile.load_profile(did)
         self._air_cfg = cfg
+        self._air_profile = profile
         widgets = [
-            (getattr(self, "sl_air_sens", None),
-             int(cfg["sensitivity"] * 10)),
+            (getattr(self, "sl_air_dpi_win", None), int(profile["airDpiWin"])),
+            (getattr(self, "sl_air_dpi_mac", None), int(profile["airDpiMac"])),
             (getattr(self, "sl_air_smooth", None),
              int(cfg["smoothing"] * 100)),
             (getattr(self, "sl_air_size", None), int(cfg["arrowSize"])),
@@ -3315,12 +3782,12 @@ class MainWindow(QWidget):
             self.chk_air_invert.blockSignals(True)
             self.chk_air_invert.setChecked(bool(cfg["invertY"]))
             self.chk_air_invert.blockSignals(False)
-        if hasattr(self, "lbl_air_sens"):
+        if hasattr(self, "lbl_air_dpi_win"):
             self._refresh_air_values()
         if hasattr(self, "btn_air_color"):
             self._paint_air_color_btn()
         # 触控板参数也是按设备存的，切设备要一起换过来
-        if hasattr(self, "sl_touch_sens"):
+        if hasattr(self, "sl_touch_dpi_win"):
             self._load_touchpad(self._air_target())
 
     def _restore_air_apply_text(self) -> None:
@@ -3871,10 +4338,11 @@ class MainWindow(QWidget):
         data["edgeDetect"] = bool(getattr(self, "chk_edge", None)
                                   and self.chk_edge.isChecked())
         if hasattr(self, "cb_engine"):
-            data["engine"] = self.cb_engine.currentData() or "doubao_api"
+            data["engine"] = self.cb_engine.currentData() or "doubao_sdk"
         if hasattr(self, "cb_lang"):
             data["lang"] = self.cb_lang.currentData() or "mix"
         data["langMigrated"] = True
+        data["engineDefaultLocal"] = True
         if hasattr(self, "cb_inject_mode"):
             data["injectMode"] = self.cb_inject_mode.currentData() or "type"
         if hasattr(self, "cb_punctuation"):
@@ -3918,6 +4386,12 @@ class MainWindow(QWidget):
         if hasattr(self, "lbl_qr"):
             self._style_qr()
         self._paint_badge(self._connected)
+        if hasattr(self, "link_dot"):
+            self.link_dot.refresh_color()
+            # 主题切换后用缓存的会话状态重刷文字色与色条
+            self._apply_link_indicator(getattr(self, "_link_sessions", {}))
+        if hasattr(self, "_pipeline_dots"):
+            self._apply_pipeline(getattr(self, "_pipeline_state", {}))
         if hasattr(self, "btn_air_color") and hasattr(self, "_air_cfg"):
             self._paint_air_color_btn()
 
@@ -4449,8 +4923,9 @@ class MainWindow(QWidget):
         self.btn_start.setObjectName("btnDanger")
         _repolish(self.btn_start)
         self.sp_port.setEnabled(True)   # 端口随时可改，改完自动重绑
-        self.cb_engine.setEnabled(False)
-        self.chk_inject.setEnabled(False)
+        # 运行中也允许切换引擎 / 自动输入：_apply_engine 与 _on_inject_toggled
+        # 会实时写进 runtime，下一次识别即生效（之前这里禁用下拉框又没做
+        # 置灰样式，导致下拉框看起来能点、实际点不开）。
         if hasattr(self, "btn_service"):
             self.btn_service.setEnabled(True)
             self.btn_service.setText("关闭服务")
@@ -4472,8 +4947,6 @@ class MainWindow(QWidget):
         self.btn_start.setObjectName("btnPrimary")
         _repolish(self.btn_start)
         self.sp_port.setEnabled(True)
-        self.cb_engine.setEnabled(True)
-        self.chk_inject.setEnabled(True)
         if hasattr(self, "btn_service"):
             self.btn_service.setEnabled(True)
             self.btn_service.setText("启动服务")
@@ -4545,8 +5018,14 @@ class MainWindow(QWidget):
             "font-size:10px;color:%s;"
             % (self.c("okText") if connected else self.c("navInk2")))
         self.side_dot.setToolTip("已连接" if connected else "未连接")
+        if not hasattr(self, "lbl_dev_title"):
+            return
+        # 未接入设备时标题为产品名；接入后由 _sync_devices 换成
+        # 大标题=设备型号、下方小字=「szVoxTap 手机端」+ 状态
+        self.lbl_dev_title.setText("szVoxTap 手机端")
+        self.lbl_dev_title.setToolTip("szVoxTap 手机端")
         self.lbl_dev_hint.setText(
-            "手机已直连，可直接遥控与语音输入" if connected
+            "已直连，可直接遥控与语音输入" if connected
             else "等待手机通过二维码或连接码接入")
 
     def _apply_engine(self, _index: int) -> None:
@@ -4555,6 +5034,13 @@ class MainWindow(QWidget):
             self.runtime.engine = engine
         self._save_prefs()
         self._append_log("语音引擎已切换：%s" % self.cb_engine.currentText())
+
+    def _on_inject_toggled(self, checked: bool) -> None:
+        """运行中切换「自动输入」也立即生效，不需要先停止服务。"""
+        if self.runtime is not None:
+            self.runtime.inject = bool(checked)
+        self._save_prefs()
+        self._append_log("自动输入已%s" % ("开启" if checked else "关闭"))
 
     # ------------------------------------------------------------ 连接码 / 通道信息
     def _channel(self) -> str:
@@ -4794,8 +5280,6 @@ class MainWindow(QWidget):
                 self.btn_start.setObjectName("btnPrimary")
                 _repolish(self.btn_start)
                 self.sp_port.setEnabled(True)
-                self.cb_engine.setEnabled(True)
-                self.chk_inject.setEnabled(True)
                 if hasattr(self, "btn_service"):
                     self.btn_service.setEnabled(True)
                     self.btn_service.setText("启动服务")
@@ -4846,6 +5330,7 @@ class MainWindow(QWidget):
         self._set_connected(connected)
         self._sync_devices(snap.get("devices") or [],
                            snap.get("input_sessions") or {})
+        self._apply_pipeline(snap.get("voice_pipeline") or {})
         self._refresh_channel_view()
 
     def _sync_devices(self, devices: list[dict],
@@ -4859,6 +5344,8 @@ class MainWindow(QWidget):
         self._devices = devices
 
         def mode_suffix(device_id: str) -> str:
+            # 交互分层：主界面只保留输入模式；链路质量/暂停等细节
+            # 全部下沉到底栏状态点与 Tooltip，不再用文字堆在主界面。
             s = sessions.get(device_id) or {}
             if not s:
                 return ""
@@ -4867,40 +5354,187 @@ class MainWindow(QWidget):
                 "airmouse": "飞鼠",
                 "off": "关闭",
             }.get(str(s.get("mode") or ""), str(s.get("mode") or ""))
-            quality = {
-                "good": "良好",
-                "weak": "弱网",
-                "severe": "严重弱网",
-            }.get(str(s.get("quality") or ""), str(s.get("quality") or ""))
-            paused = " · 指针暂停" if s.get("pointer_paused") else ""
-            return " · %s/%s%s" % (mode, quality, paused)
+            return " · %s" % mode
 
         if devices:
             enriched: list[dict] = []
+            raw_names: list[str] = []
+            suffixes: list[str] = []
             for d in devices:
                 item = dict(d)
+                raw = d.get("name") or (d.get("id") or "")[:6]
                 suffix = mode_suffix(str(d.get("id") or ""))
-                item["name"] = "%s%s" % (
-                    d.get("name") or (d.get("id") or "")[:6], suffix)
+                raw_names.append(str(raw))
+                suffixes.append(suffix)
+                item["name"] = "%s%s" % (raw, suffix)
                 enriched.append(item)
             devices = enriched
         if devices:
-            names = "、".join(
-                (d.get("name") or (d.get("id") or "")[:6]) for d in devices)
-            self.lbl_dev_hint.setText(
-                ("%d 台已接入：%s" % (len(devices), names))
-                if len(devices) > 1 else names)
+            # 大标题显示设备型号（多台用顿号连接），下方小字显示产品名
+            #「szVoxTap 手机端」+ 当前输入模式 / 链路质量 / 指针暂停状态
+            names = "、".join(raw_names)
+            self.lbl_dev_title.setText(names)
+            self.lbl_dev_title.setToolTip(names)
+            if len(raw_names) > 1:
+                hint = "szVoxTap 手机端 · %d 台已接入" % len(raw_names)
+            else:
+                hint = "szVoxTap 手机端" + (suffixes[0] if suffixes else "")
+            self.lbl_dev_hint.setText(hint)
+            self.lbl_dev_hint.setToolTip(hint)
             self.lbl_dev_badge.setText(
                 "已连接 %d 台" % len(devices) if len(devices) > 1
                 else "已连接")
             self.lbl_peer.setText(
                 "%d 台手机在线" % len(devices) if len(devices) > 1
                 else "手机已连接")
+        else:
+            self.lbl_dev_title.setText("szVoxTap 手机端")
+            self.lbl_dev_title.setToolTip("szVoxTap 手机端")
+            self.lbl_dev_hint.setText("等待手机通过二维码或连接码接入")
+            self.lbl_dev_hint.setToolTip("等待手机通过二维码或连接码接入")
+            self.lbl_dev_badge.setText("未连接")
 
         self._fill_device_combo(getattr(self, "cb_air_device", None),
                                 devices, keep_first=("默认配置（所有设备）", ""))
         self._fill_device_combo(getattr(self, "cb_device", None), devices,
                                 keep_first=None)
+        self._apply_link_indicator(sessions if devices else {})
+
+    # ------------------------------------------------------------ 链路状态呈现
+    def _link_state_of(self, sessions: dict) -> str:
+        """多台设备取最差状态；暂停/断连优先级最高。"""
+        if not sessions:
+            return "offline"
+        order = {"good": 0, "recovering": 1, "weak": 2, "severe": 3}
+        worst = "good"
+        for s in sessions.values():
+            q = str(s.get("quality") or "good")
+            if s.get("pointer_paused") and q in ("severe", "weak"):
+                return "severe_off"
+            if q in ("severe", "weak", "recovering"):
+                if order.get(q, 0) > order.get(worst, 0):
+                    worst = q
+        return worst
+
+    def _apply_link_indicator(self, sessions: dict) -> None:
+        """把链路状态映射到圆点/文字/色条/Tooltip 四层。"""
+        if not hasattr(self, "link_dot"):
+            return
+        self._link_sessions = dict(sessions)  # 缓存供主题切换重绘
+        state = self._link_state_of(sessions)
+        # offline 未连接：灰点、文字用中性色；其余走五态。
+        dot_state = "good" if state == "offline" else state
+        self.link_dot.set_state(dot_state)
+        text_color = {
+            "offline": "ink4", "good": "okText", "weak": "warnText",
+            "severe": "warnText", "recovering": "warnText",
+            "severe_off": "bad",
+        }.get(state, "ink4")
+        self.lbl_audio_flow.setStyleSheet(
+            "color:%s;" % self.c(text_color))
+        self._apply_edge_bar(state)
+        self.link_dot.setToolTip(self._link_tooltip(state, sessions))
+        self.lbl_audio_flow.setToolTip(self._link_tooltip(state, sessions))
+
+    def _apply_edge_bar(self, state: str) -> None:
+        if not hasattr(self, "edge_bar"):
+            return
+        if state == "offline":
+            self.edge_bar.setFixedHeight(0)
+            self.edge_bar.hide()
+            return
+        self.edge_bar.set_state(state, self.c)
+
+    def _link_tooltip(self, state: str, sessions: dict) -> str:
+        """分层 Tooltip：状态+恢复进度 / 语音流 / 操控流 / 原因 / 释放项。"""
+        labels = {
+            "offline": "未连接", "good": "正常", "weak": "弱网",
+            "severe": "严重弱网", "recovering": "恢复确认中",
+            "severe_off": "已暂停 / 断连",
+        }
+        lines = ["【链路状态】%s" % labels.get(state, state)]
+        if state == "recovering":
+            rec = next((s for s in sessions.values()
+                        if s.get("recover_text")), None)
+            if rec:
+                lines.append("恢复进度：%s" % rec.get("recover_text"))
+        lines.append("")
+        for did, s in sorted(sessions.items()):
+            short = str(did)[:8]
+            lines.append("设备 %s · %s" % (
+                short, {"touchpad": "触控", "airmouse": "飞鼠",
+                        "off": "关闭"}.get(str(s.get("mode")),
+                                           s.get("mode", ""))))
+            # 语音流
+            lines.append("  语音流：丢包 %s%% · RTT %sms" % (
+                s.get("loss", 0), s.get("rtt", 0)))
+            # 操控流
+            stuck = "、".join(s.get("released") or []) or "无"
+            lines.append("  操控流：抖动 %sms · 指针%s · 卡住：%s" % (
+                s.get("jitter", 0),
+                "暂停" if s.get("pointer_paused") else "正常", stuck))
+            reason = s.get("pause_reason") or s.get("reason") or ""
+            if reason:
+                lines.append("  可能原因：%s" % reason)
+        if sessions:
+            released = sorted({x for s in sessions.values()
+                               for x in (s.get("released") or [])})
+            if released:
+                lines.append("")
+                lines.append("已自动释放：%s" % " / ".join(released))
+        return "\n".join(lines)
+
+    def _apply_pipeline(self, pipe: dict) -> None:
+        """把 runtime 的语音管线计数映射到五段状态灯。"""
+        if not hasattr(self, "_pipeline_dots") or not pipe:
+            return
+        self._pipeline_state = dict(pipe)
+        sent_total = int(pipe.get("frames_sent") or 0)   # 手机端音频帧序号
+        received = int(pipe.get("frames_received") or 0)  # 电脑侧已收帧
+        injected = int(pipe.get("injected") or 0)
+        active = {
+            "capture": bool(pipe.get("audio_active")),
+            "sent": sent_total > 0,
+            "received": received > 0,
+            "recognizing": bool(pipe.get("recognizing")),
+            "injected": injected > 0,
+        }
+        values = {
+            # 采集/识别中只靠圆点表达，不重复写字；数值留给可计数的三段
+            "capture": "",
+            "sent": str(sent_total) if sent_total else "—",
+            "received": str(received) if received else "—",
+            "recognizing": "",
+            "injected": str(injected),
+        }
+        for key, dot in self._pipeline_dots.items():
+            dot.set_color(self.c("ok") if active[key] else self.c("ink4"))
+            self._pipeline_values[key].setText(values[key])
+
+        # 设备页底部语音状态
+        if hasattr(self, "lbl_voice_status"):
+            if active["recognizing"]:
+                self.lbl_voice_status.setText("识别中")
+            elif active["capture"]:
+                self.lbl_voice_status.setText("采集中")
+            elif injected > 0:
+                self.lbl_voice_status.setText("已就绪")
+            else:
+                self.lbl_voice_status.setText("待机")
+        # 设备页底部触控状态（来自会话的模式/暂停状态）
+        if hasattr(self, "lbl_touch_status"):
+            sessions = getattr(self, "_link_sessions", {}) or {}
+            modes = [str(s.get("mode") or "") for s in sessions.values()]
+            if not modes:
+                self.lbl_touch_status.setText("未连接")
+            elif any(s.get("pointer_paused") for s in sessions.values()):
+                self.lbl_touch_status.setText("已暂停")
+            elif "airmouse" in modes:
+                self.lbl_touch_status.setText("飞鼠")
+            elif "touchpad" in modes:
+                self.lbl_touch_status.setText("触控板")
+            else:
+                self.lbl_touch_status.setText("关闭")
 
     @staticmethod
     def _fill_device_combo(combo, devices: list[dict],
@@ -4956,6 +5590,10 @@ class MainWindow(QWidget):
             if custom:
                 name = custom
             text = "%s%s 收到按键：%s（%s）" % (stamp, dev, name, macro)
+            if base in self._button_names:
+                # 检测即选中：按下手机按键后自动选中对应键，右侧即可「设置」改绑
+                self._select_key(base)
+                text += " · 已选中该键，点右侧「设置」可改绑"
         elif k == "button":
             btn = {"left": "左键", "right": "右键", "middle": "中键"}.get(
                 str(ev.get("b") or "left"), str(ev.get("b") or ""))
@@ -5164,8 +5802,8 @@ class MainWindow(QWidget):
 
 # ================================================================ 其它
 BUILTIN_ENGINES = [
+    ("豆包本地 SDK（本地 DLL）", "doubao_sdk"),
     ("豆包 API（推荐）", "doubao_api"),
-    ("豆包本地 SDK", "doubao_sdk"),
     ("微信", "wetype"),
     ("通义千问", "qwen"),
     ("百度", "baidu"),
@@ -5175,12 +5813,23 @@ ENGINES = BUILTIN_ENGINES  # 兼容旧引用；实际列由 engine_choices() 动
 
 
 def engine_choices() -> list[tuple[str, str]]:
-    out = list(BUILTIN_ENGINES)
+    """下拉框选项：5 个真实可用内置引擎 + 用户自定义引擎（去重）。"""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for label, key in BUILTIN_ENGINES:
+        out.append((label, key))
+        seen.add(key)
     try:
         from .engine_config import load_engines
         for cfg in load_engines():
-            out.append(("%s（自定义）" % cfg.get("name", "引擎"),
-                        "custom:" + cfg.get("id", "")))
+            eid = str(cfg.get("id") or "").strip()
+            if not eid:
+                continue
+            key = "custom:" + eid
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(("%s（自定义）" % cfg.get("name", "引擎"), key))
     except Exception:
         pass
     return out
@@ -5202,14 +5851,16 @@ class EngineDialog(QDialog):
     def __init__(self, parent=None, select_engine: str | None = None) -> None:
         super().__init__(parent)
         from .engine_config import (
-            BUILTIN_DEFAULTS, BUILTIN_PROTOCOLS, ENGINE_TYPES,
-            load_builtin_config, load_engines, normalize_builtin_config,
-            normalize_engine, reset_builtin_config, save_builtin_config,
-            save_engines, split_command, test_builtin_config, test_engine,
-            validate_builtin_config, validate_engine,
+            BUILTIN_CLOUD_FIELDS, BUILTIN_DEFAULTS, BUILTIN_PROTOCOLS,
+            ENGINE_TYPES, load_builtin_config, load_engines,
+            normalize_builtin_config, normalize_engine, reset_builtin_config,
+            save_builtin_config, save_engines, split_command,
+            test_builtin_config, test_engine, validate_builtin_config,
+            validate_engine,
         )
         self._types = ENGINE_TYPES
         self._protocols = BUILTIN_PROTOCOLS
+        self._cloud_fields = BUILTIN_CLOUD_FIELDS
         self._normalize = normalize_engine
         self._save = save_engines
         self._test = test_engine
@@ -5233,7 +5884,7 @@ class EngineDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
-        guide = QLabel("操作提示：内置引擎可编辑 / 恢复默认；自定义引擎可新增 / 删除。")
+        guide = QLabel("操作提示：内置引擎仅协议支持且会生效的字段可编辑（其余置灰），可恢复默认；自定义引擎可新增 / 删除。")
         guide.setObjectName("note")
         guide.setWordWrap(True)
         root.addWidget(guide)
@@ -5283,7 +5934,7 @@ class EngineDialog(QDialog):
             "豆包云端 ws:// 或 wss://；标准 API：https://api.openai.com/v1")
         self.ed_token = add_row("Token / Access Token", QLineEdit())
         self.ed_token.setEchoMode(QLineEdit.Password)
-        self.ed_token.setPlaceholderText("可选；标准 API 写入 Authorization: Bearer <token>")
+        self.ed_token.setPlaceholderText("可选；标准 API 写入 Authorization: Bearer <token>；讯飞填 API Secret")
         self.ed_app_id = add_row("AppID（豆包）", QLineEdit())
         self.ed_app_id.setPlaceholderText("豆包输入法云端默认 401734，可自定义")
         self.ed_app_key = add_row("AppKey / 密钥（豆包）", QLineEdit())
@@ -5381,8 +6032,11 @@ class EngineDialog(QDialog):
         self._rows = []
         for label, key in BUILTIN_ENGINES:
             cfg = self._load_builtin(key)
-            proto_label = dict(self._protocols).get(
-                cfg.get("protocol"), cfg.get("protocol"))
+            proto = cfg.get("protocol")
+            if proto == "doubao_cloud" and key != "doubao_api":
+                proto_label = "内置云端通道"
+            else:
+                proto_label = dict(self._protocols).get(proto, proto)
             self.lst.addItem("%s\n内置 · %s" % (label, proto_label))
             self._rows.append(("builtin", key))
         for cfg in self.engines:
@@ -5398,6 +6052,7 @@ class EngineDialog(QDialog):
                     break
 
     def _clear_form(self) -> None:
+        self._set_protocol_label("")
         self.ed_name.clear()
         self.cb_protocol.setCurrentIndex(0)
         self.cb_type.setCurrentIndex(0)
@@ -5445,6 +6100,7 @@ class EngineDialog(QDialog):
         if kind == "builtin":
             cfg = self._load_builtin(key)
             self._editing_id = key
+            self._set_protocol_label(key)
             self.ed_name.setText(self._builtin_labels.get(key, key))
             pidx = self.cb_protocol.findData(cfg.get("protocol") or "doubao_cloud")
             self.cb_protocol.setCurrentIndex(pidx if pidx >= 0 else 0)
@@ -5467,6 +6123,7 @@ class EngineDialog(QDialog):
                 "或恢复默认。" % self._builtin_labels.get(key, key))
             return
 
+        self._set_protocol_label("")
         self.cb_protocol.setEnabled(False)
         cfg = next((c for c in self.engines
                     if str(c.get("id") or "") == key), None)
@@ -5504,12 +6161,27 @@ class EngineDialog(QDialog):
         self._update_type_hint()
         self.lbl_status.setText("正在编辑自定义引擎：%s" % cfg.get("name", ""))
 
+    def _set_protocol_label(self, key: str) -> None:
+        """非豆包内置引擎的云端协议显示为「内置云端通道」，避免误以为是豆包。"""
+        if key == "doubao_sdk":
+            label = "豆包本地 SDK（本地 DLL）"
+        else:
+            protocol_names = {k: name for name, k in self._protocols}
+            default_label = protocol_names.get("doubao_cloud", "内置云端通道")
+            label = "内置云端通道（固定引擎）" if key and key != "doubao_api" else default_label
+        if self.cb_protocol.count() > 0:
+            self.cb_protocol.setItemText(0, label)
+
     def _update_type_hint(self, *_args) -> None:
         builtin = self._editing_kind == "builtin"
         typ = self.cb_type.currentData() or "openai"
         transport = self.cb_mcp_transport.currentData() or "http"
         protocol = self.cb_protocol.currentData() or "doubao_cloud"
         hints = {
+            "doubao_local": "豆包本地 SDK：通过豆包输入法的本地 DLL（SAMI Core）识别，"
+                            "设备凭据也来自豆包输入法；无需地址/密钥，字段全部置灰。"
+                            "识别服务仍在豆包云端，需要联网。如需自定义请把协议改为"
+                            "「标准 API」或「HTTP 流式协议」。",
             "doubao_cloud": "豆包输入法云端（参考 DoubaoVoiceIME）：默认 WSS 地址、"
                             "AppID 与 AppKey，免账号密钥；可按需修改地址/AppID/AppKey。"
                             "上游组件未安装时可把协议改为「标准 API」并填写服务地址。",
@@ -5523,17 +6195,50 @@ class EngineDialog(QDialog):
                      "取 stdout 最后一行作为识别文本（如 whisper-cli）。",
         }
         hint_key = protocol if builtin else typ
-        self.lbl_type_hint.setText(hints.get(hint_key, ""))
+        if builtin and protocol == "doubao_cloud" and self._editing_id == "qwen":
+            self.lbl_type_hint.setText(
+                "通义千问为内置固定云端通道，云端参数不可修改；如需自定义，"
+                "请把接入协议改为「标准 API（OpenAI 兼容转写）」或「HTTP 流式协议」。")
+        elif builtin and protocol == "doubao_cloud" and self._editing_id != "doubao_api":
+            allowed = self._cloud_fields.get(self._editing_id, set())
+            field_names = {"url": "服务地址", "app_id": "AppID",
+                           "app_key": "AppKey", "token": "Token / Secret"}
+            effective = "、".join(field_names[k] for k in
+                                 ("url", "app_id", "app_key", "token")
+                                 if k in allowed)
+            self.lbl_type_hint.setText(
+                "内置云端通道（参考 DoubaoVoiceIME）：仅 %s 可编辑并生效，"
+                "其余字段已置灰；如需完全自定义请把协议改为「标准 API」或「HTTP 流式协议」。"
+                % (effective or "无"))
+        else:
+            self.lbl_type_hint.setText(hints.get(hint_key, ""))
         self.cb_protocol.setVisible(builtin)
         self.cb_type.setVisible(not builtin)
         if builtin:
-            is_net = protocol in ("openai", "http")
-            self.ed_url.setEnabled(True)
-            self.ed_token.setEnabled(is_net or protocol == "doubao_cloud")
-            self.ed_app_id.setEnabled(protocol == "doubao_cloud")
-            self.ed_app_key.setEnabled(protocol == "doubao_cloud")
-            self.ed_cluster.setEnabled(True)
-            self.ed_model.setEnabled(is_net)
+            if protocol in ("openai", "http"):
+                is_net = True
+                self.ed_url.setEnabled(True)
+                self.ed_token.setEnabled(True)
+                self.ed_app_id.setEnabled(False)
+                self.ed_app_key.setEnabled(False)
+                self.ed_cluster.setEnabled(False)
+                self.ed_model.setEnabled(True)
+                self.ed_lang.setEnabled(True)
+                self.sp_timeout.setEnabled(True)
+                self.cb_mcp_transport.setEnabled(False)
+                self.ed_mcp_tool.setEnabled(False)
+                self.ed_command.setEnabled(False)
+                self.ed_args.setEnabled(False)
+                return
+            allowed = self._cloud_fields.get(self._editing_id, set())
+            self.ed_url.setEnabled("url" in allowed)
+            self.ed_token.setEnabled("token" in allowed)
+            self.ed_app_id.setEnabled("app_id" in allowed)
+            self.ed_app_key.setEnabled("app_key" in allowed)
+            self.ed_cluster.setEnabled(False)
+            self.ed_model.setEnabled(False)
+            self.ed_lang.setEnabled(False)
+            self.sp_timeout.setEnabled(False)
             self.cb_mcp_transport.setEnabled(False)
             self.ed_mcp_tool.setEnabled(False)
             self.ed_command.setEnabled(False)
@@ -5549,6 +6254,8 @@ class EngineDialog(QDialog):
         self.ed_app_key.setEnabled(False)
         self.ed_cluster.setEnabled(False)
         self.ed_model.setEnabled(is_net or is_mcp_http or is_local or is_mcp_stdio)
+        self.ed_lang.setEnabled(True)
+        self.sp_timeout.setEnabled(True)
         self.cb_mcp_transport.setEnabled(typ == "mcp")
         self.ed_mcp_tool.setEnabled(typ == "mcp")
         self.ed_command.setEnabled(is_local or is_mcp_stdio)
@@ -5785,7 +6492,7 @@ def _schedule_screenshots(win: MainWindow) -> None:
 
     def shoot() -> None:
         for index, name in enumerate(
-                ("device", "keys", "touch", "air", "voice", "settings", "log")):
+                ("device", "voice", "keys", "touch", "air", "settings", "log")):
             win._go_page(index)
             QApplication.processEvents()
             win.grab().save(str(out / ("%s_%s.png" % (name, win._theme))))

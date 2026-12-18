@@ -1,7 +1,74 @@
 import 'dart:collection';
 
 /// 链路质量等级。纯 Dart 定义，方便单测与传输层共用。
-enum LinkQuality { good, weak, severe }
+///
+/// `recovering` 是「恢复确认中」内部态：指标已回到正常，但必须连续确认
+/// [recoverConfirmPeriods] 个周期且累计保持 [recoverHoldMs] 才允许切回 good。
+/// 无论从 weak 还是 severe 恢复，都**必须**经过此态，禁止橙/红直接跳灰——
+/// 这是 UI 不闪烁的核心保证（一套状态语言同时服务语音与操控）。
+enum LinkQuality { good, weak, severe, recovering }
+
+/// 场景校准阈值。会议/音频 与 串流/远控 各一套，互不共用。
+/// 正常上限 ≤100ms（游戏级延迟），一律不判为弱网。
+class LinkProfile {
+  const LinkProfile({
+    required this.name,
+    required this.weakRttMs,
+    required this.severeRttMs,
+    required this.weakJitterMs,
+    required this.severeJitterMs,
+    required this.weakLossRate,
+    required this.recoverLossRate,
+    required this.severeConsecutiveLoss,
+    required this.pingTimeoutMs,
+    required this.weakReconnectCount,
+    this.recoverConfirmPeriods = 4,
+    this.recoverHoldMs = 5000,
+    this.degradePeriods = 2,
+  });
+
+  final String name;
+  final double weakRttMs;
+  final double severeRttMs;
+  final double weakJitterMs;
+  final double severeJitterMs;
+  final double weakLossRate;
+  final double recoverLossRate;
+  final int severeConsecutiveLoss;
+  final double pingTimeoutMs;
+  final int weakReconnectCount;
+  final int recoverConfirmPeriods;
+  final int recoverHoldMs;
+  final int degradePeriods;
+
+  /// 会议/语音：宽松，容忍 100ms 级延迟。
+  static const LinkProfile meeting = LinkProfile(
+    name: 'meeting',
+    weakRttMs: 180,
+    severeRttMs: 500,
+    weakJitterMs: 80,
+    severeJitterMs: 160,
+    weakLossRate: 0.09,
+    recoverLossRate: 0.025,
+    severeConsecutiveLoss: 4,
+    pingTimeoutMs: 2200,
+    weakReconnectCount: 3,
+  );
+
+  /// 串流/远控：收紧阈值，指针手感优先。
+  static const LinkProfile streaming = LinkProfile(
+    name: 'streaming',
+    weakRttMs: 120,
+    severeRttMs: 300,
+    weakJitterMs: 50,
+    severeJitterMs: 110,
+    weakLossRate: 0.06,
+    recoverLossRate: 0.02,
+    severeConsecutiveLoss: 3,
+    pingTimeoutMs: 2000,
+    weakReconnectCount: 3,
+  );
+}
 
 /// RTT / 抖动 / 丢包 / 30 秒重连次数的链路质量追踪器。
 ///
@@ -13,21 +80,27 @@ class LinkQualityTracker {
     DateTime Function()? now,
     this.rttHistory = 20,
     this.lossWindow = 30,
-  }) : _now = now ?? DateTime.now;
+    LinkProfile? profile,
+  })  : _now = now ?? DateTime.now,
+        profile = profile ?? LinkProfile.meeting;
 
   final DateTime Function() _now;
   final int rttHistory;
   final int lossWindow;
 
-  // ---- 方案阈值（毫秒 / 比例 / 次数）----
-  double weakRttMs = 120;
-  double weakJitterMs = 40;
-  double weakLossRate = 0.05; // >5%
-  int weakReconnectCount = 2; // 30s 内 >=2 次
+  /// 场景校准：会议/音频 与 串流/远控 两套阈值，不共用。
+  final LinkProfile profile;
 
-  double severeRttMs = 250;
-  double severeJitterMs = 80;
-  int severeConsecutiveLoss = 3; // 连续丢 >=3 次
+  // ---- 阈值代理：全部来自 profile，兼容旧字段名 ----
+  // 放宽：100ms 级延迟（打游戏级别）视为正常，不触发弱网降频/暂停。
+  double get weakRttMs => profile.weakRttMs;
+  double get weakJitterMs => profile.weakJitterMs;
+  double get weakLossRate => profile.weakLossRate;
+  int get weakReconnectCount => profile.weakReconnectCount;
+
+  double get severeRttMs => profile.severeRttMs;
+  double get severeJitterMs => profile.severeJitterMs;
+  int get severeConsecutiveLoss => profile.severeConsecutiveLoss;
 
   final Queue<double> _rtts = Queue<double>();
   final Queue<bool> _losses = Queue<bool>(); // true=丢包, false=成功
@@ -40,6 +113,33 @@ class LinkQualityTracker {
   LinkQuality _quality = LinkQuality.good;
   LinkQuality? _pending;
   int _streak = 0;
+
+  /// 恢复确认锁：进入 recovering 的时刻，以及恢复观察期起点。
+  DateTime? _recoveringSince;
+  int _recoverStreak = 0;
+
+  /// 降级来源：从哪个降级态进入恢复确认，回弹时退回它（而非跳灰）。
+  LinkQuality _recoverFrom = LinkQuality.weak;
+
+  /// 恢复观察进度（0~1），供 Tooltip 显示「4 周期 + 5s」双进度。
+  double get recoverProgress {
+    if (_quality != LinkQuality.recovering || _recoveringSince == null) return 0;
+    final byTime = _now().difference(_recoveringSince!).inMilliseconds /
+        profile.recoverHoldMs;
+    final byPeriod = _recoverStreak / profile.recoverConfirmPeriods;
+    return byTime.clamp(0.0, 1.0) < byPeriod
+        ? byTime.clamp(0.0, 1.0)
+        : byPeriod.clamp(0.0, 1.0);
+  }
+
+  /// 恢复观察进度的可读文本，如 "3/4 · 4.2s/5s"。
+  String get recoverProgressText {
+    final secs = _recoveringSince == null
+        ? 0.0
+        : _now().difference(_recoveringSince!).inMilliseconds / 1000.0;
+    return '$_recoverStreak/${profile.recoverConfirmPeriods} · '
+        '${secs.toStringAsFixed(1)}s/${(profile.recoverHoldMs / 1000).toStringAsFixed(0)}s';
+  }
 
   /// 最新 RTT 样本（毫秒），没有样本时为 null。
   double? get lastRtt => _rtts.isEmpty ? null : _rtts.last;
@@ -117,12 +217,41 @@ class LinkQualityTracker {
     _consecutiveLoss = 0;
     _pending = null;
     _streak = 0;
+    _recoveringSince = null;
+    _recoverStreak = 0;
+    _recoverFrom = LinkQuality.weak;
     if (toGood) _quality = LinkQuality.good;
   }
 
   /// 按滞回规则输出等级；传输层在等级变化时通知电脑端。
   LinkQuality evaluate() {
     final raw = _rawEvaluate();
+
+    // 恢复确认中：指标一旦回弹，立刻退回原降级态，重新开始确认。
+    if (_quality == LinkQuality.recovering) {
+      if (raw != LinkQuality.good) {
+        _quality = _recoverFrom;
+        _recoveringSince = null;
+        _recoverStreak = 0;
+        _pending = raw;
+        _streak = 1;
+        return _quality;
+      }
+      _recoverStreak++;
+      final held = _recoveringSince != null &&
+          _now().difference(_recoveringSince!).inMilliseconds >=
+              profile.recoverHoldMs;
+      if (_recoverStreak >= profile.recoverConfirmPeriods && held) {
+        // 确认完成：一次性切回 good（UI 侧据此停止呼吸、一次性切灰）。
+        _quality = LinkQuality.good;
+        _recoveringSince = null;
+        _recoverStreak = 0;
+        _pending = null;
+        _streak = 0;
+      }
+      return _quality;
+    }
+
     if (raw == _quality) {
       _pending = null;
       _streak = 0;
@@ -134,11 +263,34 @@ class LinkQualityTracker {
     } else {
       _streak++;
     }
-    final needed = _rank(raw) > _rank(_quality) ? 3 : 5;
-    if (_streak >= needed) {
-      _quality = raw;
-      _pending = raw;
-      _streak = 0;
+
+    final upgrading = _rank(raw) > _rank(_quality);
+    if (upgrading) {
+      // 降级（更早）：连续 degradePeriods 个周期超阈即降级。
+      if (_streak >= profile.degradePeriods) {
+        _recoverFrom = raw;
+        _quality = raw;
+        _pending = raw;
+        _streak = 0;
+      }
+    } else if (raw == LinkQuality.good) {
+      // 恢复（更严格）：任何降级态都不能直接跳灰，必须先进入恢复确认。
+      if (_streak >= profile.recoverConfirmPeriods) {
+        _recoverFrom = _quality;
+        _quality = LinkQuality.recovering;
+        _recoveringSince = _now();
+        _recoverStreak = _streak;
+        _pending = null;
+        _streak = 0;
+      }
+    } else {
+      // severe → weak 的同向好转：直接跟随，不经过确认态。
+      if (_streak >= profile.degradePeriods) {
+        _recoverFrom = raw;
+        _quality = raw;
+        _pending = raw;
+        _streak = 0;
+      }
     }
     return _quality;
   }
@@ -149,19 +301,21 @@ class LinkQualityTracker {
     final lossHigh = lossRate > weakLossRate;
     final reconnectHigh = reconnectCount >= weakReconnectCount;
 
+    // 严重档：任一指标越过严重阈值，或连续丢包达到确认周期数。
     if ((lastRtt != null && lastRtt! > severeRttMs) ||
         _jitter > severeJitterMs ||
         _consecutiveLoss >= severeConsecutiveLoss) {
       return LinkQuality.severe;
     }
-    // 任意两项越过 weak 阈值即升到 severe。
-    final weakHits = [rttHigh, jitterHigh, lossHigh, reconnectHigh]
-        .where((hit) => hit)
-        .length;
-    if (weakHits >= 2) return LinkQuality.severe;
-    if (rttHigh || jitterHigh || lossHigh || reconnectHigh) {
-      return LinkQuality.weak;
-    }
+    // 弱网档：至少两项越过 weak 阈值（单项不降级，抗噪）。
+    // 「连续 2 个采样周期」的确认由 evaluate() 的 degradePeriods 保证。
+    final weakHits = [
+      rttHigh,
+      jitterHigh,
+      lossHigh,
+      reconnectHigh,
+    ].where((hit) => hit).length;
+    if (weakHits >= 2) return LinkQuality.weak;
     return LinkQuality.good;
   }
 
@@ -177,8 +331,9 @@ class LinkQualityTracker {
   }
 
   static int _rank(LinkQuality q) => switch (q) {
-        LinkQuality.good => 0,
-        LinkQuality.weak => 1,
-        LinkQuality.severe => 2,
-      };
+    LinkQuality.good => 0,
+    LinkQuality.recovering => 1,
+    LinkQuality.weak => 1,
+    LinkQuality.severe => 2,
+  };
 }

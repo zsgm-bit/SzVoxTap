@@ -180,7 +180,7 @@ def _parse_pkt(pkt: bytes):
 class ServerRuntime:
     """一个可启动/停止的电脑端服务实例。"""
 
-    def __init__(self, port: int = 5005, engine: str = "doubao_api",
+    def __init__(self, port: int = 5005, engine: str = "doubao_sdk",
                  inject: bool = True, bind_all: bool = False,
                  adapter: PlatformAdapter | None = None,
                  channel: str = "lan", lang: str = "mix",
@@ -219,6 +219,20 @@ class ServerRuntime:
         self.on_text: Optional[Callable[[str, bool, str], None]] = None
         self.on_input: Optional[Callable[[dict, str], None]] = None
         self.on_debug: Optional[Callable[[list, str], None]] = None
+
+        # 语音链路状态灯计数（采集/已发帧/已收帧/识别中/已注入）。
+        # 只做展示，不参与识别逻辑；随 status 快照推给 GUI。
+        self.voice_frames_received = 0
+        # 手机端音频帧序号（发送侧计数），用来在电脑侧还原「已发帧」
+        self.voice_frames_sent = 0
+        self.voice_injected = 0
+        self.voice_last_audio_ts = 0.0
+        self.voice_last_level = 0
+
+        # 电脑端已注入过的「按下」鼠标键（只认有按下配对的抬起）。
+        # 手机端语音开始/旋转时的防御性释放以前会发孤立的 right-up，
+        # Windows 应用（Notepad3 等）会把 WM_RBUTTONUP 当成右键点击弹出菜单。
+        self._down_buttons: set[str] = set()
 
         self.listening = False
         self.connected = False
@@ -344,6 +358,15 @@ class ServerRuntime:
             "input_sessions": {
                 did: sess.summary()
                 for did, sess in sorted(self._sessions.items())
+            },
+            # 语音链路状态灯（只读展示）
+            "voice_pipeline": {
+                "frames_received": self.voice_frames_received,
+                "frames_sent": self.voice_frames_sent,
+                "injected": self.voice_injected,
+                "recognizing": self._asr is not None,
+                "audio_active": (time.monotonic() - self.voice_last_audio_ts)
+                                < 0.4 if self.voice_last_audio_ts else False,
             },
         }
         if snap == self._last_status:
@@ -766,17 +789,22 @@ class ServerRuntime:
                 if c.device_id not in self._known_devices:
                     self._known_devices[c.device_id] = c.connected_at
                     self._session_for(c.device_id, reset=True)
+                    # 新设备接入：上一台残留的按键状态作废，避免吞掉新连接的首个抬起
+                    self._down_buttons.clear()
                     self.log("设备接入：%s" % c.label)
                     await self._push_airmouse(c.device_id)
                 elif self._known_devices[c.device_id] != c.connected_at:
                     # 同一台设备重连：更新记录并重新下发参数，会话状态也重置
                     self._known_devices[c.device_id] = c.connected_at
                     self._session_for(c.device_id, reset=True)
+                    self._down_buttons.clear()
                     await self._push_airmouse(c.device_id)
             gone = [d for d in self._known_devices if d not in seen]
             for d in gone:
                 self._known_devices.pop(d, None)
                 self._sessions.pop(d, None)
+                # 设备离开：它按住未松的鼠标键要补一次抬起，防止电脑端卡键
+                self._release_all_buttons()
                 self.log("设备离开：%s" % d[:8])
             self._last_device_id = (self._server._last_device_id or "")
             tcp_peer = ", ".join(
@@ -803,6 +831,27 @@ class ServerRuntime:
         self._emit_status()
 
     # -------------------------------------------------- 飞鼠参数下发
+    def _profile_payload(self, device_id: str | None) -> dict:
+        """统一全字段配置（手机端一次应用），侧键以按键映射为准。
+
+        MAC 侧键的开关/动作/自定义名称保存在 keymap.macSideKeys，只随 keymap
+        指令下发；device_profile 里的左右侧键只是默认兜底值。若 profile 直接带
+        兜底侧键，单独推送 profile（如改 DPI 后）会把手机上的自定义名称冲掉，
+        因此这里先用按键映射的侧键覆盖，保证 profile 自身也是一致的。
+        """
+        from . import device_profile
+        from .keymap import get_keymap
+        cfg = device_profile.to_phone(device_profile.load_profile(device_id))
+        try:
+            side = get_keymap().side_keys_payload()
+            if side.get("left"):
+                cfg["leftSideKeys"] = side["left"]
+            if side.get("right"):
+                cfg["rightSideKeys"] = side["right"]
+        except Exception:
+            pass
+        return cfg
+
     async def _push_airmouse(self, device_id: str | None = None) -> None:
         """手机连上后把电脑端配置的飞鼠参数推过去。
 
@@ -834,9 +883,7 @@ class ServerRuntime:
             # 统一全字段配置：手机一次拿到飞鼠/触控板/扩展手势/侧键，
             # 不必等多条 CTRL 分别到达，新增字段也不用再改下发包。
             await self._send_ctrl(
-                {"cmd": "profile",
-                 "cfg": device_profile.to_phone(device_profile.load_profile(did))},
-                did)
+                {"cmd": "profile", "cfg": self._profile_payload(did)}, did)
 
         # 告诉手机哪些按键配了「双击」/ 需要显示自定义键名
         await self._push_keymap(device_id)
@@ -992,6 +1039,7 @@ class ServerRuntime:
     async def _push_touchpad(self, device_id: str | None = None) -> bool:
         if self._server is None:
             return False
+        from . import device_profile
         from .touchpad import load_config, to_phone
 
         ids = ([device_id] if device_id else
@@ -1001,6 +1049,9 @@ class ServerRuntime:
             payload = {"cmd": "touchpad", "cfg": to_phone(load_config(did))}
             if await self._send_ctrl(payload, did):
                 ok = True
+            # 触控板 WIN/MAC DPI 放在统一全字段配置里，改 DPI 后要一起推
+            await self._send_ctrl(
+                {"cmd": "profile", "cfg": self._profile_payload(did)}, did)
         return ok
 
     def stop(self) -> None:
@@ -1063,6 +1114,15 @@ class ServerRuntime:
                     self.trackpad_mode = mode
                     self.log("触控板模式切换：%s" % ("Mac" if mode == "mac" else "Windows"))
                     self._emit_status()
+                # 手机端 WIN/MAC 选择记进该设备的统一配置：重连下发 profile 时
+                # 不会被默认值 win 冲回竖屏（手机切 MAC 后重连应仍是 MAC）。
+                try:
+                    from . import device_profile
+                    did = device_id or self._last_device_id or None
+                    if device_profile.load_profile(did).get("platformMode") != mode:
+                        device_profile.save_profile(did, {"platformMode": mode})
+                except Exception:
+                    pass
             elif cmd == "input.mode":
                 sess = self._session_for(device_id)
                 if sess is not None:
@@ -1080,6 +1140,21 @@ class ServerRuntime:
                             ctrl.get("quality") or ctrl.get("q")
                             or ctrl.get("state") or ctrl.get("value"),
                             str(ctrl.get("reason") or ""))
+                        # 分层 Tooltip 指标（手机上报，仅展示不参与判定）
+                        try:
+                            sess.rtt_ms = int(ctrl.get("rtt") or 0)
+                            sess.jitter_ms = int(ctrl.get("jitter") or 0)
+                            sess.loss_pct = int(ctrl.get("loss") or 0)
+                            sess.recover_progress = float(
+                                ctrl.get("recoverProgress") or 0.0)
+                            sess.recover_text = str(
+                                ctrl.get("recoverText") or "")
+                            sess.profile = str(ctrl.get("profile") or "meeting")
+                            sess.released = [
+                                str(x) for x in (ctrl.get("released") or [])
+                            ]
+                        except (TypeError, ValueError):
+                            pass
                         self.log("设备 %s 链路质量：%s%s"
                                  % (short, quality.value,
                                     "（%s）" % sess.link_reason
@@ -1111,6 +1186,9 @@ class ServerRuntime:
             elif cmd == "voice_mode":
                 self._set_voice_always_on(bool(ctrl.get("always_on")))
             elif cmd in ("start", "rec_start", "start_recording", "begin"):
+                # 新一次录音：已发帧/已收帧从 0 重新计数
+                self.voice_frames_sent = 0
+                self.voice_frames_received = 0
                 if bool(ctrl.get("always_on")):
                     self._set_voice_always_on(True)
                 else:
@@ -1128,12 +1206,22 @@ class ServerRuntime:
                     asyncio.ensure_future(self._always_on_cancel())
                 else:
                     asyncio.ensure_future(self._asr_cancel())
+            elif cmd == "audio_stat":
+                try:
+                    sent_n = int(ctrl.get("sent") or 0)
+                    if sent_n >= self.voice_frames_sent:
+                        self.voice_frames_sent = sent_n
+                except Exception:
+                    pass
             elif cmd == "debug":
                 self._on_debug_ctrl(ctrl, device_id)
 
         elif ptype in AUDIO_TYPES:
             if self._asr is None and not self._voice_always_on:
                 asyncio.ensure_future(self._asr_start())
+            # 链路状态灯：已收帧 +1，刷新最近音频时间（采集指示）
+            self.voice_frames_received += 1
+            self.voice_last_audio_ts = time.monotonic()
             pcm = payload
             if ptype == PacketType.AUDIO_OPUS:
                 if self._decoder is None and self._decoder_error is None:
@@ -1225,7 +1313,8 @@ class ServerRuntime:
                     if h:
                         self.adapter.scroll_wheel(h, horizontal=True)
                 elif k == "button":
-                    self.adapter.mouse_button(str(ev.get("b", "left")), bool(ev.get("d", False)))
+                    self._apply_mouse_button(
+                        str(ev.get("b", "left")), bool(ev.get("d", False)))
                 elif k == "macro":
                     get_keymap().send(str(ev.get("m", "")))
                 elif k == "gesture":
@@ -1235,7 +1324,37 @@ class ServerRuntime:
             except Exception as exc:
                 self.log("input apply error: %r" % exc)
 
+    def _apply_mouse_button(self, name: str, down: bool) -> None:
+        """注入鼠标按键，但丢弃「没有按下配对的抬起」。
+
+        Windows 上单独的 WM_RBUTTONUP 会被很多应用（Notepad3、记事本等）
+        当成一次右键点击直接弹出菜单；手机端防御性释放如果先发了抬键而未
+        发过按下，这里必须拦掉。按下过但电脑端未收到按下的抬键同样丢弃。
+        """
+        b = (name or "left").strip().lower() or "left"
+        if down:
+            self._down_buttons.add(b)
+            self.adapter.mouse_button(b, True)
+            return
+        if b in self._down_buttons:
+            self._down_buttons.discard(b)
+            self.adapter.mouse_button(b, False)
+        else:
+            logging.getLogger("voxtap.input").debug(
+                "丢弃孤立的抬键（无按下配对）：%s", b)
+
+    def _release_all_buttons(self) -> None:
+        """释放电脑端记录的所有按下键（设备断开 / 会话重置时调用）。"""
+        for b in list(self._down_buttons):
+            try:
+                self.adapter.mouse_button(b, False)
+            except Exception:
+                pass
+        self._down_buttons.clear()
+
     def _emit_text(self, text: str, ok: bool, how: str) -> None:
+        if ok and text:
+            self.voice_injected += 1
         if self.on_text:
             try:
                 self.on_text(text, ok, how)

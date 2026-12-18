@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -74,7 +75,10 @@ class VoxTapChannel(
     private val tcpClient = TcpClient { ev -> onTcpEvent(ev) }
     private var audio: AudioEncoder? = null
     private var mode = MODE_AUDIO_STREAM
-    private var transport = "ble"  // "ble" | "tcp_server" | "tcp_client"
+    // 默认网络模式：只有用户在 App 里明确切到蓝牙模式（transport.select ble）
+    // 后才允许 HID 注册 / BLE 广播等任何蓝牙活动。
+    private var transport = "tcp"  // "ble" | "tcp" | "tcp_server" | "tcp_client"
+    private val bluetoothMode: Boolean get() = transport == "ble"
     /** 手机端当前输入模式：touchpad / airmouse / off，随输入包以 `m` 下发 */
     private var inputMode = "touchpad"
 
@@ -143,9 +147,16 @@ class VoxTapChannel(
         eventChannel.setStreamHandler(null)
     }
 
-    /** 回到前台时补一次 TCP 连接（HID/BLE 由 Dart 侧静默保活负责，避免打断相机等操作） */
+    /** 回到前台时补一次 TCP 连接（蓝牙模式下不自动重连 TCP） */
     fun ensureTcp() {
+        if (bluetoothMode) return
         tcpClient.ensureConnected()
+    }
+
+    /** 离开蓝牙模式时彻底停止 BLE 广播与 HID 注册（停止看门狗/重连任务） */
+    private fun stopBluetoothServices() {
+        runCatching { ble.stop() }
+        runCatching { hid.unregister() }
     }
 
     private fun bluetoothPermissionsGranted(): Boolean =
@@ -252,37 +263,46 @@ class VoxTapChannel(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "ble.start" -> {
-                val silent = call.argument<Boolean>("silent") == true
-                if (silent) {
-                    // 静默保活：权限未授予时不弹框，等用户主动授权/下次启动再继续
-                    if (bluetoothPermissionsGranted()) {
-                        ble.start(requestEnable = false)
-                        if (!hid.isRegistered) hid.register()
-                    }
+                // 非蓝牙模式硬闸门：绝不启动 GATT 服务/广播或注册 HID
+                if (!bluetoothMode) {
                     result.success(null)
                 } else {
-                    withPermissions(
-                        blePermissions(),
-                        REQ_BLE,
-                        onDenied = { result.success(null) },
-                    ) {
-                        ble.start(requestEnable = true)
+                    val silent = call.argument<Boolean>("silent") == true
+                    if (silent) {
+                        // 静默保活：权限未授予时不弹框，等用户主动授权/下次启动再继续
+                        if (bluetoothPermissionsGranted()) {
+                            ble.start(requestEnable = false)
+                            if (!hid.isRegistered) hid.register()
+                        }
                         result.success(null)
-                        // Android 12+ 首次授权后才拿到 BLUETOOTH_CONNECT；
-                        // 启动阶段可能因权限未授予而注册失败，这里补一次 HID 注册
-                        if (!hid.isRegistered) hid.register()
+                    } else {
+                        withPermissions(
+                            blePermissions(),
+                            REQ_BLE,
+                            onDenied = { result.success(null) },
+                        ) {
+                            ble.start(requestEnable = true)
+                            result.success(null)
+                            // Android 12+ 首次授权后才拿到 BLUETOOTH_CONNECT；
+                            // 启动阶段可能因权限未授予而注册失败，这里补一次 HID 注册
+                            if (!hid.isRegistered) hid.register()
+                        }
                     }
                 }
             }
 
-            // 静默保活基础服务：权限已授予时确保 HID 已注册、BLE 在广播
+            // 静默保活基础服务：仅蓝牙模式下、权限已授予时确保 HID 已注册、BLE 在广播
             "base.ensure" -> {
-                val ok = bluetoothPermissionsGranted()
-                if (ok) {
-                    if (!hid.isRegistered) hid.register()
-                    ble.ensureStarted()
+                if (!bluetoothMode) {
+                    result.success(false)
+                } else {
+                    val ok = bluetoothPermissionsGranted()
+                    if (ok) {
+                        if (!hid.isRegistered) hid.register()
+                        ble.ensureStarted()
+                    }
+                    result.success(ok)
                 }
-                result.success(ok)
             }
 
             "ble.stop" -> {
@@ -300,7 +320,14 @@ class VoxTapChannel(
             }
 
             "transport.select" -> {
-                transport = call.argument<String>("transport") ?: "ble"
+                val next = call.argument<String>("transport") ?: "tcp"
+                if (next != "ble") {
+                    // 离开蓝牙模式：先彻底停掉蓝牙广播/HID，再记录新传输模式
+                    transport = next
+                    stopBluetoothServices()
+                } else {
+                    transport = next
+                }
                 Log.i(TAG, "transport=$transport")
                 result.success(null)
             }
@@ -327,6 +354,7 @@ class VoxTapChannel(
                 val code = call.argument<String>("code") ?: ""
                 val started = tcpClient.connect(code)
                 if (started) {
+                    if (transport == "ble") stopBluetoothServices()
                     transport = "tcp_client"
                     prefs.edit().putString("last_code", code).apply()
                 }
@@ -342,19 +370,24 @@ class VoxTapChannel(
             }
 
             "hid.register" -> {
-                val silent = call.argument<Boolean>("silent") == true
-                if (silent) {
-                    // 后台保活：未授权直接返回 false，绝不弹权限框（避免与相机权限请求冲突）
-                    result.success(
-                        if (bluetoothPermissionsGranted()) hid.register() else false
-                    )
+                // 非蓝牙模式硬闸门：不管 Dart 还是设置页按钮，都不允许注册 HID
+                if (!bluetoothMode) {
+                    result.success(false)
                 } else {
-                    withPermissions(
-                        blePermissions(),
-                        REQ_HID,
-                        onDenied = { result.success(false) },
-                    ) {
-                        result.success(hid.register())
+                    val silent = call.argument<Boolean>("silent") == true
+                    if (silent) {
+                        // 后台保活：未授权直接返回 false，绝不弹权限框（避免与相机权限请求冲突）
+                        result.success(
+                            if (bluetoothPermissionsGranted()) hid.register() else false
+                        )
+                    } else {
+                        withPermissions(
+                            blePermissions(),
+                            REQ_HID,
+                            onDenied = { result.success(false) },
+                        ) {
+                            result.success(hid.register())
+                        }
                     }
                 }
             }
@@ -652,27 +685,68 @@ class VoxTapChannel(
             REQ_AUDIO,
             onDenied = { result.success(false) },
         ) {
-            sendCtrl("rec_start", JSONObject().put("always_on", alwaysOn))
-            val encoder = AudioEncoder(
-                bruteMode = bruteMode,
-                onFrame = { frame, isOpus ->
-                    val type = if (bruteMode) TYPE_AUDIO_PCM else if (isOpus) TYPE_AUDIO_OPUS else TYPE_AUDIO_PCM
-                    val pkt = packPacket(type, frame)
-                    if (!sendMedia(pkt)) ble.send(pkt)
-                },
-                onEvent = { emit(it) },
-            )
-            audio = encoder
-            val started = encoder.start()
-            if (started) {
-                runCatching { VoiceForegroundService.start(activity) }
+            var replied = false
+            try {
+                // 先停掉可能残留的旧录音，避免两个 AudioRecord / 前台服务叠加。
+                audio?.stop()
+                audio = null
+                sendCtrl("rec_start", JSONObject().put("always_on", alwaysOn))
+                // 本次录音已发出的音频帧数：每秒向电脑端报一次，供状态灯区分
+                // 「已发帧」与「已收帧」（差值就是丢掉的帧）。
+                var audioSent = 0
+                var lastStatAt = 0L
+                val encoder = AudioEncoder(
+                    bruteMode = bruteMode,
+                    onFrame = { frame, isOpus ->
+                        try {
+                            audioSent++
+                            val nowAt = SystemClock.elapsedRealtime()
+                            if (nowAt - lastStatAt >= 1000L) {
+                                lastStatAt = nowAt
+                                sendCtrl("audio_stat", JSONObject().put("sent", audioSent))
+                            }
+                            val type = if (bruteMode) TYPE_AUDIO_PCM else if (isOpus) TYPE_AUDIO_OPUS else TYPE_AUDIO_PCM
+                            val pkt = packPacket(type, frame)
+                            if (!sendMedia(pkt)) ble.send(pkt)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "audio frame send failed: $t")
+                        }
+                    },
+                    onEvent = { emit(it) },
+                )
+                audio = encoder
+                val started = try {
+                    encoder.start()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "AudioEncoder.start failed", t)
+                    false
+                }
+                if (started) {
+                    runCatching { VoiceForegroundService.start(activity) }
+                } else {
+                    audio = null
+                    runCatching { encoder.stop() }
+                }
+                result.success(started)
+                replied = true
+            } catch (t: Throwable) {
+                Log.e(TAG, "startAudio failed", t)
+                audio = null
+                runCatching { VoiceForegroundService.stop(activity) }
+                emit(
+                    mapOf(
+                        "type" to "audio",
+                        "event" to "error",
+                        "message" to "录音启动失败：${t.message ?: "未知错误"}",
+                    )
+                )
+                if (!replied) result.success(false)
             }
-            result.success(started)
         }
     }
 
     private fun stopAudio() {
-        audio?.stop()
+        runCatching { audio?.stop() }
         audio = null
         sendCtrl("rec_stop")
         runCatching { VoiceForegroundService.stop(activity) }

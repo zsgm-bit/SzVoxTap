@@ -73,6 +73,7 @@ void main() {
 
   test('灵敏度线性生效', () async {
     final hid = HidService.instance;
+    // DPI 600 → 倍率 600/200 = 3.0x
     hid.setSensitivity(3.0);
     hid.resetPointerRemainder();
     moves.clear();

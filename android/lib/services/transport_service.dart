@@ -8,6 +8,7 @@ import 'app_settings.dart';
 import 'ble_service.dart';
 import 'cursor_link.dart';
 import 'hid_service.dart';
+import 'haptic_service.dart';
 import 'input_mode.dart';
 import 'link_quality.dart';
 import 'native_bridge.dart';
@@ -36,7 +37,9 @@ class TransportService extends ChangeNotifier {
   /// 电脑端解码 + 注入的固定预算（毫秒），实测 2ms 上下
   static const pcDecodeMs = 2;
 
-  Transport _transport = Transport.ble;
+  /// 默认网络模式（TCP）；只有用户明确切到「蓝牙 BLE」后才启用蓝牙，
+  /// 非蓝牙模式下不做任何 HID 注册 / BLE 广播。
+  Transport _transport = Transport.tcp;
   bool _tcpListening = false;
   String? _tcpAddress;
   String? _tcpMode;
@@ -51,12 +54,16 @@ class TransportService extends ChangeNotifier {
   int? _latencyMs;
 
   /// 弱网判定：ping 超时算丢包，pong 回来记 RTT。
-  static const pingTimeoutMs = 1500;
+  static const pingTimeoutMs = 3000;
   final LinkQualityTracker _linkTracker = LinkQualityTracker();
   LinkQuality _quality = LinkQuality.good;
   int? _pingSentAt;
   Timer? _pingTimeout;
   bool _lastPointerPaused = false;
+
+  /// 电脑端控制指令串行队列：profile / keymap 等多条指令紧挨着到达，
+  /// 必须按到达顺序依次落地，不能让后到的 keymap 被更耗时的 profile 覆盖。
+  Future<void> _ctrlChain = Future<void>.value();
 
   /// 当前链路质量等级（带 3 升 / 5 降滞回）。
   LinkQuality get linkQuality => _quality;
@@ -68,7 +75,11 @@ class TransportService extends ChangeNotifier {
   int? get latencyMs => _latencyMs;
 
   Transport get transport => _transport;
+
+  /// 是否处于蓝牙模式：仅此时允许 HID 注册与 BLE 广播等一切蓝牙活动。
+  bool get bluetoothMode => _transport == Transport.ble;
   bool get tcpListening => _tcpListening;
+
   /// 与电脑的 TCP 链路是否就绪（IP 直连 / USB 网络）
   bool get tcpConnected => _tcpListening;
   String? get tcpAddress => _tcpAddress;
@@ -117,8 +128,9 @@ class TransportService extends ChangeNotifier {
     if (wanted == _keepAliveOn) return;
     _keepAliveOn = wanted;
     try {
-      final ok = await NativeBridge.instance
-          .invoke<bool>(wanted ? 'keepalive.start' : 'keepalive.stop');
+      final ok = await NativeBridge.instance.invoke<bool>(
+        wanted ? 'keepalive.start' : 'keepalive.stop',
+      );
       if (wanted && ok == false) _keepAliveOn = false; // 没起来就允许重试
     } catch (_) {
       _keepAliveOn = !wanted;
@@ -127,6 +139,8 @@ class TransportService extends ChangeNotifier {
 
   /// 从后台回到前台时调用：链路还在就只刷状态，断了就自动重连。
   Future<void> ensureConnected() async {
+    // 蓝牙模式下不做 TCP 自动重连，避免把用户主动选择的蓝牙模式切走。
+    if (bluetoothMode) return;
     await refreshStatus();
     if (_tcpListening) {
       _scheduleKeepAlive(true);
@@ -187,7 +201,8 @@ class TransportService extends ChangeNotifier {
     );
     try {
       await NativeBridge.instance.ctrlSend(
-          jsonEncode({'cmd': 'ping', 't': now}));
+        jsonEncode({'cmd': 'ping', 't': now}),
+      );
     } catch (_) {
       _notePingLoss(now);
     }
@@ -202,11 +217,28 @@ class TransportService extends ChangeNotifier {
     _refreshQuality();
   }
 
+  /// 链路状态迁移的触觉反馈：只覆盖三个瞬间，程度变化不追加震动。
+  void _hapticForTransition(LinkQuality prev, LinkQuality next) {
+    final haptic = HapticService.instance;
+    if (prev == LinkQuality.good &&
+        (next == LinkQuality.weak || next == LinkQuality.severe)) {
+      unawaited(haptic.linkFeedback('enterWeak'));
+    } else if (next == LinkQuality.severe &&
+               prev != LinkQuality.severe) {
+      unawaited(haptic.linkFeedback('disconnected'));
+    } else if (prev == LinkQuality.recovering &&
+               next == LinkQuality.good) {
+      unawaited(haptic.linkFeedback('recovered'));
+    }
+  }
+
   /// 链路质量变化：通知电脑端；severe 时暂停指针并发 link.pause。
   void _refreshQuality() {
     final next = _linkTracker.evaluate();
     if (next == _quality) return;
+    final prev = _quality;
     _quality = next;
+    _hapticForTransition(prev, next);
     // 轻/中度弱网：拉长触控板与飞鼠的合并节拍（位移总量守恒、包数更少）；
     // good/severe 恢复原节拍（severe 另有指针暂停闸门）。
     HidService.instance.applyLinkQuality(next);
@@ -216,6 +248,9 @@ class TransportService extends ChangeNotifier {
     if (next == LinkQuality.severe) {
       InputModeController.instance.pausePointer('弱网');
       unawaited(_sendCtrl(const {'cmd': 'link.pause', 'reason': '弱网'}));
+    } else if (InputModeController.instance.pointerPaused) {
+      // 弱网/断连恢复后自动恢复指针，不需要用户在横幅上手动确认。
+      InputModeController.instance.autoResumePointer();
     }
   }
 
@@ -227,10 +262,20 @@ class TransportService extends ChangeNotifier {
   }
 
   Future<bool> _sendLinkState() => _sendCtrl({
-        'cmd': 'link.state',
-        'quality': _quality.name,
-        'paused': InputModeController.instance.pointerPaused,
-      });
+    'cmd': 'link.state',
+    'quality': _quality.name,
+    'paused': InputModeController.instance.pointerPaused,
+    // 分层 Tooltip 用的链路指标；电脑端只做展示，不参与判定。
+    'rtt': _linkTracker.lastRtt?.round() ?? 0,
+    'jitter': _linkTracker.jitter.round(),
+    'loss': (_linkTracker.lossRate * 100).round(),
+    // 恢复确认进度（0~1）与可读文本，供「恢复确认中」显示。
+    'recoverProgress': _linkTracker.recoverProgress,
+    'recoverText': _linkTracker.recoverProgressText,
+    'profile': _linkTracker.profile.name,
+    // 已自动释放的输入项（断连/严重弱网时电脑端释放），供 Tooltip 列出。
+    'released': const <String>[],
+  });
 
   Future<bool> _sendCtrl(Map<String, dynamic> payload) async {
     try {
@@ -244,10 +289,12 @@ class TransportService extends ChangeNotifier {
   Future<void> syncPlatformMode() async {
     if (!_tcpListening) return;
     try {
-      await NativeBridge.instance.ctrlSend(jsonEncode({
-        'cmd': 'platform',
-        'mode': AppSettings.instance.platformMode,
-      }));
+      await NativeBridge.instance.ctrlSend(
+        jsonEncode({
+          'cmd': 'platform',
+          'mode': AppSettings.instance.platformMode,
+        }),
+      );
     } catch (_) {
       // 模式仅用于状态与提示，发送失败不影响手势
     }
@@ -288,21 +335,44 @@ class TransportService extends ChangeNotifier {
   }
 
   Future<Result> select(Transport t) async {
+    final wasBluetooth = bluetoothMode;
     _transport = t;
+    HidService.instance.setBluetoothMode(t == Transport.ble);
     notifyListeners();
-    await NativeBridge.instance.invoke<void>(
-        'transport.select', {'transport': t.name});
-    // HID / BLE 是基础服务：切换连接方式后若尚未注册/广播，立即自动补齐。
-    // 后台补齐用静默模式，不弹权限框，避免与扫码相机等权限请求冲突。
-    if (HidService.instance.enabled && !HidService.instance.registered) {
-      unawaited(HidService.instance.register(silent: true));
-    }
-    if (BleService.instance.state == BleState.idle) {
-      unawaited(BleService.instance.startAdvertising(silent: true));
+    await NativeBridge.instance.invoke<void>('transport.select', {
+      'transport': t.name,
+    });
+    if (t == Transport.ble) {
+      // 用户显式切到蓝牙模式：此时才允许申请蓝牙权限、注册 HID 与启动 BLE 广播。
+      final ble = BleService.instance;
+      if (ble.state == BleState.idle || ble.state == BleState.error) {
+        try {
+          await ble.startAdvertising(silent: false);
+        } catch (_) {}
+      }
+      if (HidService.instance.enabled && !HidService.instance.registered) {
+        try {
+          await HidService.instance.register(silent: true);
+        } catch (_) {}
+      }
+    } else if (wasBluetooth) {
+      // 离开蓝牙模式：立即停止 BLE 广播并注销 HID，蓝牙不再有任何活动。
+      await _stopBluetooth();
     }
     // TCP 模式：电脑是 Server，手机是 Client——不在此处自动启动监听
     // 用户在设置页手动贴连接码后点"连接"按钮会调 tcp.connectCode
     return Result.ok();
+  }
+
+  /// 离开蓝牙模式时彻底停止蓝牙相关服务（BLE 广播 + HID 注册/后台看门狗）。
+  Future<void> _stopBluetooth() async {
+    HidService.instance.setBluetoothMode(false);
+    try {
+      await BleService.instance.stop();
+    } catch (_) {}
+    try {
+      await HidService.instance.unregister();
+    } catch (_) {}
   }
 
   Future<void> stopTcp() async {
@@ -319,13 +389,21 @@ class TransportService extends ChangeNotifier {
 
   /// 用连接码连接电脑，并等待真正连上（默认最多 6s）。
   /// 返回 false 表示连接码无效或超时没连上。
-  Future<bool> connectAndWait(String code,
-      {Duration timeout = const Duration(seconds: 10)}) async {
+  Future<bool> connectAndWait(
+    String code, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    // 扫码/连接码走 TCP：若当前在蓝牙模式，先退出蓝牙模式并停止 BLE/HID。
+    if (bluetoothMode) {
+      await select(Transport.tcp);
+    }
     if (_tcpListening) return true;
 
     _tcpError = null;
-    final started = await NativeBridge.instance
-        .invoke<bool>('tcp.connectCode', {'code': code});
+    final started = await NativeBridge.instance.invoke<bool>(
+      'tcp.connectCode',
+      {'code': code},
+    );
     if (started != true) return false;
 
     final completer = Completer<bool>();
@@ -346,12 +424,14 @@ class TransportService extends ChangeNotifier {
 
   /// 启动后自动连回上次成功连接的电脑（无记录则什么都不做）。
   Future<void> autoReconnect() async {
-    if (_tcpListening) return;
+    if (bluetoothMode || _tcpListening) return;
     final code =
         await NativeBridge.instance.invoke<String>('tcp.lastCode') ?? '';
     if (code.isEmpty) return;
-    final started = await NativeBridge.instance
-        .invoke<bool>('tcp.connectCode', {'code': code});
+    final started = await NativeBridge.instance.invoke<bool>(
+      'tcp.connectCode',
+      {'code': code},
+    );
     if (started == true) {
       // 连接结果由 tcp 事件回调更新，这里不阻塞
       debugPrint('tcp: auto reconnect -> $code');
@@ -364,14 +444,17 @@ class TransportService extends ChangeNotifier {
       if (obj is! Map) return;
       if (obj['cmd'] == 'keymap' && obj['double'] is List) {
         await AppSettings.instance.setDoubleKeys(
-            (obj['double'] as List).whereType<String>().toList());
+          (obj['double'] as List).whereType<String>().toList(),
+        );
         if (obj['labels'] is Map) {
-          await AppSettings.instance
-              .setKeyLabels(Map<String, dynamic>.from(obj['labels'] as Map));
+          await AppSettings.instance.setKeyLabels(
+            Map<String, dynamic>.from(obj['labels'] as Map),
+          );
         }
         if (obj['sideKeys'] is Map) {
-          await AppSettings.instance
-              .setSideKeys(Map<String, dynamic>.from(obj['sideKeys'] as Map));
+          await AppSettings.instance.setSideKeys(
+            Map<String, dynamic>.from(obj['sideKeys'] as Map),
+          );
         }
         return;
       }
@@ -383,7 +466,13 @@ class TransportService extends ChangeNotifier {
         final inv = c['invertY'];
         final color = c['arrowColor'];
         final size = c['arrowSize'];
-        if (sens is num) await st.setAirSensitivity(sens.toDouble());
+        final win = c['airDpiWin'] ?? c['dpiWin'];
+        final mac = c['airDpiMac'] ?? c['dpiMac'];
+        if (win is num) await st.setAirDpiWin(win.round());
+        if (mac is num) await st.setAirDpiMac(mac.round());
+        if (sens is num && win == null && mac == null) {
+          await st.setAirSensitivity(sens.toDouble());
+        }
         if (smooth is num) await st.setAirSmoothing(smooth.toDouble());
         if (inv is bool) await st.setAirInvertY(inv);
         if (color is num) {
@@ -403,7 +492,13 @@ class TransportService extends ChangeNotifier {
         final act = c['longPressAction'];
         final two = c['twoFingerClick'];
         final three = c['threeFingerClick'];
-        if (sens is num) HidService.instance.setSensitivity(sens.toDouble());
+        final win = c['dpiWin'] ?? c['touchpadDpiWin'];
+        final mac = c['dpiMac'] ?? c['touchpadDpiMac'];
+        if (win is num) await st.setTouchpadDpiWin(win.round());
+        if (mac is num) await st.setTouchpadDpiMac(mac.round());
+        if (sens is num && win == null && mac == null) {
+          await st.setTouchpadSensitivity(sens.toDouble());
+        }
         if (ms is num) await st.setLongPressMs(ms.round());
         if (act is String) await st.setLongPressAction(act);
         if (two is String) await st.setTwoFingerClick(two);
@@ -442,12 +537,8 @@ class TransportService extends ChangeNotifier {
       if (obj['cmd'] == 'profile' && obj['cfg'] is Map) {
         final cfg = Map<String, dynamic>.from(obj['cfg'] as Map);
         await AppSettings.instance.applyRemoteProfile(cfg);
-        final touchpad = cfg['touchpad'];
-        final pointerSens = cfg['sensitivity'] ??
-            (touchpad is Map ? touchpad['sensitivity'] : null);
-        if (pointerSens is num) {
-          HidService.instance.setSensitivity(pointerSens.toDouble());
-        }
+        // DPI 已在 applyRemoteProfile 中按四组独立字段写入；
+        // 不能再拿旧的单值 sensitivity 覆盖当前平台。
         HidService.instance.resetPointerRemainder();
         AirMouse.instance.resetFilter();
         CursorLink.instance.reset();
@@ -486,7 +577,7 @@ class TransportService extends ChangeNotifier {
     // 电脑端下发的控制指令（目前用：飞鼠参数）
     final ctrl = evt['ctrl'];
     if (ctrl is String && ctrl.isNotEmpty) {
-      unawaited(_onCtrl(ctrl));
+      _ctrlChain = _ctrlChain.then((_) => _onCtrl(ctrl));
       return;
     }
     final state = evt['state'] as String?;
@@ -509,7 +600,9 @@ class TransportService extends ChangeNotifier {
         unawaited(InputModeController.instance.notifyCurrentMode());
         _refreshQuality(); // severe → good，让电脑端知道链路已恢复
       }
-    } else if (state == 'stopped' || state == 'error' || state == 'disconnected') {
+    } else if (state == 'stopped' ||
+        state == 'error' ||
+        state == 'disconnected') {
       _tcpListening = false;
       _tcpAddress = null;
       _tcpMode = null;

@@ -171,7 +171,7 @@ class CursorLink extends ChangeNotifier {
       }
       if (_stuck >= _edgeStuck && !_atEdge) {
         _atEdge = true;
-        _hintIt('已到屏幕边缘，反向转手腕即可脱离');
+        _hintIt('边缘');
         // 边缘点重锚定：把当前姿态设为零点，清掉残留速度，
         // 用户反向转手腕时立刻有响应，不会先「空转」一段。
         onReanchor?.call();

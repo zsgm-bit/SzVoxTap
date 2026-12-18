@@ -28,7 +28,108 @@ ENGINE_SPECS = {
     "wetype": ("api_wetype", "WeChatEngine"),
     "baidu": ("api_baidu", "BaiduEngine"),
     "ifly": ("api_ifly", "IflyEngine"),
+    # 豆包本地 SDK（SAMI Core DLL）：用户实测可用，走本地 DLL + 本地设备凭据。
+    # 实现在 voice_ime.py 的 AsrEngine，与云端 api_doubao 是两条独立链路。
+    "doubao_sdk": ("voice_ime", "AsrEngine"),
 }
+
+# 本地 SDK 引擎：模块名特殊（voice_ime 是上游主程序而非 api_*），
+# 单独标记以便加载与字段配置区分。
+LOCAL_SDK_ENGINES = frozenset(("doubao_sdk",))
+
+# 旧版曾把 doubao_sdk 别名成 doubao_api（导致用户选「本地」却走云端）。
+# 现本地 SDK 已真正接入，别名表清空——doubao_sdk 就是本地 DLL 引擎本身。
+ENGINE_ALIASES: dict[str, str] = {}
+
+
+def normalize_engine_name(name: str) -> str:
+    text = str(name or "").strip()
+    return ENGINE_ALIASES.get(text, text)
+
+
+def _split_url(url: str) -> tuple[str, str]:
+    """把用户填写的 URL 拆成 (host, path)；解析失败时原样返回 (url, "")。"""
+    text = str(url or "").strip()
+    if not text:
+        return "", ""
+    try:
+        from urllib.parse import urlsplit
+        if "://" in text:
+            parts = urlsplit(text)
+            host = parts.netloc or parts.path
+            path = (parts.path or "").rstrip("/")
+            return host, path
+    except Exception:
+        pass
+    return text, ""
+
+
+def _apply_builtin_overrides(module, name: str, cfg: dict) -> None:
+    """把用户在「编辑引擎」里保存的配置真正写进上游模块常量。
+
+    上游各引擎的可配置点不同：
+      - doubao_api：WS_URL / APP_ID / APP_KEY（另同步重建 _APP 里的 aid）
+      - wetype：HOST ← 服务地址 / SIGN_KEY ← AppKey
+      - baidu：HOST ← 服务地址 / BASE ← 路径
+      - ifly：HOST / PATH ← 服务地址、APPID ← AppID、API_KEY ← AppKey、
+              API_SECRET ← Token
+      - qwen：官方地址写死在会话里，无覆盖项（qwen 云端字段在界面置灰）
+    首次覆盖前先记住模块原始常量，后续每次创建都先恢复再按当前配置覆盖，
+    这样「恢复默认」或清空字段后不会残留上一次的修改。
+    """
+    orig = getattr(module, "_VOX_BUILTIN_ORIG", None)
+    if not isinstance(orig, dict):
+        orig = {}
+        setattr(module, "_VOX_BUILTIN_ORIG", orig)
+    for attr, value in orig.items():
+        try:
+            setattr(module, attr, value)
+        except Exception:
+            pass
+
+    def set_const(attr: str, value: str) -> None:
+        if not value or not hasattr(module, attr):
+            return
+        if attr not in orig:
+            orig[attr] = getattr(module, attr)
+        setattr(module, attr, value)
+
+    def cfg_val(key: str) -> str:
+        return str(cfg.get(key) or "").strip()
+
+    if name == "doubao_api":
+        set_const("WS_URL", cfg_val("url"))
+        set_const("APP_ID", cfg_val("app_id"))
+        set_const("APP_KEY", cfg_val("app_key"))
+        # 设备注册等请求在模块导入时就把 APP_ID 固化进了 _APP 元组，
+        # 只改 APP_ID 不同步 _APP 会导致握手与注册用的 aid 不一致。
+        base_app = orig.get("_APP", getattr(module, "_APP", None))
+        if isinstance(base_app, (tuple, list)):
+            if "_APP" not in orig:
+                orig["_APP"] = base_app
+            aid = cfg_val("app_id") or dict(base_app).get("aid", "")
+            setattr(module, "_APP",
+                    tuple((k, aid if k == "aid" else v) for k, v in base_app))
+    elif name == "wetype":
+        if cfg_val("url"):
+            host, _path = _split_url(cfg_val("url"))
+            set_const("HOST", host)
+        set_const("SIGN_KEY", cfg_val("app_key"))
+    elif name == "baidu":
+        if cfg_val("url"):
+            host, path = _split_url(cfg_val("url"))
+            set_const("HOST", host)
+            if path:
+                set_const("BASE", path)
+    elif name == "ifly":
+        if cfg_val("url"):
+            host, path = _split_url(cfg_val("url"))
+            set_const("HOST", host)
+            if path:
+                set_const("PATH", path)
+        set_const("APPID", cfg_val("app_id"))
+        set_const("API_KEY", cfg_val("app_key"))
+        set_const("API_SECRET", cfg_val("token"))
 
 FRAME_BYTES = 640  # 20ms @16k 单声道 PCM16
 
@@ -91,7 +192,7 @@ def resolve_auto_engine() -> str:
     """
     from . import engine_config
 
-    selected = _gui_selected_engine()
+    selected = normalize_engine_name(_gui_selected_engine())
     if selected and selected != "auto":
         if selected.startswith("custom:"):
             eid = selected.split(":", 1)[1].strip()
@@ -102,6 +203,9 @@ def resolve_auto_engine() -> str:
             if engine_config.load_builtin_config(selected) != default:
                 return selected
     if upstream_available():
+        # 本地 SDK 优先：上游 app 目录里的 voice_ime.py（本地 DLL）优先于云端 API。
+        if (UPSTREAM_APP / "voice_ime.py").is_file():
+            return "doubao_sdk"
         return "doubao_api"
     raise AsrError(
         "无法自动选择语音引擎（auto）：GUI 未选中可用的自定义/已编辑内置引擎，"
@@ -127,8 +231,9 @@ def create_engine(name: str, lang: str = "zh"):
         return fn(name)
 
     # 逻辑名：解析后再走下面的实际引擎分支
+    name = normalize_engine_name(name)
     if name == "auto":
-        name = resolve_auto_engine()
+        name = normalize_engine_name(resolve_auto_engine())
 
     # 2) 用户自定义引擎
     if name.startswith("custom:"):
@@ -174,12 +279,8 @@ def create_engine(name: str, lang: str = "zh"):
             common = importlib.import_module("api_common")
             if _logger is not None:
                 common.logger = _logger
-            # 允许编辑豆包云端参数：覆盖上游模块常量（存在才覆盖）
-            for attr, key in (("WS_URL", "url"), ("APP_ID", "app_id"),
-                              ("APP_KEY", "app_key")):
-                value = str(builtin_cfg.get(key) or "").strip()
-                if value and hasattr(module, attr):
-                    setattr(module, attr, value)
+            # 把编辑过的云端参数真正写进上游模块常量
+            _apply_builtin_overrides(module, name, builtin_cfg)
             cls = getattr(module, class_name)
             return cls()
 

@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'pointer_mapping.dart';
+
 /// 飞鼠的核心滤波链路（纯 Dart，不依赖 Flutter，方便单测）。
 ///
 /// 参考项目：
@@ -21,10 +23,18 @@ import 'dart:math' as math;
 ///   - 确认后以较大增益把零偏拉向当前读数，并衰减平滑残速；
 ///   - 长时间静止时清掉亚像素余量，避免静止状态每隔几秒「跳 1px」。
 class AirMouseFilter {
-  AirMouseFilter({this.gyroPxPerRad = 2300.0});
+  AirMouseFilter({this.gyroPxPerRad = 2300.0, PointerMapping? mapping})
+      : mapping = mapping ??
+            const PointerMapping(displayDiagonal: 2203, rawDiagonal: 1080);
 
   /// 1 rad/s 持续 1 秒对应的像素数
   final double gyroPxPerRad;
+
+  /// 屏幕归一化 + 加速曲线（替换旧的固定弹道增益）。
+  PointerMapping mapping;
+
+  /// 拖拽锁：拖拽期间冻结映射参数，释放后恢复动态计算。
+  final DragMappingLock dragLock = DragMappingLock();
 
   static const minDeadzone = 0.0035;
   static const maxDeadzone = 0.018;
@@ -322,11 +332,13 @@ class AirMouseFilter {
 
     final smoothSpeed = math.sqrt(smoothH * smoothH + smoothV * smoothV);
 
-    // ---- 弹道曲线：慢速 0.85x 微操，快速甩腕最高 1.5x ----
-    final t = (smoothSpeed / 1.5).clamp(0.0, 1.0).toDouble();
-    final accel =
-        math.min(1.5, math.max(0.85, 0.85 + 0.65 * math.pow(t, 1.1)));
-    final gain = gyroPxPerRad * (sensitivity / 2.6) * accel;
+    // ---- 自适应加速曲线（屏幕归一化 + 速度相关）----
+    // 拖拽期间用冻结的映射，避免参数切换导致光标跳变。
+    final activeMapping = dragLock.resolve(mapping);
+    // sensitivity 是速度档位（默认 2.6 = 1.0x，继续保持线性，兼容老用户手感）；
+    // 相对增益 ±20% 是额外的精细微调，不覆盖 sensitivity。
+    final speedScale = sensitivity / 2.6;
+    final gain = activeMapping.airGain(smoothSpeed, gyroPxPerRad) * speedScale;
 
     // 亚像素累积：不足 1px 留到下一帧，慢速也能持续移动
     pendX += smoothH * dt * gain;

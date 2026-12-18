@@ -219,7 +219,7 @@ void main() {
       'macCapsuleVisible': false,
       'macCapsuleOpacity': 0.4,
       'airmouse': {
-        'sensitivity': 3.2,
+        'sensitivity': 3.5,
         'smoothing': 0.4,
         'invertY': true,
         'arrowColor': 0xFF112233,
@@ -256,7 +256,7 @@ void main() {
     expect(s.fiveDoubleTapAction, 'off');
     expect(s.macCapsuleVisible, isFalse);
     expect(s.macCapsuleOpacity, closeTo(0.4, 0.001));
-    expect(s.airSensitivity, closeTo(3.2, 0.001));
+    expect(s.airSensitivity, closeTo(3.5, 0.001));
     expect(s.airSmoothing, closeTo(0.4, 0.001));
     expect(s.airInvertY, isTrue);
     expect(s.airArrowColor, 0xFF112233);
@@ -268,9 +268,89 @@ void main() {
     await s.load();
     expect(s.platformMode, 'mac');
     expect(s.scrollSpeed, closeTo(1.8, 0.001));
-    expect(s.airSensitivity, closeTo(3.2, 0.001));
+    expect(s.airSensitivity, closeTo(3.5, 0.001));
     expect(s.hapticLevel, 'strong');
     expect(s.keyLabel('custom1'), 'F4');
+  });
+
+  test('四组 DPI 默认互不相同，按平台生效、可分别修改并持久化', () async {
+    final s = await freshSettings();
+    expect(AppSettings.dpiMin, 100);
+    expect(AppSettings.dpiMax, 1000);
+    expect(AppSettings.dpiStep, 50);
+    expect(s.touchpadDpiWin, 500);
+    expect(s.touchpadDpiMac, 400);
+    expect(s.airDpiWin, 500);
+    expect(s.airDpiMac, 450);
+    expect(s.platformMode, 'win');
+    expect(s.touchpadDpi, 500);
+    expect(s.airDpi, 500);
+    expect(s.touchpadSensitivity, closeTo(2.5, 0.001));
+    expect(s.airSensitivity, closeTo(2.5, 0.001));
+
+    await s.setAirDpiWin(950);
+    await s.setAirDpiMac(900);
+    await s.setTouchpadDpiWin(650);
+    await s.setTouchpadDpiMac(450);
+    // 越界/非 50 步进值自动归一化到 100~1000、50 步进
+    await s.setAirDpiWin(12345);
+    await s.setTouchpadDpiMac(10);
+    await s.load();
+    expect(s.airDpiWin, 1000);
+    expect(s.airDpiMac, 900);
+    expect(s.touchpadDpiWin, 650);
+    expect(s.touchpadDpiMac, 100);
+
+    await s.setPlatformMode('mac');
+    expect(s.touchpadDpi, 100);
+    expect(s.touchpadSensitivity, closeTo(0.5, 0.001));
+    expect(s.airDpi, 900);
+    expect(s.airSensitivity, closeTo(4.5, 0.001));
+
+    await s.setPlatformMode('win');
+    expect(s.touchpadDpi, 650);
+    expect(s.airDpi, 1000);
+    await s.setPlatformMode('win');
+  });
+
+  test('旧版单一 air.sensitivity 仅在新 DPI 键缺失时迁移到双模式', () async {
+    SharedPreferences.setMockInitialValues({'air.sensitivity': 3.2});
+    final s = AppSettings.instance;
+    await s.load();
+    expect(s.airDpiWin, 650);
+    expect(s.airDpiMac, 650);
+    expect(s.airSensitivity, closeTo(3.25, 0.001));
+    expect(s.touchpadDpiWin, 500);
+    expect(s.touchpadDpiMac, 400);
+
+    SharedPreferences.setMockInitialValues({
+      'air.sensitivity': 3.2,
+      'air.dpiWin': 850,
+      'air.dpiMac': 550,
+    });
+    await s.load();
+    expect(s.airDpiWin, 850);
+    expect(s.airDpiMac, 550);
+  });
+
+  test('电脑端 profile 的四组 DPI 优先于旧 sensitivity / airSensitivity', () async {
+    final s = await freshSettings();
+    await s.applyRemoteProfile({
+      'platformMode': 'mac',
+      'touchpadDpiWin': 650,
+      'touchpad_dpi_mac': 450,
+      'airDpiWin': 950,
+      'airmouse': {'dpiMac': 750, 'sensitivity': 4.9},
+      'sensitivity': 2.5,
+      'airSensitivity': 2.6,
+    });
+    expect(s.touchpadDpiWin, 650);
+    expect(s.touchpadDpiMac, 450);
+    expect(s.airDpiWin, 950);
+    expect(s.airDpiMac, 750);
+    expect(s.touchpadDpi, 450);
+    expect(s.airDpi, 750);
+    await s.setPlatformMode('win');
   });
 
   test('屏幕方向策略：默认竖屏，仅 MAC 全屏横屏，WIN 与弹层恢复竖屏', () async {

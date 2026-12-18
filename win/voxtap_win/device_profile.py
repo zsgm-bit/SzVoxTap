@@ -21,6 +21,11 @@ from .paths import config_dir as _user_config_dir
 DEFAULTS = {
     # 飞鼠（airmouse.py 的 sensitivity 在这里叫 airSensitivity，避免与触控板速度撞名）
     "airSensitivity": 2.6,
+    # 四组独立 DPI（与手机 AppSettings 默认值一致：触控板/飞鼠 × WIN/MAC）
+    "touchpadDpiWin": 500,
+    "touchpadDpiMac": 400,
+    "airDpiWin": 500,
+    "airDpiMac": 450,
     "airSmoothing": 0.55,
     "airInvertY": False,
     "arrowColor": "#26B36B",
@@ -67,6 +72,9 @@ DEFAULTS = {
 }
 
 _HAPTIC_LEVELS = ("system", "light", "medium", "strong")
+# DPI 范围与手机端 AppSettings 一致：100~1000，步进 50（1000 DPI = 5.0x）
+DPI_MIN, DPI_MAX, DPI_STEP = 100, 1000, 50
+SIDE_LABEL_MAX_LEN = 12
 _HAPTIC_RHYTHMS = ("system", "short", "standard", "double", "long")
 _PLATFORM_MODES = ("win", "mac")
 _LONG_ACTIONS = ("right", "middle", "off")
@@ -122,6 +130,24 @@ def _as_float(value, lo: float, hi: float, default: float) -> float:
     return min(hi, max(lo, f))
 
 
+def _as_dpi(value, default: int) -> int:
+    """DPI：100~1000，按 50 取整（与手机滑块/AppSettings 一致）。"""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return int(default)
+    if f != f:
+        return int(default)
+    n = int(round(f / float(DPI_STEP))) * DPI_STEP
+    return max(DPI_MIN, min(DPI_MAX, n))
+
+
+def _clean_side_label(value) -> str:
+    text = str(value or "")
+    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    return text.strip()[:SIDE_LABEL_MAX_LEN]
+
+
 def _as_bool(value, default: bool) -> bool:
     if isinstance(value, bool):
         return value
@@ -168,9 +194,14 @@ def _as_side_keys(value, default: list[dict]) -> list[dict]:
             return fallback
         action = _as_enum(item.get("action"), _SIDE_ACTIONS,
                           fallback[i]["action"])
-        out.append({"enabled": _as_bool(item.get("enabled"),
-                                        fallback[i]["enabled"]),
-                    "action": action})
+        slot = {"enabled": _as_bool(item.get("enabled"),
+                                    fallback[i]["enabled"]),
+                "action": action}
+        # 侧键自定义名称：仅非空时保留，保持旧配置文件结构不变
+        label = _clean_side_label(item.get("label", item.get("name")))
+        if label:
+            slot["label"] = label
+        out.append(slot)
     return out
 
 
@@ -182,6 +213,24 @@ def _clamp(data: dict) -> dict:
     d = data
     out["airSensitivity"] = _as_float(
         d.get("airSensitivity", 2.6), 1.0, 5.0, DEFAULTS["airSensitivity"])
+    tp = d.get("touchpad") if isinstance(d.get("touchpad"), dict) else {}
+    air = d.get("airmouse") if isinstance(d.get("airmouse"), dict) else {}
+    def dpi(src: dict, nested: str, flat: str, legacy: str, default: int) -> int:
+        if nested in src and src[nested] is not None:
+            return _as_dpi(src[nested], default)
+        value = d.get(flat, d.get(legacy, default))
+        return _as_dpi(value, default)
+
+    out["touchpadDpiWin"] = dpi(
+        tp, "dpiWin", "touchpadDpiWin", "touchpad_dpi_win",
+        DEFAULTS["touchpadDpiWin"])
+    out["touchpadDpiMac"] = dpi(
+        tp, "dpiMac", "touchpadDpiMac", "touchpad_dpi_mac",
+        DEFAULTS["touchpadDpiMac"])
+    out["airDpiWin"] = dpi(
+        air, "dpiWin", "airDpiWin", "air_dpi_win", DEFAULTS["airDpiWin"])
+    out["airDpiMac"] = dpi(
+        air, "dpiMac", "airDpiMac", "air_dpi_mac", DEFAULTS["airDpiMac"])
     out["airSmoothing"] = _as_float(
         d.get("airSmoothing", d.get("smoothing", 0.55)),
         0.0, 0.8, DEFAULTS["airSmoothing"])
@@ -327,7 +376,8 @@ def to_phone(cfg: dict) -> dict:
 
     保留全部统一字段；另外带上旧 CTRL 分支认识的别名（smoothing / invertY /
     arrowSize），颜色按手机 AppSettings 的 ARGB 整数输出。触控板速度仍叫
-    `sensitivity`，飞鼠速度用 `airSensitivity`，两者不会互相覆盖。
+    `sensitivity`，飞鼠速度用 `airSensitivity`，两者不会互相覆盖；四组 DPI
+    （touchpadDpiWin/Mac、airDpiWin/Mac）单独下发，手机端优先使用 DPI。
     """
     clean = _clamp(cfg or {})
     out = dict(clean)

@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -7,11 +7,11 @@ import 'package:material_ui/material_ui.dart';
 import '../services/air_mouse.dart';
 import '../services/app_config.dart';
 import '../services/app_settings.dart';
-import '../services/audio_service.dart';
 import '../services/ble_service.dart';
 import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import '../services/input_mode.dart';
+import '../services/link_quality.dart';
 import '../services/screen_mode.dart';
 import '../widgets/chat_input_bar.dart';
 import '../widgets/control_cluster.dart';
@@ -47,20 +47,20 @@ class _PadPageState extends State<PadPage> {
   DateTime _lastEnsure = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _bootstrap() async {
-    // HID 与 BLE 语音是基础服务：不管用户当前选择蓝牙、网络还是线缆，
-    // 都常驻自动注册与广播，由原生看门狗与周期保活持续维持。
+    // 蓝牙（HID 注册 / BLE 广播）只在用户明确切到蓝牙模式后才允许启动；
+    // 默认网络模式（TCP）下不做任何蓝牙活动。这里只挂监听与保活定时器，
+    // 由 TransportService 在切换到蓝牙模式时负责首次启动与权限申请。
     _transport = TransportService.instance;
     TransportService.instance.addListener(_syncBaseServices);
-    // 仅首次进入主页时允许申请一次权限；后续定时/状态触发的保活全部静默，
-    // 绝不从后台再弹权限框（否则会与扫码页的相机权限请求冲突）。
-    await _ensureBaseServices(force: true, silent: false);
+    _syncBaseServices();
     _baseTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!mounted) return;
+      if (!TransportService.instance.bluetoothMode) return;
       final hid = HidService.instance;
       final ble = BleService.instance;
       final hidMissing = hid.enabled && !hid.registered;
-      final bleMissing = ble.state != BleState.advertising &&
-          ble.state != BleState.connected;
+      final bleMissing =
+          ble.state != BleState.advertising && ble.state != BleState.connected;
       if (hidMissing || bleMissing) {
         unawaited(_ensureBaseServices());
       }
@@ -68,6 +68,7 @@ class _PadPageState extends State<PadPage> {
   }
 
   Future<void> _syncBaseServices() async {
+    if (!TransportService.instance.bluetoothMode) return;
     final hid = HidService.instance;
     final ble = BleService.instance;
     if ((hid.enabled && !hid.registered) ||
@@ -77,10 +78,12 @@ class _PadPageState extends State<PadPage> {
     }
   }
 
-  Future<void> _ensureBaseServices({bool force = false, bool silent = true}) async {
+  Future<void> _ensureBaseServices({bool silent = true}) async {
+    // 再次确认：非蓝牙模式下绝不触发任何蓝牙注册/广播（哪怕状态短暂变化）。
+    if (!TransportService.instance.bluetoothMode) return;
     if (_ensuring) return;
     final now = DateTime.now();
-    if (!force && now.difference(_lastEnsure).inMilliseconds < 1200) return;
+    if (now.difference(_lastEnsure).inMilliseconds < 1200) return;
     _lastEnsure = now;
     _ensuring = true;
     try {
@@ -95,6 +98,7 @@ class _PadPageState extends State<PadPage> {
           debugPrint('❌ hid.register FAILED: $e');
         }
       }
+      if (!TransportService.instance.bluetoothMode) return;
       final ble = BleService.instance;
       if (ble.state == BleState.idle || ble.state == BleState.error) {
         try {
@@ -146,15 +150,15 @@ class _PadPageState extends State<PadPage> {
         titleSpacing: 12,
         title: const _LogoText(),
         actions: [
-          // HID 开关（默认开）
+          // 触控 / 触控关（点按回到触控板，长按切 HID 总开关）
           const _ModeToggle(),
-          const _AirMouseToggle(),
+          // 飞鼠开关（MAC 模式禁用飞鼠，不显示入口）
+          if (InputModeController.airMouseAllowed) const _AirMouseToggle(),
           IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsPage()),
-            ),
+            onPressed: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const SettingsPage())),
           ),
         ],
       ),
@@ -171,7 +175,6 @@ class _PadPageState extends State<PadPage> {
                     Positioned.fill(child: Touchpad()),
                     // 光标预览窗落在操控区内部（标题行以下）。
                     Positioned(right: 10, top: 44, child: _CursorMap()),
-                    Positioned(left: 10, top: 10, child: _AirHint()),
                   ],
                 ),
               ),
@@ -186,17 +189,19 @@ class _PadPageState extends State<PadPage> {
               const SizedBox(height: 40),
               const ChatInputBar(),
               const SizedBox(height: 6),
-              // 底栏（原型顺序）：未连接胶囊 | HID | 模式 3 · ...
+              // 底栏：未连接胶囊 | HID | 音频流信息 + 最弱网络提示；下方一行仅放
+              // 飞鼠卡边/回中提示。
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   const _StatusChips(),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   const _HidChip(),
                   const SizedBox(width: 8),
-                  Flexible(child: _ModeHint()),
+                  Flexible(child: _StreamHint()),
                 ],
               ),
+              const _BottomHintBar(showNetwork: false),
               if (settings.debugMode && AppConfig.showDebug) ...[
                 const SizedBox(height: 6),
                 const DebugHud(),
@@ -232,39 +237,25 @@ class _MacFullPad extends StatelessWidget {
               showMouseButtons: false,
             ),
           ),
-          // 飞鼠光标预览 / 提示：不拦截触控板触摸
+          // 飞鼠光标预览：不拦截触控板触摸（卡边/回中提示在 Touchpad 内统一显示）
           Positioned(
             left: pad.left + 12,
             top: pad.top + 12,
-            child: const IgnorePointer(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _CursorMap(),
-                  SizedBox(height: 8),
-                  _AirHint(),
-                ],
-              ),
-            ),
+            child: const IgnorePointer(child: _CursorMap()),
           ),
           // 左侧 3 个快捷键
           Positioned(
             left: pad.left + 8,
             top: pad.top + 8,
             bottom: pad.bottom + 8,
-            child: Center(
-              child: _MacSideColumn(slots: settings.leftSideKeys),
-            ),
+            child: Center(child: _MacSideColumn(slots: settings.leftSideKeys)),
           ),
           // 右侧 3 个快捷键
           Positioned(
             right: pad.right + 8,
             top: pad.top + 8,
             bottom: pad.bottom + 8,
-            child: Center(
-              child: _MacSideColumn(slots: settings.rightSideKeys),
-            ),
+            child: Center(child: _MacSideColumn(slots: settings.rightSideKeys)),
           ),
           // 右上角小型「切换 WIN / 设置」胶囊
           if (settings.macCapsuleVisible)
@@ -283,6 +274,13 @@ class _MacFullPad extends StatelessWidget {
                 child: Opacity(opacity: 0.8, child: DebugHud()),
               ),
             ),
+          // 弱网/断连状态提示：MAC 全屏没有底栏，放在屏幕底部居中并自动恢复
+          Positioned(
+            left: pad.left + 90,
+            right: pad.right + 90,
+            bottom: pad.bottom + 12,
+            child: const IgnorePointer(child: _BottomHintBar()),
+          ),
         ],
       ),
     );
@@ -305,9 +303,8 @@ class _MacCapsule extends StatelessWidget {
 
   void _openSettings(BuildContext context) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const SettingsPage()),
-    );
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const SettingsPage()));
   }
 
   @override
@@ -462,11 +459,14 @@ class _MacSideKeyState extends State<_MacSideKey> with WidgetsBindingObserver {
       animation: AppSettings.instance,
       builder: (context, _) {
         final key = widget.slot.action;
+        final slotName = widget.slot.label.trim();
         final custom = AppSettings.instance.keyLabels[key];
-        final label = (custom != null && custom.isNotEmpty)
-            ? custom
-            : AppSettings.sideKeyLabel(key);
-        final fontSize = label.length >= 4 ? 11.0 : 12.5;
+        final label = slotName.isNotEmpty
+            ? slotName
+            : ((custom != null && custom.isNotEmpty)
+                  ? custom
+                  : AppSettings.sideKeyLabel(key));
+        final fontSize = label.length >= 4 ? 11.5 : 13.0;
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: (e) => _press(e.pointer),
@@ -474,15 +474,17 @@ class _MacSideKeyState extends State<_MacSideKey> with WidgetsBindingObserver {
           onPointerCancel: (e) => _release(e.pointer, fire: false),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 90),
-            width: 72,
-            height: 52,
+            width: 76,
+            height: 68,
             decoration: BoxDecoration(
               color: _down
                   ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
                   : const Color(0xFF151922).withValues(alpha: 0.72),
               borderRadius: BorderRadius.circular(13),
               border: Border.all(
-                color: _down ? const Color(0xFF7FA6FF) : const Color(0xFF2A2F3A),
+                color: _down
+                    ? const Color(0xFF7FA6FF)
+                    : const Color(0xFF2A2F3A),
                 width: _down ? 1.5 : 1,
               ),
             ),
@@ -572,9 +574,7 @@ class _ModeToggle extends StatelessWidget {
         // 原型顶栏是「模式切换」：触控 / 飞鼠，而不是 HID 开关。
         // 点一下回到触控（关飞鼠）；长按才切 HID 总开关，避免占一个胶囊。
         final on = InputModeController.instance.mode != InputMode.airmouse;
-        final color = on
-            ? const Color(0xFF26B36B)
-            : const Color(0xFF6E7686);
+        final color = on ? const Color(0xFF26B36B) : const Color(0xFF6E7686);
         final label = hid.enabled ? '触控' : '触控关';
         return GestureDetector(
           onTap: () {
@@ -593,7 +593,11 @@ class _ModeToggle extends StatelessWidget {
             ),
             child: Text(
               label,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
             ),
           ),
         );
@@ -617,15 +621,18 @@ class _StatusChips extends StatelessWidget {
         final anyConnected = hid.ready || ble.connected || tcp.tcpConnected;
         final color = error != null
             ? const Color(0xFFE85D5D)
-            : (anyConnected ? const Color(0xFF26B36B) : const Color(0xFF6E7686));
+            : (anyConnected
+                  ? const Color(0xFF26B36B)
+                  : const Color(0xFF6E7686));
         final label = error != null
             ? '配对失败'
             : !anyConnected
-                ? '未连接'
-                : tcp.tcpConnected
-                    ? (tcp.tcpMode ?? 'TCP 已连')
-                    : (hid.channel == 'bt' ? 'HID 已连' : '已连接');
-        final detail = error ??
+            ? '未连接'
+            : tcp.tcpConnected
+            ? (tcp.tcpMode ?? 'TCP 已连')
+            : (hid.channel == 'bt' ? 'HID 已连' : '已连接');
+        final detail =
+            error ??
             'BLE=${ble.connected} · HID=${hid.channel} · TCP=${tcp.tcpConnected}'
                 '${tcp.tcpAddress == null ? '' : ' (${tcp.tcpAddress})'}';
         return Row(
@@ -633,7 +640,10 @@ class _StatusChips extends StatelessWidget {
             Tooltip(
               message: detail,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
                 decoration: BoxDecoration(
                   color: anyConnected || error != null
                       ? color.withValues(alpha: 0.18)
@@ -809,46 +819,6 @@ class _CursorMap extends StatelessWidget {
   }
 }
 
-/// 飞鼠状态提示（卡边 / 回中结果），2 秒后自动消失
-class _AirHint extends StatelessWidget {
-  const _AirHint();
-
-  @override
-  Widget build(BuildContext context) {
-    final link = CursorLink.instance;
-    return AnimatedBuilder(
-      animation: link,
-      builder: (context, _) {
-        final text = link.hint;
-        if (text == null ||
-            InputModeController.instance.mode != InputMode.airmouse) {
-          return const SizedBox.shrink();
-        }
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1A1206).withValues(alpha: 0.9),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFF6B4A12)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.info_outline_rounded,
-                  size: 12, color: Color(0xFFF0A020)),
-              const SizedBox(width: 5),
-              Text(
-                text,
-                style: const TextStyle(fontSize: 11, color: Color(0xFFE8C88A)),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
 /// 底栏 HID 标签：原型里它是独立一段，不参与连接状态胶囊。
 class _HidChip extends StatelessWidget {
   const _HidChip();
@@ -873,23 +843,175 @@ class _HidChip extends StatelessWidget {
   }
 }
 
-class _ModeHint extends StatelessWidget {
+/// 底栏音频流信息：保留「音频流直传 · 20ms · 延迟 xx ms」。
+/// 弱网状态只用颜色表达（弱网橙、暂停/断连红），不再显示文字；
+/// 详情放在 Tooltip 里，长按/悬停可见。
+class _StreamHint extends StatelessWidget {
+  const _StreamHint();
+
   @override
   Widget build(BuildContext context) {
-    final audio = AudioService.instance;
+    final controller = InputModeController.instance;
     final tcp = TransportService.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge([audio, tcp]),
+      animation: Listenable.merge([controller, tcp]),
       builder: (context, _) {
         // 帧长是编码参数（Opus 20ms），延迟是实测的端到端时延：
         // 采集一帧 + 半程网络 RTT（ping/pong 测出来）+ 电脑端解码注入约 2ms。
         final lat = tcp.latencyMs;
         final latText = lat == null ? '延迟 --' : '延迟 $lat ms';
-        return Text(
-          '模式 3 · 音频流直传 · 20ms · $latText',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 11, color: Color(0xFF5E6675)),
+        final paused = controller.pointerPaused;
+        final weak = !paused && tcp.linkQuality == LinkQuality.weak;
+        final netColor = paused
+            ? const Color(0xFFE85D5D)
+            : weak
+            ? const Color(0xFFF0A020)
+            : const Color(0xFF5E6675);
+        final tip = paused
+            ? '链路异常：触控/飞鼠已暂停，仅保留按键/语音/文字；恢复后自动继续'
+            : weak
+            ? '网络波动 · 已自动优化触控'
+            : '音频流直传 · 端到端延迟';
+        return Tooltip(
+          message: tip,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (paused || weak) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: netColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  '音频流直传 · 20ms · $latText',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: netColor),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 底栏状态提示行：飞鼠卡边/回中提示；MAC 全屏（没有底栏）时同时承载
+/// 弱网/断连暂停状态与弱网软提示。弱网恢复后由 InputModeController /
+/// TransportService 自动恢复指针，无需手动确认。
+class _BottomHintBar extends StatelessWidget {
+  const _BottomHintBar({this.showNetwork = true});
+
+  /// 是否展示弱网/断连状态（WIN 底栏已精简显示，MAC 全屏需要）。
+  final bool showNetwork;
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = InputModeController.instance;
+    final link = CursorLink.instance;
+    final tcp = TransportService.instance;
+    return AnimatedBuilder(
+      animation: Listenable.merge([controller, link, tcp, AirMouse.instance]),
+      builder: (context, _) {
+        final children = <Widget>[];
+        if (showNetwork) {
+          if (controller.pointerPaused) {
+            children.add(const _NetColorBar(severe: true));
+          } else if (tcp.linkQuality == LinkQuality.weak) {
+            children.add(const _NetColorBar(severe: false));
+          }
+        }
+        if (controller.mode == InputMode.airmouse && link.hint != null) {
+          children.add(const _AirHint());
+        }
+        if (children.isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 4,
+            children: children,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 弱网 / 断连状态：只用颜色小色条提示（橙=弱网，红=暂停/断连），
+/// 不显示文字；详情放在 Tooltip 里。MAC 全屏没有底栏时使用。
+class _NetColorBar extends StatelessWidget {
+  const _NetColorBar({required this.severe});
+
+  final bool severe;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = severe ? const Color(0xFFE85D5D) : const Color(0xFFF0A020);
+    return Tooltip(
+      message: severe ? '链路异常：触控/飞鼠已暂停，恢复后自动继续' : '网络波动 · 已自动优化触控',
+      child: Container(
+        width: 30,
+        height: 5,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(3),
+        ),
+      ),
+    );
+  }
+}
+
+/// 飞鼠状态提示（卡边 / 回中结果），显示在底栏，2 秒后自动消失。
+class _AirHint extends StatelessWidget {
+  const _AirHint();
+
+  @override
+  Widget build(BuildContext context) {
+    final link = CursorLink.instance;
+    return AnimatedBuilder(
+      animation: link,
+      builder: (context, _) {
+        final text = link.hint;
+        if (text == null ||
+            InputModeController.instance.mode != InputMode.airmouse) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1206).withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF6B4A12)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.info_outline_rounded,
+                size: 12,
+                color: Color(0xFFF0A020),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                text,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: Color(0xFFE8C88A),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );

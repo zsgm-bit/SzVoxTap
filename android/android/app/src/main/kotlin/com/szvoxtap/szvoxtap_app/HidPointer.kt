@@ -148,8 +148,9 @@ class HidPointer(
         )
     }
 
-    private val manager =
+    private val manager: BluetoothManager? by lazy {
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    }
     private val prefs =
         context.getSharedPreferences("szvoxtap", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
@@ -188,7 +189,7 @@ class HidPointer(
     val isRegistered: Boolean
         get() = registered || (wantRegistered && hid != null)
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor by lazy { Executors.newSingleThreadExecutor() }
     private val reconnectAttempts = AtomicInteger(0)
 
     private val callback = object : BluetoothHidDevice.Callback() {

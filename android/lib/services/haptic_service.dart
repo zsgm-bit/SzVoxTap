@@ -85,6 +85,33 @@ class HapticService {
     }
   }
 
+  /// 链路状态专用反馈：只覆盖三个瞬间，弱网程度变化不追加震动
+  ///（避免干扰空中鼠标操作）。
+  /// - enterWeak：进入弱网 ~20ms 轻震
+  /// - disconnected：进入断连 ~80ms
+  /// - recovered：恢复确认完成 ~15ms
+  static const Map<String, int> linkDurations = {
+    'enterWeak': 20,
+    'disconnected': 80,
+    'recovered': 15,
+  };
+
+  Future<void> linkFeedback(String event) async {
+    final s = AppSettings.instance;
+    if (!s.hapticEnabled) return;
+    final ms = linkDurations[event];
+    if (ms == null) return;
+    try {
+      final ok = await NativeBridge.instance.haptic(
+        durations: <int>[ms],
+        amplitudes: <int>[event == 'disconnected' ? 200 : 90],
+      );
+      if (!ok) await _systemFeedback();
+    } catch (_) {
+      await _systemFeedback();
+    }
+  }
+
   /// 系统默认触感（跟随系统触感反馈开关与厂商手感）。
   Future<void> _systemFeedback() async {
     try {

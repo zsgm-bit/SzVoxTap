@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/air_mouse.dart';
 import '../services/app_settings.dart';
+import '../services/audio_service.dart';
 import '../services/ble_service.dart';
 import '../services/debug_log.dart';
 import '../services/hid_service.dart';
@@ -20,14 +21,31 @@ class DebugHud extends StatelessWidget {
     final hid = HidService.instance;
     final ble = BleService.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge(
-          [t, hid, ble, AirMouse.instance, AppSettings.instance, DebugLog.instance,
-           InputModeController.instance]),
+      animation: Listenable.merge([
+        t,
+        hid,
+        ble,
+        AudioService.instance,
+        AirMouse.instance,
+        AppSettings.instance,
+        DebugLog.instance,
+        InputModeController.instance,
+      ]),
       builder: (context, _) {
-        final lines = DebugLog.instance.lines;
-        final tail = lines.length <= maxLines
-            ? lines
-            : lines.sublist(lines.length - maxLines);
+        // 最新日志在上，单行限长，避免一条超长连接码把整块浮层占满。
+        final audio = AudioService.instance;
+        final voice = audio.active
+            ? (audio.recording ? '录音中' : '启动中')
+            : audio.status;
+        final tail = DebugLog.instance.lines
+            .where((line) => !line.contains('tcp: auto reconnect'))
+            .map(
+              (line) => line.length > 78 ? '${line.substring(0, 78)}…' : line,
+            )
+            .toList()
+            .reversed
+            .take(maxLines)
+            .toList();
         final air = AirMouse.instance;
         return Container(
           width: double.infinity,
@@ -46,6 +64,7 @@ class DebugHud extends StatelessWidget {
                 '  HID=${hid.channel}(${hid.statusText})'
                 '  BLE=${ble.state.name}/${ble.connected}'
                 '  飞鼠=${InputModeController.instance.mode == InputMode.airmouse ? (air.armed ? 'armed' : 'on') : 'off'}'
+                '  语音=$voice'
                 '  模式=${AppSettings.instance.platformMode}',
                 style: const TextStyle(
                   fontSize: 9.5,

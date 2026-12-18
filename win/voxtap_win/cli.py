@@ -37,7 +37,6 @@ def log(message: str) -> None:
 
 BUILTIN_LABELS = {
     "doubao_api": "豆包 API",
-    "doubao_sdk": "豆包本地 SDK",
     "wetype": "微信",
     "qwen": "通义千问",
     "baidu": "百度",
@@ -131,6 +130,8 @@ def check_engine(args) -> int:
     # 与 asr.create_engine 相同的决策顺序：环境变量 → auto → custom → 内置 → 兜底
     env_engine = os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip()
     name = str(args.engine or "").strip() or "doubao_api"
+    if not env_engine:
+        name = asr.normalize_engine_name(name)
     if env_engine:
         print("[信息] 环境变量注入：VOX_ASR_ENGINE_MODULE=%s（CLI 不导入验证）" % env_engine)
         print("最终后端：环境变量注入模块 %s" % env_engine)
@@ -209,12 +210,13 @@ def test_engine_cli(args) -> int:
     from . import asr, engine_config
 
     name = str(args.engine or "").strip() or "doubao_api"
+    name = asr.normalize_engine_name(name)
     if os.environ.get("VOX_ASR_ENGINE_MODULE", "").strip():
         print("引擎由 VOX_ASR_ENGINE_MODULE 注入，CLI 无法直接测试，请在 GUI 中测试。")
         return 1
     if name == "auto":
         try:
-            name = asr.resolve_auto_engine()
+            name = asr.normalize_engine_name(asr.resolve_auto_engine())
         except asr.AsrError as exc:
             print("无法测试 auto 引擎：%s" % exc)
             return 1

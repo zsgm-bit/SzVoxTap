@@ -39,6 +39,9 @@ datas += _tree(os.path.join(ROOT, "voxtap_win", "assets"),
 datas += _tree(os.path.join(ROOT, "webui"), "webui")
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
                "third_party/DoubaoVoiceIME/app")
+# 本地 SDK 打包态按 <_MEIPASS>/dll 找 DLL（见 app/voice_ime.py _bundled_dll_dir）
+datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app", "dll"),
+               "dll")
 
 hiddenimports = (
     collect_submodules("qrcode")
