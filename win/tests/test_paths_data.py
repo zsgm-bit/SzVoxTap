@@ -83,3 +83,58 @@ def test_upstream_resource_path_keeps_original_dir(tmp_path):
     find = paths._upstream_resource_path(str(tmp_path))
     assert find("opus.dll") == str(tmp_path / "opus.dll")
     assert find("nope.dll") == ""
+
+
+def test_data_dir_falls_back_to_appdata_under_program_files(monkeypatch, tmp_path):
+    """Win11 装在 Program Files 时不能往 exe 目录写（PermissionError [WinError 5]）。"""
+    exe_dir = tmp_path / "Program Files" / "SzVoxTap"
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.setenv("VOXTAP_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    # 让 _under_program_files 命中：把 ProgramFiles 环境变量指向 tmp_path/Program Files
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
+    result = paths.data_dir()
+    assert result == tmp_path / "config" / "SzVoxTapData"
+    assert not (exe_dir / "SzVoxTapData").exists(), "不应在 Program Files 下建目录"
+
+
+def test_data_dir_falls_back_when_exe_dir_not_writable(monkeypatch, tmp_path):
+    """即使不在 Program Files，实际不可写时也要回退（探测必须真建文件）。"""
+    exe_dir = tmp_path / "readonly"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "app.exe"))
+    monkeypatch.setenv("VOXTAP_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    # 非 Program Files 路径，但把 _is_writable 打成 False（模拟真实写失败）
+    monkeypatch.setattr(paths, "_is_writable", lambda d: False)
+    result = paths.data_dir()
+    assert result == tmp_path / "config" / "SzVoxTapData"
+
+
+def test_data_dir_prefers_exe_dir_when_writable(monkeypatch, tmp_path):
+    """便携部署（可写目录）：仍保持 exe 同目录，向后兼容。"""
+    exe_dir = tmp_path / "portable"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "app.exe"))
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.setattr(paths, "_under_program_files", lambda p: False)
+    result = paths.data_dir()
+    assert result == exe_dir / "SzVoxTapData"
+
+
+def test_is_writable_detects_real_write_failure(monkeypatch, tmp_path):
+    """os.access 会误判，探测必须真建临时文件且不留残留。"""
+    target = tmp_path / "SzVoxTapData"
+    assert paths._is_writable(target)
+    assert target.is_dir()
+    assert list(target.glob(".voxtap_write_probe_*")) == [], "探测文件应已删除"
+
+    # 模拟写探针抛 PermissionError
+    def deny(self, *a, **k):
+        raise PermissionError(5, "拒绝访问")
+
+    monkeypatch.setattr(paths.Path, "write_bytes", deny)
+    assert not paths._is_writable(tmp_path / "blocked")

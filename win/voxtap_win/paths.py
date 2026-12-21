@@ -55,22 +55,79 @@ def config_dir() -> Path:
         return Path(base) / APP_NAME
 
 
+def _is_writable(directory: Path) -> bool:
+    """真实探测目录可写：必须实际创建一个临时文件。
+
+    Windows 的 UAC 虚拟化会让 os.access(W_OK) 在受保护目录（Program Files）
+    返回 True，但普通用户 CreateFile 时抛 PermissionError，因此不能只看
+    os.access。这里在目标目录里创建一个唯一临时文件再删掉，最贴近真实写入。
+    """
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / (".voxtap_write_probe_%d" % os.getpid())
+        try:
+            probe.write_bytes(b"")
+        finally:
+            try:
+                probe.unlink()
+            except OSError:
+                pass
+        return True
+    except OSError:
+        return False
+
+
+def _program_files_dirs() -> list[Path]:
+    """Windows 受保护的程序安装目录（普通用户无写权限）。"""
+    if sys.platform != "win32":
+        return []
+    out: list[Path] = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        value = os.environ.get(key)
+        if value:
+            out.append(Path(value).resolve())
+    # 兜底：常见中文/英文路径，防止环境变量被精简
+    for drive in ("C:", "D:", "E:"):
+        out.append(Path(drive + os.sep + "Program Files"))
+        out.append(Path(drive + os.sep + "Program Files (x86)"))
+    return out
+
+
+def _under_program_files(path: Path) -> bool:
+    resolved = path.resolve()
+    for pf in _program_files_dirs():
+        try:
+            resolved.relative_to(pf)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def data_dir() -> Path:
-    """便携运行数据目录：打包后为 exe 同目录下的 `SzVoxTapData`。
+    """便携运行数据目录：优先 exe 同目录，不可写时回退到用户目录。
 
     上游 DoubaoVoiceIME 默认把 config.json / hotwords.txt / 设备标识 json /
     logs/ 直接写在 exe 同目录，程序目录会被一堆运行时文件弄乱。这里统一收进
     一个子文件夹；szVoxTap 自己的用户配置仍在 config_dir()（%APPDATA%\\szVoxTap）。
 
-    - `VOXTAP_DATA_DIR`：显式指定（测试与便携部署）。
-    - 打包态：`Path(sys.executable).parent / SzVoxTapData`
-    - 源码态：`win/ / SzVoxTapData`（bundle_root() 即 win/）
+    解析顺序：
+    - `VOXTAP_DATA_DIR`：显式指定（最高优先级，测试与便携部署）。
+    - 打包态：exe 同目录 `SzVoxTapData`；若 exe 位于 Program Files 或该目录
+      不可写（Win11 普通用户场景，历史 bug：PermissionError [WinError 5]），
+      回退到 `%APPDATA%\\szVoxTap\\SzVoxTapData`（用户目录恒可写）。
+    - 源码态：`win/ / SzVoxTapData`（bundle_root() 即 win/）。
     """
     override = os.environ.get("VOXTAP_DATA_DIR")
     if override:
         return Path(override).expanduser()
     if is_frozen():
-        return Path(sys.executable).resolve().parent / DATA_DIR_NAME
+        exe_dir = Path(sys.executable).resolve().parent
+        local = exe_dir / DATA_DIR_NAME
+        # Program Files 下先判定再探测，避免 UAC 虚拟化误判 os.access
+        if not _under_program_files(exe_dir) and _is_writable(local):
+            return local
+        return config_dir() / DATA_DIR_NAME
     return bundle_root() / DATA_DIR_NAME
 
 
