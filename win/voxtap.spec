@@ -5,8 +5,10 @@
     set VOX_BUILD_TAG=20261210132000
     .venv\\Scripts\\pyinstaller.exe --noconfirm --clean voxtap.spec
 
-默认产出 onedir（dist/szVoxTap_v<tag>/szVoxTap_v<tag>.exe，启动快）；
-加 `set VOX_ONEFILE=1` 则产出单文件 exe（启动时解包，慢几秒）。
+产物文件名必须带版本号（来自 voxtap_win.__version__，见 voxtap_win/packaging.py）：
+默认产出 onedir（dist/szVoxTap_v<version>_<tag>/szVoxTap_v<version>_<tag>.exe，启动快）；
+加 `set VOX_ONEFILE=1` 则产出单文件 dist/szVoxTap_v<version>_<tag>.exe（启动时解包，慢几秒）；
+不设 VOX_BUILD_TAG 时为 dist/szVoxTap_v<version>.exe。
 
 资源用 datas 铺在 `_MEIPASS` 下，相对结构与源码态 `win/` 保持一致：
     <root>/voxtap_win/assets/app.png
@@ -17,12 +19,19 @@ import ast
 import importlib.util
 import json
 import os
+import sys
 
 from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = os.path.abspath(os.getcwd())
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+# 版本号唯一来源：voxtap_win.__version__；NAME 必须带 _v<version>，不允许纯时间戳
+from voxtap_win import __version__ as APP_VERSION  # noqa: E402
+from voxtap_win.packaging import package_stem  # noqa: E402
+
 TAG = os.environ.get("VOX_BUILD_TAG", "").strip()
-NAME = "szVoxTap" + ("_v" + TAG if TAG else "")
+NAME = package_stem(APP_VERSION, TAG)
 ONEFILE = os.environ.get("VOX_ONEFILE", "0") == "1"
 
 
@@ -64,12 +73,13 @@ datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"),
 datas += _tree(os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app", "dll"),
                "dll")
 
-# 构建时间戳随包附带：界面显示 v0.6.0 (20261217113523)，与 exe 文件名一致
+# 构建信息随包附带：界面显示 v<version> (<tag>)，与 exe 文件名一致
 _build_info_dir = os.path.join(ROOT, "build", "build_info")
 os.makedirs(_build_info_dir, exist_ok=True)
 _build_info_path = os.path.join(_build_info_dir, "build_info.json")
 with open(_build_info_path, "w", encoding="utf-8") as _fh:
-    json.dump({"build_tag": TAG}, _fh, ensure_ascii=False)
+    json.dump({"version": APP_VERSION, "build_tag": TAG}, _fh,
+              ensure_ascii=False)
 datas.append((_build_info_path, "voxtap_win"))
 
 # 上游引擎是运行时从 _MEIPASS 目录 sys.path 动态 import 的，静态分析看不到它们，
@@ -108,7 +118,10 @@ def _upstream_imports(app_dir):
 
 
 hiddenimports = collect_submodules("qrcode") + _upstream_imports(
-    os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app"))
+    os.path.join(ROOT, "third_party", "DoubaoVoiceIME", "app")) + [
+    # 本地离线识别外挂插件宿主（随包只带 assets/plugins 下的外挂包模板）
+    "voxtap_win.local_engine",
+]
 
 # 用不到的重量级模块，排除后体积小一截
 excludes = [

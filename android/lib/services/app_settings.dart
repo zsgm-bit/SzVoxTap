@@ -17,6 +17,13 @@ class AppSettings extends ChangeNotifier {
   static const _kBootHid = 'boot.hidEnabled';
   static const _kBootTouchpad = 'boot.touchpadEnabled';
   static const _kBootAirMouse = 'boot.airMouseEnabled';
+  // 输入法出字模式（模式 1）：借第三方输入法语音转文字，走 TEXT 包发电脑。
+  static const _kVoiceMode = 'voice.mode';
+
+  /// 语音模式编号迁移标记：模式 4→2（输入法自动发送），原 2→3、3→4 顺延。
+  static const _kVoiceModeOrderV2 = 'voice.mode.orderV2';
+  static const _kImeAutoSend = 'voice.imeAutoSend';
+  static const _kImeAutoSendDelay = 'voice.imeAutoSendDelay';
   static const _kTwoFinger = 'gesture.twoFingerClick';
   static const _kThreeFinger = 'gesture.threeFingerClick';
   static const _kLongPressAction = 'gesture.longPressAction';
@@ -55,6 +62,8 @@ class AppSettings extends ChangeNotifier {
   static const _kMacCapsuleVisible = 'ui.macCapsuleVisible';
   static const _kMacCapsuleOpacity = 'ui.macCapsuleOpacity';
   static const _kSideKeys = 'touchpad.sideKeys';
+  static const _kMacFnKeys = 'mac.fnKeys';
+  static const _kPadTouchpadRatio = 'ui.padTouchpadRatio';
 
   /// 触控板当前对齐的系统：`win`（竖屏布局，默认）或 `mac`（横屏全屏触控板）。
   String _platformMode = 'win';
@@ -116,7 +125,6 @@ class AppSettings extends ChangeNotifier {
   bool _pressureClick = false;
   bool get pressureClick => _pressureClick;
 
-
   // ------------------------------------------------------------ 多指手势映射
   String _fourLeftAction = 'space_left';
   String _fourRightAction = 'space_right';
@@ -136,6 +144,10 @@ class AppSettings extends ChangeNotifier {
   String get fivePinchAction => _fivePinchAction;
   String get fiveSpreadAction => _fiveSpreadAction;
 
+  /// WIN 竖屏布局中触控板占可用高度的比例（拖动分割线可调，默认 0.38）
+  double _padTouchpadRatio = 0.38;
+  double get padTouchpadRatio => _padTouchpadRatio;
+
   // ------------------------------------------------------ MAC 全屏胶囊/侧键
   bool _macCapsuleVisible = true;
   double _macCapsuleOpacity = 0.85;
@@ -143,9 +155,94 @@ class AppSettings extends ChangeNotifier {
   double get macCapsuleOpacity => _macCapsuleOpacity;
 
   List<SideKeySlot> _leftSideKeys = List<SideKeySlot>.from(defaultLeftSideKeys);
-  List<SideKeySlot> _rightSideKeys = List<SideKeySlot>.from(defaultRightSideKeys);
+  List<SideKeySlot> _rightSideKeys = List<SideKeySlot>.from(
+    defaultRightSideKeys,
+  );
   List<SideKeySlot> get leftSideKeys => List.unmodifiable(_leftSideKeys);
   List<SideKeySlot> get rightSideKeys => List.unmodifiable(_rightSideKeys);
+
+  /// MAC 全屏 Fn 弹出面板里的自定义按键（可多个，如 F4 / F5 / 自定义键）。
+  /// 默认 F4（custom1，与电脑端按键映射的自定义键 1 对应）+ F5/F6/F7。
+  static const List<String> defaultMacFnKeys = ['custom1', 'f5', 'f6', 'f7'];
+
+  /// Fn 面板可选的按键目录（键 id → 默认键面名）。
+  static const List<(String, String)> macFnKeyCatalog = [
+    ('custom1', '自定义键 1'),
+    ('custom2', '自定义键 2'),
+    ('custom3', '自定义键 3'),
+    ('f1', 'F1'),
+    ('f2', 'F2'),
+    ('f3', 'F3'),
+    ('f4', 'F4'),
+    ('f5', 'F5'),
+    ('f6', 'F6'),
+    ('f7', 'F7'),
+    ('f8', 'F8'),
+    ('f9', 'F9'),
+    ('f10', 'F10'),
+    ('f11', 'F11'),
+    ('f12', 'F12'),
+    ('tab', 'Tab'),
+    ('del', 'Delete'),
+    ('ok', '回车'),
+    ('home', 'Home'),
+    ('backspace', 'Backspace'),
+  ];
+
+  static bool isMacFnKey(String id) => macFnKeyCatalog.any((e) => e.$1 == id);
+
+  /// Fn 面板按键显示名：电脑端下发的自定义键名优先，其次默认键名 / 旧侧键别名。
+  static String macFnKeyLabel(String id, [Map<String, String>? labels]) {
+    final custom = labels?[id];
+    if (custom != null && custom.isNotEmpty) return custom;
+    for (final (key, label) in macFnKeyCatalog) {
+      if (key == id) {
+        if (id == 'custom1') return 'F4';
+        if (id == 'custom2') return 'Backspace';
+        return label;
+      }
+    }
+    return id;
+  }
+
+  List<String> _macFnKeys = List<String>.from(defaultMacFnKeys);
+  List<String> get macFnKeys => List.unmodifiable(_macFnKeys);
+
+  Future<void> setMacFnKeys(List<String> keys) async {
+    final next = <String>[];
+    for (final id in keys) {
+      if (!isMacFnKey(id) || next.contains(id)) continue;
+      if (next.length >= 8) break;
+      next.add(id);
+    }
+    if (next.isEmpty) return;
+    if (next.length == _macFnKeys.length &&
+        List.generate(
+          next.length,
+          (i) => next[i] == _macFnKeys[i],
+        ).every((e) => e)) {
+      return;
+    }
+    _macFnKeys = next;
+    notifyListeners();
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setStringList(_kMacFnKeys, next);
+    } catch (_) {}
+  }
+
+  Future<void> toggleMacFnKey(String id) async {
+    if (!isMacFnKey(id)) return;
+    final next = List<String>.from(_macFnKeys);
+    if (next.contains(id)) {
+      if (next.length <= 1) return; // 至少保留一个
+      next.remove(id);
+    } else {
+      if (next.length >= 8) return; // 最多 8 个，保证 Fn 弹出面板不溢出屏幕
+      next.add(id);
+    }
+    await setMacFnKeys(next);
+  }
 
   static const List<SideKeySlot> defaultLeftSideKeys = [
     SideKeySlot(enabled: true, action: 'home'),
@@ -248,6 +345,25 @@ class AppSettings extends ChangeNotifier {
   /// 启动时是否默认打开飞鼠；默认关闭，避免一进 App 光标就跟着手机倾斜跑。
   bool _bootAirMouseEnabled = false;
   bool get bootAirMouseEnabled => _bootAirMouseEnabled;
+
+  // ------------------------------------------------------------ 输入法出字模式
+  /// 语音输入模式（VoiceMode.id）：1 输入法手动 / 2 输入法自动 / 3 手机本地识别 /
+  /// 4 音频流直传。持久化，避免重启后用户选的模式被重置回默认。
+  int _voiceMode = 4;
+  int get voiceMode => _voiceMode;
+
+  /// 输入法出字：识别到文字后是否自动发送到电脑（默认开）。
+  bool _imeAutoSend = true;
+  bool get imeAutoSend => _imeAutoSend;
+
+  /// 自动发送判稳延迟：文字停止变化多久后发送（毫秒）。
+  static const int imeAutoSendDelayDefaultMs = 700;
+  static const int imeAutoSendDelayMinMs = 300;
+  static const int imeAutoSendDelayMaxMs = 2000;
+  static int normImeAutoSendDelay(num value) =>
+      value.round().clamp(imeAutoSendDelayMinMs, imeAutoSendDelayMaxMs);
+  int _imeAutoSendDelay = imeAutoSendDelayDefaultMs;
+  int get imeAutoSendDelay => _imeAutoSendDelay;
 
   // ------------------------------------------------------------ 触控板手势
   /// 手势 → 鼠标键的映射。'off' 表示该手势不发送任何按键。
@@ -397,6 +513,24 @@ class AppSettings extends ChangeNotifier {
   bool _loaded = false;
   bool get loaded => _loaded;
 
+  /// 读取语音模式；旧版编号一次性迁移到新顺序（1 手动 / 2 自动 / 3 本地 / 4 音频流）：
+  /// 旧 4（输入法自动发送）→ 2，旧 2（本地识别）→ 3，旧 3（音频流直传）→ 4。
+  Future<int> _loadVoiceMode(SharedPreferences sp) async {
+    const def = 4; // 音频流直传
+    const valid = {1, 2, 3, 4};
+    final saved = sp.getInt(_kVoiceMode);
+    if (sp.getBool(_kVoiceModeOrderV2) ?? false) {
+      return valid.contains(saved) ? saved! : def;
+    }
+    const migrate = {1: 1, 2: 3, 3: 4, 4: 2};
+    final mapped = saved == null ? def : (migrate[saved] ?? def);
+    try {
+      if (mapped != saved) await sp.setInt(_kVoiceMode, mapped);
+      await sp.setBool(_kVoiceModeOrderV2, true);
+    } catch (_) {}
+    return mapped;
+  }
+
   Future<void> load() async {
     try {
       final sp = await SharedPreferences.getInstance();
@@ -404,6 +538,11 @@ class AppSettings extends ChangeNotifier {
       _bootHidEnabled = sp.getBool(_kBootHid) ?? true;
       _bootTouchpadEnabled = sp.getBool(_kBootTouchpad) ?? true;
       _bootAirMouseEnabled = sp.getBool(_kBootAirMouse) ?? false;
+      _voiceMode = await _loadVoiceMode(sp);
+      _imeAutoSend = sp.getBool(_kImeAutoSend) ?? true;
+      _imeAutoSendDelay = normImeAutoSendDelay(
+        sp.getInt(_kImeAutoSendDelay) ?? imeAutoSendDelayDefaultMs,
+      );
       _twoFingerClick = sp.getString(_kTwoFinger) ?? 'right';
       _threeFingerClick = sp.getString(_kThreeFinger) ?? 'middle';
       _longPressAction = sp.getString(_kLongPressAction) ?? 'lookup';
@@ -426,15 +565,25 @@ class AppSettings extends ChangeNotifier {
       _fourUpAction = sp.getString(_kFourUp) ?? 'off';
       _fourDownAction = sp.getString(_kFourDown) ?? 'show_desktop';
       _fiveTapAction = sp.getString(_kFiveTap) ?? 'voice';
-      _fiveDoubleTapAction =
-          sp.getString(_kFiveDoubleTap) ?? 'voice_always_on';
+      _fiveDoubleTapAction = sp.getString(_kFiveDoubleTap) ?? 'voice_always_on';
       _fivePinchAction = sp.getString(_kFivePinch) ?? 'launchpad';
       _fiveSpreadAction = sp.getString(_kFiveSpread) ?? 'show_desktop';
+      _padTouchpadRatio = (sp.getDouble(_kPadTouchpadRatio) ?? 0.38).clamp(
+        0.18,
+        0.72,
+      );
       _macCapsuleVisible = sp.getBool(_kMacCapsuleVisible) ?? true;
-      _macCapsuleOpacity =
-          (sp.getDouble(_kMacCapsuleOpacity) ?? 0.85).clamp(0.15, 1.0);
+      _macCapsuleOpacity = (sp.getDouble(_kMacCapsuleOpacity) ?? 0.85).clamp(
+        0.15,
+        1.0,
+      );
       _leftSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'left');
       _rightSideKeys = _decodeSideKeys(sp.getString(_kSideKeys), 'right');
+      final fnKeys = sp.getStringList(_kMacFnKeys);
+      if (fnKeys != null) {
+        final kept = fnKeys.where(isMacFnKey).toSet().toList();
+        _macFnKeys = kept.isEmpty ? List<String>.from(defaultMacFnKeys) : kept;
+      }
       _touchpadDpiWin = _normDpi(sp.getInt(_kTouchpadDpiWin) ?? 500);
       _touchpadDpiMac = _normDpi(sp.getInt(_kTouchpadDpiMac) ?? 400);
       final hasAirWin = sp.containsKey(_kAirDpiWin);
@@ -463,7 +612,8 @@ class AppSettings extends ChangeNotifier {
         final decoded = jsonDecode(rawLabels);
         if (decoded is Map) {
           _keyLabels = decoded.map(
-              (key, value) => MapEntry(key.toString(), value.toString()));
+            (key, value) => MapEntry(key.toString(), value.toString()),
+          );
         }
       }
     } catch (_) {
@@ -515,6 +665,28 @@ class AppSettings extends ChangeNotifier {
     _bootAirMouseEnabled = v;
     notifyListeners();
     await _persist(_kBootAirMouse, v);
+  }
+
+  Future<void> setVoiceMode(int id) async {
+    if (id == _voiceMode) return;
+    _voiceMode = id;
+    notifyListeners();
+    await _persist(_kVoiceMode, id);
+  }
+
+  Future<void> setImeAutoSend(bool v) async {
+    if (v == _imeAutoSend) return;
+    _imeAutoSend = v;
+    notifyListeners();
+    await _persist(_kImeAutoSend, v);
+  }
+
+  Future<void> setImeAutoSendDelay(int ms) async {
+    final v = normImeAutoSendDelay(ms);
+    if (v == _imeAutoSendDelay) return;
+    _imeAutoSendDelay = v;
+    notifyListeners();
+    await _persist(_kImeAutoSendDelay, v);
   }
 
   Future<void> setLongPressAction(String action) async {
@@ -571,9 +743,8 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// 只修改当前平台模式对应的触控板 DPI
-  Future<void> setTouchpadDpi(int v) => platformMode == 'mac'
-      ? setTouchpadDpiMac(v)
-      : setTouchpadDpiWin(v);
+  Future<void> setTouchpadDpi(int v) =>
+      platformMode == 'mac' ? setTouchpadDpiMac(v) : setTouchpadDpiWin(v);
 
   /// 只修改当前平台模式对应的飞鼠 DPI
   Future<void> setAirDpi(int v) =>
@@ -777,6 +948,14 @@ class AppSettings extends ChangeNotifier {
     await _persist(key, v);
   }
 
+  Future<void> setPadTouchpadRatio(double v) async {
+    final next = v.clamp(0.18, 0.72).toDouble();
+    if ((next - _padTouchpadRatio).abs() < 0.001) return;
+    _padTouchpadRatio = next;
+    notifyListeners();
+    await _persist(_kPadTouchpadRatio, next);
+  }
+
   Future<void> setMacCapsuleVisible(bool v) async {
     if (v == _macCapsuleVisible) return;
     _macCapsuleVisible = v;
@@ -800,18 +979,21 @@ class AppSettings extends ChangeNotifier {
       final action = item['action']?.toString() ?? '';
       if (!sideKeyActions.any((e) => e.$1 == action)) return null;
       final rawLabel = (item['label'] ?? item['name'] ?? '').toString().trim();
-      out.add(SideKeySlot(
-        enabled: item['enabled'] != false,
-        action: action,
-        label: rawLabel.length > 12 ? rawLabel.substring(0, 12) : rawLabel,
-      ));
+      out.add(
+        SideKeySlot(
+          enabled: item['enabled'] != false,
+          action: action,
+          label: rawLabel.length > 12 ? rawLabel.substring(0, 12) : rawLabel,
+        ),
+      );
     }
     return out;
   }
 
   List<SideKeySlot> _decodeSideKeys(String? raw, String side) {
     final fallback = List<SideKeySlot>.from(
-        side == 'left' ? defaultLeftSideKeys : defaultRightSideKeys);
+      side == 'left' ? defaultLeftSideKeys : defaultRightSideKeys,
+    );
     if (raw == null || raw.isEmpty) return fallback;
     try {
       final obj = jsonDecode(raw);
@@ -861,12 +1043,18 @@ class AppSettings extends ChangeNotifier {
     await _persist(_kSideKeys, encoded);
   }
 
-  Future<void> setSideKey(String side, int index,
-      {bool? enabled, String? action, String? label}) async {
+  Future<void> setSideKey(
+    String side,
+    int index, {
+    bool? enabled,
+    String? action,
+    String? label,
+  }) async {
     if (index < 0 || index >= 3) return;
     if (side != 'left' && side != 'right') return;
     final list = List<SideKeySlot>.from(
-        side == 'left' ? _leftSideKeys : _rightSideKeys);
+      side == 'left' ? _leftSideKeys : _rightSideKeys,
+    );
     final cur = list[index];
     var next = cur;
     if (enabled != null) next = next.copyWith(enabled: enabled);
@@ -950,19 +1138,25 @@ class AppSettings extends ChangeNotifier {
     }
 
     Future<void> boolField(
-        List<String> names, Future<void> Function(bool) setter) async {
+      List<String> names,
+      Future<void> Function(bool) setter,
+    ) async {
       final v = asBool(pick(names));
       if (v != null) await setter(v);
     }
 
     Future<void> numField(
-        List<String> names, Future<void> Function(double) setter) async {
+      List<String> names,
+      Future<void> Function(double) setter,
+    ) async {
       final v = asNum(pick(names));
       if (v != null) await setter(v.toDouble());
     }
 
     Future<void> textField(
-        List<String> names, Future<void> Function(String) setter) async {
+      List<String> names,
+      Future<void> Function(String) setter,
+    ) async {
       final v = pick(names);
       if (v is String) await setter(v);
     }
@@ -970,80 +1164,106 @@ class AppSettings extends ChangeNotifier {
     // ---- 平台 / 触控板 ----
     final platform = pick(['platformMode', 'platform_mode', 'systemMode']);
     if (platform != null) {
-      await setPlatformMode(platform.toString().toLowerCase() == 'mac'
-          ? 'mac'
-          : 'win');
+      await setPlatformMode(
+        platform.toString().toLowerCase() == 'mac' ? 'mac' : 'win',
+      );
     }
     final touchGroup = cfg['touchpad'];
     final touchMap = touchGroup is Map ? touchGroup : null;
-    final tpWin = asNum(pickIn(touchMap, ['dpiWin', 'touchpadDpiWin']) ??
-        pick(['touchpadDpiWin', 'touchpad_dpi_win', 'dpiWin']));
-    final tpMac = asNum(pickIn(touchMap, ['dpiMac', 'touchpadDpiMac']) ??
-        pick(['touchpadDpiMac', 'touchpad_dpi_mac', 'dpiMac']));
+    final tpWin = asNum(
+      pickIn(touchMap, ['dpiWin', 'touchpadDpiWin']) ??
+          pick(['touchpadDpiWin', 'touchpad_dpi_win', 'dpiWin']),
+    );
+    final tpMac = asNum(
+      pickIn(touchMap, ['dpiMac', 'touchpadDpiMac']) ??
+          pick(['touchpadDpiMac', 'touchpad_dpi_mac', 'dpiMac']),
+    );
     if (tpWin != null) await setTouchpadDpiWin(tpWin.round());
     if (tpMac != null) await setTouchpadDpiMac(tpMac.round());
     if (tpWin == null && tpMac == null) {
-      final tpSens = asNum(pickIn(touchMap, ['sensitivity'])) ??
-          asNum(pickIn(cfg, [
-            'touchpadSensitivity',
-            'touchpad_sensitivity',
-            'sensitivity',
-          ]));
+      final tpSens =
+          asNum(pickIn(touchMap, ['sensitivity'])) ??
+          asNum(
+            pickIn(cfg, [
+              'touchpadSensitivity',
+              'touchpad_sensitivity',
+              'sensitivity',
+            ]),
+          );
       if (tpSens != null) await setTouchpadSensitivity(tpSens.toDouble());
     }
     await numField(['scrollSpeed', 'scroll_speed'], setScrollSpeed);
-    await boolField(
-        ['multiFingerGestures', 'multiFinger', 'multi_finger'],
-        setMultiFingerGestures);
-    await boolField(
-        ['threeFingerDrag', 'three_finger_drag'], setThreeFingerDrag);
+    await boolField([
+      'multiFingerGestures',
+      'multiFinger',
+      'multi_finger',
+    ], setMultiFingerGestures);
+    await boolField([
+      'threeFingerDrag',
+      'three_finger_drag',
+    ], setThreeFingerDrag);
     await boolField(['pinchZoom', 'pinch_zoom'], setPinchZoom);
     await boolField(['rotateEnabled', 'rotate', 'rotation'], setRotateEnabled);
-    await boolField(
-        ['pressureClick', 'pressure_click'], setPressureClick);
+    await boolField(['pressureClick', 'pressure_click'], setPressureClick);
     await boolField(['edgeFilter', 'edge_filter'], setEdgeFilter);
     await boolField(['palmRejection', 'palm_rejection'], setPalmRejection);
-    await numField(['longPressMs', 'long_press_ms'],
-        (v) => setLongPressMs(v.round()));
+    await numField([
+      'longPressMs',
+      'long_press_ms',
+    ], (v) => setLongPressMs(v.round()));
     // 启动默认项也可由电脑端下发的 profile 覆盖
-    await boolField(['bootHidEnabled', 'boot_hid_enabled'],
-        setBootHidEnabled);
-    await boolField(['bootTouchpadEnabled', 'boot_touchpad_enabled'],
-        setBootTouchpadEnabled);
-    await boolField(['bootAirMouseEnabled', 'boot_air_mouse_enabled'],
-        setBootAirMouseEnabled);
-    await textField(['longPressAction', 'long_press_action'],
-        setLongPressAction);
-    await textField(['twoFingerClick', 'two_finger_click'],
-        setTwoFingerClick);
-    await textField(['threeFingerClick', 'three_finger_click'],
-        setThreeFingerClick);
+    await boolField(['bootHidEnabled', 'boot_hid_enabled'], setBootHidEnabled);
+    await boolField([
+      'bootTouchpadEnabled',
+      'boot_touchpad_enabled',
+    ], setBootTouchpadEnabled);
+    await boolField([
+      'bootAirMouseEnabled',
+      'boot_air_mouse_enabled',
+    ], setBootAirMouseEnabled);
+    await textField([
+      'longPressAction',
+      'long_press_action',
+    ], setLongPressAction);
+    await textField(['twoFingerClick', 'two_finger_click'], setTwoFingerClick);
+    await textField([
+      'threeFingerClick',
+      'three_finger_click',
+    ], setThreeFingerClick);
 
     // ---- 触感反馈 / 界面 ----
-    await boolField(['hapticEnabled', 'haptic', 'vibration'],
-        setHapticEnabled);
+    await boolField(['hapticEnabled', 'haptic', 'vibration'], setHapticEnabled);
     await textField(['hapticLevel', 'haptic_level'], setHapticLevel);
     await textField(['hapticRhythm', 'haptic_rhythm'], setHapticRhythm);
     await boolField(['showTrail', 'show_trail'], setShowTrail);
     await boolField(['debugMode', 'debug_mode'], setDebugMode);
     await boolField(['debugForward', 'debug_forward'], setDebugForward);
-    await boolField(
-        ['macCapsuleVisible', 'macCapsule', 'capsuleVisible'],
-        setMacCapsuleVisible);
-    await numField(
-        ['macCapsuleOpacity', 'capsuleOpacity'], setMacCapsuleOpacity);
+    await boolField([
+      'macCapsuleVisible',
+      'macCapsule',
+      'capsuleVisible',
+    ], setMacCapsuleVisible);
+    await numField([
+      'macCapsuleOpacity',
+      'capsuleOpacity',
+    ], setMacCapsuleOpacity);
 
     // ---- 四指 / 五指动作 ----
     final four = pick(['fourFinger', 'fourFingerActions', 'four']);
     for (final dir in ['left', 'right', 'up', 'down']) {
-      final v = pickIn(four is Map ? four : null, [dir]) ??
-          pick(['four${dir[0].toUpperCase()}${dir.substring(1)}Action',
-              'four_$dir', 'four${dir[0].toUpperCase()}${dir.substring(1)}']);
+      final v =
+          pickIn(four is Map ? four : null, [dir]) ??
+          pick([
+            'four${dir[0].toUpperCase()}${dir.substring(1)}Action',
+            'four_$dir',
+            'four${dir[0].toUpperCase()}${dir.substring(1)}',
+          ]);
       if (v is String) await setFourAction(dir, v);
     }
     final five = pick(['fiveFinger', 'fiveFingerActions', 'five']);
     for (final gesture in ['tap', 'double', 'pinch', 'spread']) {
-      final v = pickIn(five is Map ? five : null, [gesture]) ??
+      final v =
+          pickIn(five is Map ? five : null, [gesture]) ??
           pick([
             if (gesture == 'double') 'fiveDoubleTapAction',
             'five${gesture[0].toUpperCase()}${gesture.substring(1)}Action',
@@ -1079,18 +1299,20 @@ class AppSettings extends ChangeNotifier {
     // ---- 飞鼠参数 ----
     final airGroup = pick(['airmouse', 'airMouse', 'air']);
     final air = airGroup is Map ? airGroup : null;
-    dynamic airPick(List<String> names) =>
-        pickIn(air, names) ?? pick(names);
+    dynamic airPick(List<String> names) => pickIn(air, names) ?? pick(names);
     final airWin = asNum(airPick(['airDpiWin', 'air_dpi_win', 'dpiWin']));
     final airMac = asNum(airPick(['airDpiMac', 'air_dpi_mac', 'dpiMac']));
     if (airWin != null) await setAirDpiWin(airWin.round());
     if (airMac != null) await setAirDpiMac(airMac.round());
     if (airWin == null && airMac == null) {
       final airSens = asNum(
-          airPick(['airSensitivity', 'air_sensitivity', 'sensitivity']));
+        airPick(['airSensitivity', 'air_sensitivity', 'sensitivity']),
+      );
       if (airSens != null) await setAirSensitivity(airSens.toDouble());
     }
-    final airSmooth = asNum(airPick(['airSmoothing', 'air_smoothing', 'smoothing']));
+    final airSmooth = asNum(
+      airPick(['airSmoothing', 'air_smoothing', 'smoothing']),
+    );
     if (airSmooth != null) await setAirSmoothing(airSmooth.toDouble());
     final invert = asBool(airPick(['airInvertY', 'air_invert_y', 'invertY']));
     if (invert != null) await setAirInvertY(invert);
@@ -1125,6 +1347,9 @@ class SideKeySlot {
         label: label ?? this.label,
       );
 
-  Map<String, Object> toJson() =>
-      {'enabled': enabled, 'action': action, 'label': label};
+  Map<String, Object> toJson() => {
+    'enabled': enabled,
+    'action': action,
+    'label': label,
+  };
 }

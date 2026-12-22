@@ -409,7 +409,7 @@ class Pipeline:
                 self.session = None
                 log("本次录音已取消")
         elif cmd == "set_mode" and self.args.verbose:
-            log("手机端切到模式 %s（一期只处理模式 3 音频流）" % body.get("mode"))
+            log("手机端切到模式 %s（模式 4 音频流由电脑端识别）" % body.get("mode"))
         self._ack(packet.seq)
 
     def _handle_macro(self, name: str) -> None:

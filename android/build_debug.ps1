@@ -28,21 +28,30 @@ if (-not $env:FLUTTER_STORAGE_BASE_URL) { $env:FLUTTER_STORAGE_BASE_URL = 'https
 Set-Location (Join-Path $PSScriptRoot '.')
 Write-Output "cwd=$PWD"
 Write-Output "pubspec=$(Test-Path 'pubspec.yaml')"
-# 构建时间戳注入界面显示（0.6.0+2 (tag)），与导出包文件名一致
+# 构建时间戳注入界面显示（0.7.x+code (tag)），与导出包文件名一致
 $buildTag = $BuildTag
 if (-not $buildTag) { $buildTag = $env:VOX_BUILD_TAG }
 if (-not $buildTag) { $buildTag = Get-Date -Format 'yyyyMMddHHmmss' }
 Write-Output "buildTag=$buildTag"
+# 构建前清掉上一次的原始产物，避免旧版本 APK 被误当成本次产物贴上新版本号
+$apkDir = Join-Path $root 'android\build\app\outputs\flutter-apk'
+if (Test-Path $apkDir) {
+    Get-ChildItem $apkDir -Filter 'app-*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
+}
 & $flutter build apk --debug --dart-define=VOX_BUILD_TAG=$buildTag
 
 if ($LASTEXITCODE -eq 0) {
-    $apk = Join-Path $root 'android\build\app\outputs\flutter-apk\app-debug.apk'
-    if (Test-Path $apk) {
-        Write-Output ""
-        Write-Output "==== OK ===="
-        Write-Output "APK : $apk"
-        Write-Output "Size: $([math]::Round((Get-Item $apk).Length/1MB, 2)) MB"
+    # 产物文件名必须带版本号：app-debug.apk 复制为 szVoxTap_v<version>_<tag>_debug.apk
+    $py = Join-Path $root 'win\.venv\Scripts\python.exe'
+    if (-not (Test-Path $py)) { $py = 'python' }
+    & $py (Join-Path $root 'android\tools\package_apk.py') --tag $buildTag
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "FAILED: APK 版本化命名失败（产物文件名必须带版本号）"
+        exit 1
     }
+    Write-Output ""
+    Write-Output "==== OK ===="
+    Write-Output "versioned apk(s) in $apkDir"
 } else {
     Write-Output "FAILED exit=$LASTEXITCODE"
     exit 1

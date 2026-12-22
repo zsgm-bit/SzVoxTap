@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:szvoxtap_app/services/app_settings.dart';
+import 'package:szvoxtap_app/services/audio_service.dart';
 import 'package:szvoxtap_app/services/screen_mode.dart';
 
 void main() {
@@ -36,14 +37,16 @@ void main() {
     expect(s.fiveSpreadAction, 'show_desktop');
     expect(s.macCapsuleVisible, isTrue);
     expect(s.macCapsuleOpacity, closeTo(0.85, 0.001));
-    expect(
-      s.leftSideKeys.map((e) => e.action).toList(),
-      ['home', 'custom1', 'space'],
-    );
-    expect(
-      s.rightSideKeys.map((e) => e.action).toList(),
-      ['esc', 'custom2', 'tab'],
-    );
+    expect(s.leftSideKeys.map((e) => e.action).toList(), [
+      'home',
+      'custom1',
+      'space',
+    ]);
+    expect(s.rightSideKeys.map((e) => e.action).toList(), [
+      'esc',
+      'custom2',
+      'tab',
+    ]);
     expect(s.leftSideKeys.every((e) => e.enabled), isTrue);
     expect(s.rightSideKeys.every((e) => e.enabled), isTrue);
     // 触感反馈与震动强度/节奏默认跟随系统设置
@@ -132,28 +135,32 @@ void main() {
         {'enabled': true, 'action': 'esc'},
       ],
     });
-    expect(
-      s.leftSideKeys.map((e) => e.action).toList(),
-      ['custom3', 'volumeup', 'tab'],
-    );
+    expect(s.leftSideKeys.map((e) => e.action).toList(), [
+      'custom3',
+      'volumeup',
+      'tab',
+    ]);
     expect(s.leftSideKeys[1].enabled, isFalse);
     expect(s.leftSideKeys[2].enabled, isTrue, reason: '缺省 enabled 视为开启');
-    expect(
-      s.rightSideKeys.map((e) => e.action).toList(),
-      ['home', 'space', 'esc'],
-    );
+    expect(s.rightSideKeys.map((e) => e.action).toList(), [
+      'home',
+      'space',
+      'esc',
+    ]);
     expect(s.rightSideKeys[1].enabled, isFalse);
 
     await s.load();
-    expect(
-      s.leftSideKeys.map((e) => e.action).toList(),
-      ['custom3', 'volumeup', 'tab'],
-    );
+    expect(s.leftSideKeys.map((e) => e.action).toList(), [
+      'custom3',
+      'volumeup',
+      'tab',
+    ]);
     expect(s.leftSideKeys[1].enabled, isFalse);
-    expect(
-      s.rightSideKeys.map((e) => e.action).toList(),
-      ['home', 'space', 'esc'],
-    );
+    expect(s.rightSideKeys.map((e) => e.action).toList(), [
+      'home',
+      'space',
+      'esc',
+    ]);
 
     // 两边都非法：整包忽略，保持原值
     await s.setSideKeys({
@@ -179,10 +186,11 @@ void main() {
       ],
       'right': 'bad',
     });
-    expect(
-      s.leftSideKeys.map((e) => e.action).toList(),
-      ['home', 'esc', 'tab'],
-    );
+    expect(s.leftSideKeys.map((e) => e.action).toList(), [
+      'home',
+      'esc',
+      'tab',
+    ]);
     expect(s.rightSideKeys[0].action, 'home');
   });
 
@@ -428,5 +436,127 @@ void main() {
     expect(s.bootTouchpadEnabled, isFalse);
     expect(s.bootAirMouseEnabled, isTrue);
     expect(s.longPressMs, 1500);
+  });
+
+  test('语音模式持久化：默认音频流（模式 4），切到模式 1 后重启仍保持', () async {
+    final s = await freshSettings();
+    expect(s.voiceMode, 4); // 默认音频流直传
+
+    await s.setVoiceMode(1); // 用户切到「模式 1 · 输入法手动发送」
+    expect(s.voiceMode, 1);
+
+    await s.load(); // 模拟重启后重新加载
+    expect(s.voiceMode, 1);
+
+    await s.setVoiceMode(4);
+    await s.load();
+    expect(s.voiceMode, 4);
+  });
+
+  test('语音模式编号顺序：1 手动 / 2 自动 / 3 本地识别 / 4 音频流', () {
+    expect(VoiceMode.systemText.id, 1);
+    expect(VoiceMode.imeAutoSend.id, 2);
+    expect(VoiceMode.localAsr.id, 3);
+    expect(VoiceMode.audioStream.id, 4);
+    expect(VoiceMode.values.map((e) => e.id).toList(), [1, 2, 3, 4]);
+    expect(VoiceMode.fromId(1), VoiceMode.systemText);
+    expect(VoiceMode.fromId(2), VoiceMode.imeAutoSend);
+    expect(VoiceMode.fromId(3), VoiceMode.localAsr);
+    expect(VoiceMode.fromId(4), VoiceMode.audioStream);
+    expect(VoiceMode.fromId(2).title, '模式 2 · 输入法自动发送');
+    expect(VoiceMode.fromId(3).title, '模式 3 · 手机本地识别');
+    expect(VoiceMode.fromId(4).title, '模式 4 · 音频流直传');
+  });
+
+  test('语音模式 2「输入法自动发送」是独立模式并持久化', () async {
+    final s = await freshSettings();
+    await s.setVoiceMode(2);
+    expect(s.voiceMode, 2);
+    await s.load();
+    expect(s.voiceMode, 2);
+
+    final auto = VoiceMode.fromId(2);
+    final manual = VoiceMode.fromId(1);
+    final stream = VoiceMode.fromId(4);
+    expect(auto, VoiceMode.imeAutoSend);
+    expect(auto.id, 2);
+    expect(auto.available, isTrue);
+    expect(auto.isImeText, isTrue);
+    expect(manual.isImeText, isTrue);
+    expect(stream.isImeText, isFalse);
+    // 模式 1 与模式 2 是两个独立模式（id / 标题都不同）
+    expect(auto.id, isNot(manual.id));
+    expect(auto.title, isNot(manual.title));
+    expect(auto.title, contains('自动发送'));
+  });
+
+  test('旧版语音模式编号一次性迁移：旧 4→2、旧 2→3、旧 3→4', () async {
+    final s = AppSettings.instance;
+    for (final entry in {4: 2, 2: 3, 3: 4, 1: 1}.entries) {
+      SharedPreferences.setMockInitialValues({'voice.mode': entry.key});
+      await s.load();
+      expect(
+        s.voiceMode,
+        entry.value,
+        reason: '旧 ${entry.key} 应迁移为 ${entry.value}',
+      );
+      final sp = await SharedPreferences.getInstance();
+      expect(sp.getInt('voice.mode'), entry.value);
+      expect(sp.getBool('voice.mode.orderV2'), isTrue);
+    }
+    // 迁移完成后用户再手动改回，不再被迁移覆盖
+    SharedPreferences.setMockInitialValues({
+      'voice.mode': 4,
+      'voice.mode.orderV2': true,
+    });
+    await s.load();
+    expect(s.voiceMode, 4);
+  });
+
+  test('MAC Fn 自定义键：默认多个按键、可增删、至少保留一个且持久化', () async {
+    final s = await freshSettings();
+    expect(s.macFnKeys, AppSettings.defaultMacFnKeys);
+    expect(s.macFnKeys.length, greaterThan(1));
+    expect(s.macFnKeys.contains('custom1'), isTrue); // 默认 F4 位
+
+    // 键面名：电脑端自定义名称优先，否则默认名
+    expect(AppSettings.macFnKeyLabel('custom1'), 'F4');
+    expect(AppSettings.macFnKeyLabel('f5'), 'F5');
+    expect(AppSettings.macFnKeyLabel('custom1', {'custom1': 'F9'}), 'F9');
+
+    await s.toggleMacFnKey('custom1');
+    expect(s.macFnKeys.contains('custom1'), isFalse);
+    await s.load();
+    expect(s.macFnKeys.contains('custom1'), isFalse);
+    expect(s.macFnKeys.contains('f5'), isTrue);
+
+    await s.toggleMacFnKey('f1');
+    expect(s.macFnKeys.contains('f1'), isTrue);
+
+    // 非法键被忽略
+    await s.setMacFnKeys(['bad-key', 'f2', 'f2']);
+    expect(s.macFnKeys, ['f2']);
+    // 至少保留一个：只剩一个时继续移除无效
+    await s.toggleMacFnKey('f2');
+    expect(s.macFnKeys, ['f2']);
+    // setMacFnKeys 传空也不会清空
+    await s.setMacFnKeys([]);
+    expect(s.macFnKeys, ['f2']);
+  });
+
+  test('WIN 触控板高度比例：默认 0.38、拖动后持久化、越界钳制', () async {
+    final s = await freshSettings();
+    expect(s.padTouchpadRatio, closeTo(0.38, 0.001));
+
+    await s.setPadTouchpadRatio(0.52);
+    expect(s.padTouchpadRatio, closeTo(0.52, 0.001));
+    await s.load();
+    expect(s.padTouchpadRatio, closeTo(0.52, 0.001));
+
+    // 越界值钳制在 0.18 ~ 0.72，避免触控板被拖到完全不可用
+    await s.setPadTouchpadRatio(0.01);
+    expect(s.padTouchpadRatio, closeTo(0.18, 0.001));
+    await s.setPadTouchpadRatio(9.9);
+    expect(s.padTouchpadRatio, closeTo(0.72, 0.001));
   });
 }

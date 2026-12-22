@@ -99,13 +99,6 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: const Icon(Icons.qr_code_scanner),
             onPressed: _scan,
           ),
-          IconButton(
-            tooltip: '帮助',
-            icon: const Icon(Icons.help_outline_rounded),
-            onPressed: () =>
-                Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (_) => const HelpPage())),
-          ),
         ],
       ),
       body: AnimatedBuilder(
@@ -159,7 +152,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     _NavRow(
                       icon: Icons.power_settings_new_rounded,
                       title: '启动默认项',
-                      subtitle: 'HID ${_settings.bootHidEnabled ? '开' : '关'}'
+                      subtitle:
+                          'HID ${_settings.bootHidEnabled ? '开' : '关'}'
                           ' · 触控 ${_settings.bootTouchpadEnabled ? '开' : '关'}'
                           ' · 飞鼠 ${_settings.bootAirMouseEnabled ? '开' : '关'}',
                       onTap: () => _open(const BootDefaultsSettingsPage()),
@@ -210,7 +204,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
-              const _SectionTitle('其他', icon: Icons.more_horiz_rounded),
+              const _SectionTitle('其它', icon: Icons.more_horiz_rounded),
               _Card(
                 child: Column(
                   children: [
@@ -226,18 +220,17 @@ class _SettingsPageState extends State<SettingsPage> {
                       const _NavDivider(),
                     ],
                     _NavRow(
-                      icon: Icons.system_update_alt_rounded,
-                      title: '检查更新',
-                      subtitle: '当前 v$appVersionName · 一键检查 GitHub 最新版本',
-                      onTap: () =>
-                          _open(const AboutSettingsPage(autoCheck: true)),
-                    ),
-                    const _NavDivider(),
-                    _NavRow(
                       icon: Icons.info_outline_rounded,
                       title: '关于',
                       subtitle: 'szVoxTap · 版本 $appVersion',
                       onTap: () => _open(const AboutSettingsPage()),
+                    ),
+                    const _NavDivider(),
+                    _NavRow(
+                      icon: Icons.help_outline_rounded,
+                      title: '帮助',
+                      subtitle: '常见问题与使用说明',
+                      onTap: () => _open(const HelpPage()),
                     ),
                   ],
                 ),
@@ -436,6 +429,19 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                         ? ble.message
                         : '未启用（未切到蓝牙模式）',
                   ),
+                  if (_transport.bluetoothMode)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 2, bottom: 2),
+                      child: Text(
+                        '单次开启：BLE 广播最多 60 秒，断开或超时即停，'
+                        '不循环广播、不自动重试；需要时重新点「蓝牙 BLE」。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.4,
+                          color: Color(0xFF7A8290),
+                        ),
+                      ),
+                    ),
                   if (_transport.tcpAddress != null)
                     _InfoRow(label: '远端', value: _transport.tcpAddress!),
                   const SizedBox(height: 8),
@@ -505,7 +511,7 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                           live: btLive,
                           icon: Icons.bluetooth,
                           title: '蓝牙 BLE',
-                          subtitle: 'HID + BLE GATT',
+                          subtitle: 'HID + GATT · 单次 60 秒',
                           accent: const Color(0xFF2D6BFF),
                           onTap: () async {
                             await _transport.select(Transport.ble);
@@ -692,6 +698,7 @@ class VoiceSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final audio = AudioService.instance;
+    final settings = AppSettings.instance;
     return _SubPage(
       title: '语音输入',
       children: [
@@ -713,6 +720,46 @@ class VoiceSettingsPage extends StatelessWidget {
               ],
             ),
           ),
+        ),
+        const SizedBox(height: 10),
+        // 手机输入法出字：模式 1（手动发送）与模式 2（自动发送）为两个独立模式。
+        AnimatedBuilder(
+          animation: Listenable.merge([audio, settings]),
+          builder: (context, _) {
+            final auto = audio.mode == VoiceMode.imeAutoSend;
+            return _Card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const _SubLabel('输入法出字'),
+                  const Text(
+                    '模式 1：转文字后停在输入框，手动点箭头发送。\n'
+                    '模式 2：停顿时自动发到电脑，并清空输入框。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: Color(0xFF9AA3B2),
+                    ),
+                  ),
+                  if (auto) ...[
+                    const SizedBox(height: 8),
+                    _SliderRow(
+                      label: '判稳延迟',
+                      value: settings.imeAutoSendDelay.toDouble(),
+                      min: AppSettings.imeAutoSendDelayMinMs.toDouble(),
+                      max: AppSettings.imeAutoSendDelayMaxMs.toDouble(),
+                      display: '${settings.imeAutoSendDelay}ms',
+                      onChanged: (v) => settings.setImeAutoSendDelay(v.round()),
+                    ),
+                    const Text(
+                      '停止说话多久后发送，默认 700ms。',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF7A8290)),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ],
     );
@@ -763,7 +810,11 @@ class BootDefaultsSettingsPage extends StatelessWidget {
               Text(
                 '每次冷启动 App 时自动恢复以上状态；在 App 内手动切换的开关只在本次运行有效，'
                 '下次启动仍按这里的设置。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8B94A3), height: 1.5),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF8B94A3),
+                  height: 1.5,
+                ),
               ),
               _Divider(),
               _SubLabel('互斥关系'),
@@ -771,7 +822,11 @@ class BootDefaultsSettingsPage extends StatelessWidget {
                 '飞鼠与触控板同一时刻只能开一个：飞鼠设为默认打开时优先进入飞鼠；'
                 'MAC 全屏触控板模式下飞鼠不可用，会自动回落到触控板。'
                 'HID 为独立总开关，关闭时只停指针链路，按键、语音、文字照常可用。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8B94A3), height: 1.5),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF8B94A3),
+                  height: 1.5,
+                ),
               ),
             ],
           ),
@@ -836,7 +891,10 @@ class GestureSettingsPage extends StatelessWidget {
                     '默认 1200ms（≥1 秒），把「静止按住」与「按住拖拽选中」在时间上分开；'
                     '右键主入口建议用双指轻点，对齐妙控板 / Windows 精确式触控板。',
                     style: TextStyle(
-                        fontSize: 11, color: Color(0xFF8B94A3), height: 1.4),
+                      fontSize: 11,
+                      color: Color(0xFF8B94A3),
+                      height: 1.4,
+                    ),
                   ),
                 ),
                 _ChoiceRow(
@@ -1077,29 +1135,93 @@ class MacPadSettingsPage extends StatelessWidget {
                       settings.setMacCapsuleOpacity((v * 100).round() / 100),
                 ),
                 const _Divider(),
-                const _SubLabel('左侧快捷键'),
-                for (var i = 0; i < 3; i++)
-                  _SideKeyRow(
-                    label: '左侧 ${i + 1}',
-                    slot: settings.leftSideKeys[i],
-                    onEnabled: (v) =>
-                        settings.setSideKey('left', i, enabled: v),
-                    onAction: (a) => settings.setSideKey('left', i, action: a),
+                const _SubLabel('固定按键布局'),
+                const Text(
+                  '左列：主页（打开资源管理器）/ 桌面（显示桌面）/ Fn / 空格\n'
+                  '右列：Esc / Backspace / 多功能键（方向 + OK）\n'
+                  'Fn：弹出 Fn 自定义键选择框，同时弹出右侧多功能键 Fn 层（音量 ± / 上一首 / 下一首）。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.6,
+                    color: Color(0xFF9AA3B2),
                   ),
-                const _SubLabel('右侧快捷键'),
-                for (var i = 0; i < 3; i++)
-                  _SideKeyRow(
-                    label: '右侧 ${i + 1}',
-                    slot: settings.rightSideKeys[i],
-                    onEnabled: (v) =>
-                        settings.setSideKey('right', i, enabled: v),
-                    onAction: (a) => settings.setSideKey('right', i, action: a),
+                ),
+                const _Divider(),
+                const _SubLabel('Fn 弹出面板 · 自定义按键（可多选，最多 8 个）'),
+                const Text(
+                  '勾选的按键会出现在 Fn 弹出面板里，点按即向电脑发送对应按键；'
+                  '「自定义键 1/2/3」的最终键值可在电脑端「按键映射」里修改（如自定义键 1 默认 F4）。',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.5,
+                    color: Color(0xFF7A8290),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final (id, _) in AppSettings.macFnKeyCatalog)
+                      _FnKeyChip(
+                        id: id,
+                        label: AppSettings.macFnKeyLabel(
+                          id,
+                          settings.keyLabels,
+                        ),
+                        selected: settings.macFnKeys.contains(id),
+                        onTap: () => settings.toggleMacFnKey(id),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// MAC 设置页：Fn 面板自定义按键多选 chip
+class _FnKeyChip extends StatelessWidget {
+  const _FnKeyChip({
+    required this.id,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String id;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(9),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFF2D6BFF).withValues(alpha: 0.22)
+              : const Color(0xFF1A1F27),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: selected ? const Color(0xFF2D6BFF) : const Color(0xFF2A2F3A),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? const Color(0xFFBFD3FF) : const Color(0xFF9AA3B2),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1356,26 +1478,13 @@ class DebugSettingsPage extends StatelessWidget {
 
 /// 二级页：关于 + 检查更新 / 下载安装更新。
 class AboutSettingsPage extends StatefulWidget {
-  const AboutSettingsPage({super.key, this.autoCheck = false});
-
-  /// 从设置主页「检查更新」进入时立即自动检查，做到真正一键。
-  final bool autoCheck;
+  const AboutSettingsPage({super.key});
 
   @override
   State<AboutSettingsPage> createState() => _AboutSettingsPageState();
 }
 
 class _AboutSettingsPageState extends State<AboutSettingsPage> {
-  @override
-  void initState() {
-    super.initState();
-    if (widget.autoCheck) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _checkUpdate();
-      });
-    }
-  }
-
   bool _checking = false;
   bool _downloading = false;
   double _progress = 0;
@@ -1541,12 +1650,18 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
             children: [
               Row(
                 children: [
-                  const Text('当前版本',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+                  const Text(
+                    '当前版本',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF7A8290)),
+                  ),
                   const Spacer(),
-                  Text('v$appVersionName',
-                      style: const TextStyle(
-                          fontSize: 12, color: Color(0xFFD5DBE5))),
+                  Text(
+                    'v$appVersionName',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFD5DBE5),
+                    ),
+                  ),
                 ],
               ),
               if (release != null)
@@ -1554,17 +1669,23 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                   padding: const EdgeInsets.only(top: 4),
                   child: Row(
                     children: [
-                      const Text('最新版本',
-                          style:
-                              TextStyle(fontSize: 12, color: Color(0xFF7A8290))),
+                      const Text(
+                        '最新版本',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF7A8290),
+                        ),
+                      ),
                       const Spacer(),
-                      Text(release.tagName,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: _hasUpdate
-                                ? const Color(0xFF00B578)
-                                : const Color(0xFFD5DBE5),
-                          )),
+                      Text(
+                        release.tagName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _hasUpdate
+                              ? const Color(0xFF00B578)
+                              : const Color(0xFFD5DBE5),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1581,11 +1702,11 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                     size: 17,
                   ),
                   label: Text(
-                    _checking
-                        ? '正在检查更新…'
-                        : (_downloading ? '下载中…' : '检查更新'),
+                    _checking ? '正在检查更新…' : (_downloading ? '下载中…' : '检查更新'),
                     style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w600),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0x1A00B578),
@@ -1593,7 +1714,8 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                     disabledBackgroundColor: const Color(0x0D00B578),
                     disabledForegroundColor: const Color(0x6600B578),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8)),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                     elevation: 0,
                   ),
                 ),
@@ -1627,16 +1749,16 @@ class _AboutSettingsPageState extends State<AboutSettingsPage> {
                     value:
                         '${asset.name} · ${(asset.size / 1048576).toStringAsFixed(0)} MB',
                   ),
-                if (asset != null &&
-                    asset.name.toLowerCase().contains('debug'))
+                if (asset != null && asset.name.toLowerCase().contains('debug'))
                   const Padding(
                     padding: EdgeInsets.only(top: 4, bottom: 4),
                     child: Text(
                       '发布页目前只有 debug 签名包；若当前是正式版，覆盖安装会被系统拒绝，需先卸载或手动下载。',
                       style: TextStyle(
-                          fontSize: 11,
-                          height: 1.4,
-                          color: Color(0xFFE0A44D)),
+                        fontSize: 11,
+                        height: 1.4,
+                        color: Color(0xFFE0A44D),
+                      ),
                     ),
                   ),
                 if (notes.isNotEmpty)
@@ -2341,13 +2463,11 @@ class _DropdownBox extends StatelessWidget {
     required this.value,
     required this.options,
     required this.onChanged,
-    this.enabled = true,
   });
 
   final String value;
   final List<(String, String)> options;
   final ValueChanged<String> onChanged;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -2375,7 +2495,7 @@ class _DropdownBox extends StatelessWidget {
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
-            color: enabled ? const Color(0xFFD5DBE5) : const Color(0xFF606775),
+            color: const Color(0xFFD5DBE5),
           ),
           items: [
             for (final (key, text) in options)
@@ -2384,59 +2504,10 @@ class _DropdownBox extends StatelessWidget {
                 child: Text(text, overflow: TextOverflow.ellipsis),
               ),
           ],
-          onChanged: enabled
-              ? (v) {
-                  if (v != null && v != safe) onChanged(v);
-                }
-              : null,
+          onChanged: (v) {
+            if (v != null && v != safe) onChanged(v);
+          },
         ),
-      ),
-    );
-  }
-}
-
-/// MAC 全屏侧键设置行：开关 + 动作下拉
-class _SideKeyRow extends StatelessWidget {
-  const _SideKeyRow({
-    required this.label,
-    required this.slot,
-    required this.onEnabled,
-    required this.onAction,
-  });
-
-  final String label;
-  final SideKeySlot slot;
-  final ValueChanged<bool> onEnabled;
-  final ValueChanged<String> onAction;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 54,
-            child: Text(
-              label,
-              style: const TextStyle(fontSize: 12, color: Color(0xFFB9C1CE)),
-            ),
-          ),
-          Switch(
-            value: slot.enabled,
-            activeThumbColor: const Color(0xFF2D6BFF),
-            onChanged: onEnabled,
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: _DropdownBox(
-              value: slot.action,
-              options: AppSettings.sideKeyActions,
-              enabled: slot.enabled,
-              onChanged: onAction,
-            ),
-          ),
-        ],
       ),
     );
   }

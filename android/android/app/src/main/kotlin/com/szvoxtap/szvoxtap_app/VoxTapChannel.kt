@@ -44,7 +44,9 @@ class VoxTapChannel(
         private const val TYPE_MACRO = 0x05
         private const val TYPE_INPUT = 0x07  // 鼠标/键盘事件（HID 的 IP/USB 替代通道）
 
-        private const val MODE_AUDIO_STREAM = 3
+        private const val MODE_AUDIO_STREAM = 4
+        private const val MODE_IME_TEXT = 1
+        private const val MODE_IME_AUTO_SEND = 2
     }
 
     private val methodChannel = MethodChannel(messenger, METHOD_CHANNEL)
@@ -77,8 +79,9 @@ class VoxTapChannel(
     private val tcpClient = TcpClient { ev -> onTcpEvent(ev) }
     private var audio: AudioEncoder? = null
     private var mode = MODE_AUDIO_STREAM
-    // 默认网络模式：只有用户在 App 里明确切到蓝牙模式（transport.select ble）
-    // 后才允许 HID 注册 / BLE 广播等任何蓝牙活动。
+    // 硬规则（写死）：默认网络模式（tcp），且不持久化蓝牙模式——
+    // App 每次启动都不做任何蓝牙活动；只有用户在设置页显式点击「蓝牙 BLE」
+    // 才进来，并且每次只做一次有界广播/一次性 HID 注册，不循环重试。
     private var transport = "tcp"  // "ble" | "tcp" | "tcp_server" | "tcp_client"
     private val bluetoothMode: Boolean get() = transport == "ble"
     /** 手机端当前输入模式：touchpad / airmouse / off，随输入包以 `m` 下发 */
@@ -138,7 +141,7 @@ class VoxTapChannel(
     }
 
     fun dispose() {
-        audio?.stop()
+        audio?.stopNow()
         audio = null
         udp.stop()
         ble.stop()
@@ -271,11 +274,7 @@ class VoxTapChannel(
                 } else {
                     val silent = call.argument<Boolean>("silent") == true
                     if (silent) {
-                        // 静默保活：权限未授予时不弹框，等用户主动授权/下次启动再继续
-                        if (bluetoothPermissionsGranted()) {
-                            ble.start(requestEnable = false)
-                            if (!hid.isRegistered) hid.register()
-                        }
+                        // 硬规则：不再支持“静默保活”补广播；只能由用户显式点击开启
                         result.success(null)
                     } else {
                         withPermissions(
@@ -283,28 +282,19 @@ class VoxTapChannel(
                             REQ_BLE,
                             onDenied = { result.success(null) },
                         ) {
+                            // 只负责启动一次有界广播；HID 由 Dart 侧按用户开关
+                            // 单独调用 hid.register（避免一次点击重复注册两次）
                             ble.start(requestEnable = true)
                             result.success(null)
-                            // Android 12+ 首次授权后才拿到 BLUETOOTH_CONNECT；
-                            // 启动阶段可能因权限未授予而注册失败，这里补一次 HID 注册
-                            if (!hid.isRegistered) hid.register()
                         }
                     }
                 }
             }
 
-            // 静默保活基础服务：仅蓝牙模式下、权限已授予时确保 HID 已注册、BLE 在广播
+            // 硬规则：不存在“后台自动注册/自动广播”的静默保活；
+            // 这里只回报状态，绝不触发 BLE 广播或 HID 注册。
             "base.ensure" -> {
-                if (!bluetoothMode) {
-                    result.success(false)
-                } else {
-                    val ok = bluetoothPermissionsGranted()
-                    if (ok) {
-                        if (!hid.isRegistered) hid.register()
-                        ble.ensureStarted()
-                    }
-                    result.success(ok)
-                }
+                result.success(bluetoothMode && bluetoothPermissionsGranted())
             }
 
             "ble.stop" -> {
@@ -691,11 +681,18 @@ class VoxTapChannel(
     ) {
         mode = requestedMode
         if (mode != MODE_AUDIO_STREAM) {
+            // 模式 1 / 模式 2 是手机输入法出字模式（手动 / 自动发送），不走采集上传；
+            // 这里若被五指语音等入口触发录音，提示用户去输入框用输入法语音，而不是报错。
+            val msg = if (mode == MODE_IME_TEXT || mode == MODE_IME_AUTO_SEND) {
+                "当前是手机输入法出字模式：请点输入框唤起手机输入法，用输入法的语音键说话"
+            } else {
+                "模式 $mode 尚未实现，请在设置里使用模式 4"
+            }
             emit(
                 mapOf(
                     "type" to "audio",
                     "event" to "error",
-                    "message" to "模式 $mode 尚未实现，请在设置里使用模式 3",
+                    "message" to msg,
                 )
             )
             result.success(false)
@@ -719,7 +716,7 @@ class VoxTapChannel(
             var replied = false
             try {
                 // 先停掉可能残留的旧录音，避免两个 AudioRecord / 前台服务叠加。
-                audio?.stop()
+                audio?.stopNow()
                 audio = null
                 sendCtrl("rec_start", JSONObject().put("always_on", alwaysOn))
                 // 本次录音已发出的音频帧数：每秒向电脑端报一次，供状态灯区分
@@ -777,6 +774,9 @@ class VoxTapChannel(
     }
 
     private fun stopAudio() {
+        // stop() 在有人声时会进入约 200ms 尾音宽限期，采集线程在宽限期内
+        // 继续把尾音帧推给电脑端；stop() 返回后再发 rec_stop 通知收尾，
+        // 保证「尾音帧在前、停止识别信号在后」的时序。
         runCatching { audio?.stop() }
         audio = null
         sendCtrl("rec_stop")

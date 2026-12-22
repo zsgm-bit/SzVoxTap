@@ -2,13 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_settings.dart';
 import 'native_bridge.dart';
 
-/// 语音输入模式：一期只实现模式 3（音频流直传）。
+/// 语音输入模式（编号按界面顺序 1→4；模式 2 为输入法自动发送，本地识别顺延为 3，
+/// 音频流直传顺延为 4）。
 enum VoiceMode {
-  systemText(1, '模式 1 · 系统输入法文字', '接入无障碍/系统识别，发送 TEXT 包'),
-  localAsr(2, '模式 2 · 手机本地识别', '本地 ASR 转文字后发送 TEXT 包'),
-  audioStream(3, '模式 3 · 音频流直传', '手机只采集编码，电脑端识别（一期默认）');
+  systemText(1, '模式 1 · 输入法手动发送', '转文字后停在输入框，点箭头发送'),
+  imeAutoSend(2, '模式 2 · 输入法自动发送', '转文字后自动发到电脑'),
+  localAsr(3, '模式 3 · 手机本地识别', '手机本地识别后发送'),
+  audioStream(4, '模式 4 · 音频流直传', '手机采集，电脑识别');
 
   const VoiceMode(this.id, this.title, this.description);
 
@@ -21,7 +24,14 @@ enum VoiceMode {
     orElse: () => VoiceMode.audioStream,
   );
 
-  bool get available => this == VoiceMode.audioStream;
+  /// 是否走「手机输入法出字」链路（TEXT 包发电脑）：模式 1 手动发送、模式 2 自动发送
+  bool get isImeText =>
+      this == VoiceMode.systemText || this == VoiceMode.imeAutoSend;
+
+  bool get available =>
+      this == VoiceMode.audioStream ||
+      this == VoiceMode.systemText ||
+      this == VoiceMode.imeAutoSend;
 }
 
 /// 语音输入只有三种互斥意图：
@@ -110,8 +120,29 @@ class AudioService extends ChangeNotifier {
     if (!mode.available) {
       return;
     }
+    if (_mode == mode) {
+      // 已经是当前模式也要补一次通知，避免设置页选中态与首页底栏不同步
+      notifyListeners();
+      return;
+    }
     _mode = mode;
-    await NativeBridge.instance.setMode(mode.id);
+    // 先通知界面刷新（设置页选中态 / 首页底栏 / 输入框提示立即变化），
+    // 再落盘并同步原生；原生调用失败不能把界面卡在旧状态。
+    notifyListeners();
+    try {
+      await AppSettings.instance.setVoiceMode(mode.id);
+    } catch (_) {}
+    try {
+      await NativeBridge.instance.setMode(mode.id);
+    } catch (_) {}
+  }
+
+  /// 冷启动恢复上次选的语音模式（在 AppSettings.load() 之后调用）。
+  Future<void> restoreSavedMode() async {
+    final saved = VoiceMode.fromId(AppSettings.instance.voiceMode);
+    if (!saved.available) return;
+    _mode = saved;
+    await NativeBridge.instance.setMode(saved.id);
     notifyListeners();
   }
 

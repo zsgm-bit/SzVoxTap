@@ -138,3 +138,117 @@ def test_is_writable_detects_real_write_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr(paths.Path, "write_bytes", deny)
     assert not paths._is_writable(tmp_path / "blocked")
+
+
+# ---------------------------------------------------------------- 便携版 / 安装版
+def test_installed_build_uses_appdata(monkeypatch, tmp_path):
+    """无 portable.flag 的安装版：配置仍写 %APPDATA%\\szVoxTap。"""
+    exe_dir = tmp_path / "installed"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV, raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert paths.is_portable() is False
+    assert paths.config_dir() == tmp_path / "appdata" / "szVoxTap"
+
+
+def test_portable_flag_keeps_everything_beside_exe(monkeypatch, tmp_path):
+    """zip 便携版：exe 旁有 portable.flag → 配置/插件/数据全进 SzVoxTapData。"""
+    exe_dir = tmp_path / "portable"
+    exe_dir.mkdir()
+    (exe_dir / paths.PORTABLE_MARKER).write_text("portable", encoding="utf-8")
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV, raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert paths.is_portable() is True
+    data = exe_dir / "SzVoxTapData"
+    assert paths.data_dir() == data
+    assert paths.config_dir() == data / "config"
+    # 安装版的 AppData 目录不应被创建
+    assert not (tmp_path / "appdata").exists()
+
+
+def test_portable_via_env_and_marker_in_data_dir(monkeypatch, tmp_path):
+    exe_dir = tmp_path / "p2"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv(paths.PORTABLE_DIR_ENV, "1")
+    assert paths.is_portable() is True
+    assert paths.config_dir() == exe_dir / "SzVoxTapData" / "config"
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV)
+    (exe_dir / "SzVoxTapData").mkdir(exist_ok=True)
+    (exe_dir / "SzVoxTapData" / paths.PORTABLE_MARKER).write_text("x", encoding="utf-8")
+    assert paths.is_portable() is True
+
+
+def test_portable_config_override_wins(monkeypatch, tmp_path):
+    monkeypatch.setenv(paths.PORTABLE_DIR_ENV, "1")
+    monkeypatch.setenv("VOXTAP_CONFIG_DIR", str(tmp_path / "custom"))
+    assert paths.config_dir() == tmp_path / "custom"
+
+
+# ---------------------------------------------------------------- 便携版 / 安装版
+def test_installed_build_uses_appdata(monkeypatch, tmp_path):
+    """无 portable.flag 的安装版：配置仍写 %APPDATA%\\szVoxTap。"""
+    exe_dir = tmp_path / "installed"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV, raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert paths.is_portable() is False
+    assert paths.config_dir() == tmp_path / "appdata" / "szVoxTap"
+
+
+def test_portable_flag_keeps_everything_beside_exe(monkeypatch, tmp_path):
+    """zip 便携版：exe 旁有 portable.flag → 配置/插件/数据全进 SzVoxTapData。"""
+    exe_dir = tmp_path / "portable"
+    exe_dir.mkdir()
+    (exe_dir / paths.PORTABLE_MARKER).write_text("portable", encoding="utf-8")
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV, raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert paths.is_portable() is True
+    data = exe_dir / "SzVoxTapData"
+    assert paths.data_dir() == data
+    assert paths.config_dir() == data / "config"
+    # 安装版的 AppData 目录不应被创建
+    assert not (tmp_path / "appdata").exists()
+
+
+def test_portable_via_env_and_marker_in_data_dir(monkeypatch, tmp_path):
+    exe_dir = tmp_path / "p2"
+    exe_dir.mkdir()
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    monkeypatch.setattr(paths.sys, "executable", str(exe_dir / "szVoxTap.exe"))
+    monkeypatch.delenv("VOXTAP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("VOXTAP_DATA_DIR", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv(paths.PORTABLE_DIR_ENV, "1")
+    assert paths.is_portable() is True
+    assert paths.config_dir() == exe_dir / "SzVoxTapData" / "config"
+    monkeypatch.delenv(paths.PORTABLE_DIR_ENV)
+    (exe_dir / "SzVoxTapData").mkdir(exist_ok=True)
+    (exe_dir / "SzVoxTapData" / paths.PORTABLE_MARKER).write_text("x", encoding="utf-8")
+    assert paths.is_portable() is True
+
+
+def test_portable_config_override_wins(monkeypatch, tmp_path):
+    monkeypatch.setenv(paths.PORTABLE_DIR_ENV, "1")
+    monkeypatch.setenv("VOXTAP_CONFIG_DIR", str(tmp_path / "custom"))
+    assert paths.config_dir() == tmp_path / "custom"

@@ -9,6 +9,9 @@
 #   powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -OneDir
 #
 # 产物统一复制到 dist\export_<时间戳>\ 并生成 SHA256SUMS.txt。
+# 文件名硬规则：所有安装包必须带语义版本号，如
+#   szVoxTap_v0.7.3_20261222_160000_release_arm64-v8a.apk / szVoxTap_v0.7.3_20261222160000.exe
+# 版本号来自 android\pubspec.yaml 与 win\voxtap_win\__init__.py，不手填。
 # Android debug 包直接可装；release 包需要已配置签名（android\key.properties 或环境变量）。
 
 param(
@@ -22,10 +25,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
-# 安装包文件名时间戳同时注入 App 版本展示（0.6.0+2 (yyyyMMdd_HHmmss)）
+# 安装包文件名时间戳同时注入 App 版本展示（0.7.x+code (yyyyMMdd_HHmmss)）
 $env:VOX_BUILD_TAG = $stamp
 $outDir = Join-Path $root ("dist\export_{0}" -f $stamp)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+# 双端版本号：产物文件名必须带版本号
+$appVersion = (Select-String -Path (Join-Path $root 'android\pubspec.yaml') -Pattern '^version:\s*([^+\s]+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+$winVersion = (Select-String -Path (Join-Path $root 'win\voxtap_win\__init__.py') -Pattern '__version__\s*=\s*["'']([^"'']+)' | Select-Object -First 1).Matches[0].Groups[1].Value
+if (-not $appVersion -or -not $winVersion) {
+    throw "无法读取版本号（android\pubspec.yaml / win\voxtap_win\__init__.py），已中止导出"
+}
+Write-Host ("版本: App {0} · Windows {1}" -f $appVersion, $winVersion)
 
 $wantDebug = -not $ReleaseOnly
 $wantRelease = -not $DebugOnly
@@ -53,7 +64,8 @@ if (-not $SkipAndroid) {
         Write-Host "-- 构建 debug APK（用于真机调试）..."
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build_debug.ps1') -BuildTag $stamp
         if ($LASTEXITCODE -eq 0) {
-            Copy-Artifact (Join-Path $root 'android\build\app\outputs\flutter-apk\app-debug.apk') ("szVoxTap_{0}_debug.apk" -f $stamp)
+            $name = "szVoxTap_v{0}_{1}_debug.apk" -f $appVersion, $stamp
+            Copy-Artifact (Join-Path $root ("android\build\app\outputs\flutter-apk\{0}" -f $name)) $name
         } else {
             $failures.Add("Android debug 构建失败")
         }
@@ -64,9 +76,10 @@ if (-not $SkipAndroid) {
         if ($LASTEXITCODE -eq 0) {
             $dir = Join-Path $root 'android\build\app\outputs\flutter-apk'
             foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64')) {
-                $src = Join-Path $dir ("app-{0}-release.apk" -f $abi)
+                $name = "szVoxTap_v{0}_{1}_{2}.apk" -f $appVersion, $stamp, $abi
+                $src = Join-Path $dir $name
                 if (Test-Path $src) {
-                    Copy-Artifact $src ("szVoxTap_{0}_release_{1}.apk" -f $stamp, $abi)
+                    Copy-Artifact $src $name
                 }
             }
         } else {
@@ -96,12 +109,13 @@ if (-not $SkipWin) {
             Pop-Location
         }
         if ($code -eq 0) {
+            $winName = "szVoxTap_v{0}_{1}" -f $winVersion, $tag
             if ($OneDir) {
-                Write-Warning "OneDir 模式已生成 win\dist\szVoxTap_v$tag\，请手动分发整个目录"
-                Copy-Artifact (Join-Path $root "win\dist\szVoxTap_v${tag}\szVoxTap_v${tag}.exe") ("szVoxTap_{0}_win.exe" -f $stamp)
+                Write-Warning "OneDir 模式已生成 win\dist\$winName\，请手动分发整个目录"
+                Copy-Artifact (Join-Path $root ("win\dist\{0}\{0}.exe" -f $winName)) ("{0}.exe" -f $winName)
             } else {
-                $src = Join-Path $root ("win\dist\szVoxTap_v{0}.exe" -f $tag)
-                Copy-Artifact $src ("szVoxTap_{0}_win.exe" -f $stamp)
+                $src = Join-Path $root ("win\dist\{0}.exe" -f $winName)
+                Copy-Artifact $src ("{0}.exe" -f $winName)
             }
         } else {
             $failures.Add("Windows exe 构建失败")

@@ -343,16 +343,19 @@ class TransportService extends ChangeNotifier {
       'transport': t.name,
     });
     if (t == Transport.ble) {
-      // 用户显式切到蓝牙模式：此时才允许申请蓝牙权限、注册 HID 与启动 BLE 广播。
+      // 硬规则（写死）：只有用户显式切到蓝牙模式这一次才启动：
+      // BLE 广播一个有界窗口（最多 60 秒，到点/断开即停不续播）；
+      // HID 只做一次注册/连接尝试，失败不自动重试。不做任何后台周期重试。
       final ble = BleService.instance;
       if (ble.state == BleState.idle || ble.state == BleState.error) {
         try {
           await ble.startAdvertising(silent: false);
         } catch (_) {}
       }
-      if (HidService.instance.enabled && !HidService.instance.registered) {
+      final hid = HidService.instance;
+      if (hid.enabled && (!hid.registered || !hid.hostConnected)) {
         try {
-          await HidService.instance.register(silent: true);
+          await hid.register(silent: true);
         } catch (_) {}
       }
     } else if (wasBluetooth) {

@@ -37,7 +37,7 @@ class BleService extends ChangeNotifier {
     switch (event['state']) {
       case 'advertising':
         _state = BleState.advertising;
-        _message = 'BLE 广播中（等电脑端伴生应用连接发语音）';
+        _message = 'BLE 广播中（单次限时 60 秒，到点自动停止）';
         break;
       case 'connected':
         _state = BleState.connected;
@@ -46,18 +46,28 @@ class BleService extends ChangeNotifier {
         _message = 'BLE 已连接 ${_peer ?? ''}（MTU $_mtu）';
         break;
       case 'disconnected':
-        _state = BleState.advertising;
+        // 硬规则：断开后不再自动广播/重连，回到空闲等用户显式重开
+        _state = BleState.idle;
         _peer = null;
-        _message = 'BLE 连接断开，继续广播';
+        _message = event['message']?.toString() ??
+            '蓝牙连接已断开；不会自动重新广播，需要时请重新开启蓝牙模式';
+        break;
+      case 'stopped':
+        // 单次广播窗口到期（或用户主动停止）：回到空闲，不自动续播
+        _state = BleState.idle;
+        _peer = null;
+        _message = event['message']?.toString() ??
+            '蓝牙广播已停止；需要时请重新开启蓝牙模式';
         break;
       case 'error':
         _state = BleState.error;
-        _message = event['message']?.toString() ?? 'BLE 错误';
+        _message = event['message']?.toString() ?? 'BLE 错误（已停止，不自动重试）';
         break;
     }
     notifyListeners();
   }
 
+  /// 仅允许由用户显式切到蓝牙模式时调用：只广播一个有界窗口（60 秒）。
   Future<void> startAdvertising({bool silent = false}) async {
     await NativeBridge.instance.bleStart(deviceName, silent: silent);
   }
@@ -65,7 +75,8 @@ class BleService extends ChangeNotifier {
   Future<void> stop() async {
     await NativeBridge.instance.bleStop();
     _state = BleState.idle;
-    _message = '已停止广播';
+    _peer = null;
+    _message = '已停止蓝牙广播';
     notifyListeners();
   }
 

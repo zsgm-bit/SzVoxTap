@@ -9,8 +9,6 @@ import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
@@ -20,8 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * 经典蓝牙 HID：把手机注册成「鼠标 + 键盘」组合设备，Windows 免驱接管。
  * Report ID 1 = 鼠标（buttons, dx, dy, wheel），Report ID 2 = 键盘（mods, reserved, 6 keys）。
  *
- * HID 是基础服务：只要 App 在前台且用户开着 HID，就由看门狗持续自动注册、
- * 连接最近一次使用的主机并自动重连，不受网络/线缆通道是否在线的影响。
+ * 硬规则（写死）：App 启动不触碰蓝牙；只有用户在蓝牙模式下显式注册 HID 时才
+ * 执行一次注册/连接。失败或断开后立即停止，不再用看门狗循环重试，重新连接
+ * 必须由用户再次显式操作。
  */
 @SuppressLint("MissingPermission")
 class HidPointer(
@@ -32,7 +31,6 @@ class HidPointer(
         private const val TAG = "VoxTap"
         private const val REPORT_ID_MOUSE = 1
         private const val REPORT_ID_KEYBOARD = 2
-        private const val WATCHDOG_MS = 3000L
         private const val CONNECT_THROTTLE_MS = 1500L
         private const val REGISTER_THROTTLE_MS = 2500L
         private const val ERROR_LOG_THROTTLE_MS = 8000L
@@ -77,9 +75,13 @@ class HidPointer(
         private const val KEY_DOWN = 0x51
         private const val KEY_UP = 0x52
         private const val KEY_HOME = 0x4A
+        private const val KEY_F1 = 0x3A
         private const val KEY_F4 = 0x3D
         private const val KEY_F11 = 0x44
+        private const val KEY_F12 = 0x45
+        private const val KEY_DELETE = 0x4C
         private const val KEY_D = 0x07
+        private const val KEY_E = 0x08
         private const val KEY_F = 0x09
         private const val KEY_L = 0x0F
         private const val KEY_R = 0x15
@@ -89,6 +91,9 @@ class HidPointer(
         private const val KEY_PERIOD = 0x37
         private const val KEY_VOLUME_UP = 0x80
         private const val KEY_VOLUME_DOWN = 0x81
+        private const val KEY_NEXT_TRACK = 0xB5
+        private const val KEY_PREV_TRACK = 0xB6
+        private const val KEY_PLAY_PAUSE = 0xCD
         private const val MOD_LCTRL = 0x01
         private const val MOD_LSHIFT = 0x02
         private const val MOD_LALT = 0x04
@@ -114,6 +119,31 @@ class HidPointer(
             // 手机端两个自定义键（默认 F4 / Backspace，可在电脑端“按键映射”里改）
             "custom1" to Pair(0, KEY_F4),
             "custom2" to Pair(0, KEY_BACKSPACE),
+            "custom3" to Pair(0, KEY_PLAY_PAUSE),
+            // MAC 全屏固定键：主页（打开资源管理器）/ 桌面（显示桌面）
+            "explorer" to Pair(MOD_LGUI, KEY_E),
+            "show_desktop" to Pair(MOD_LGUI, KEY_D),
+            "desktop" to Pair(MOD_LGUI, KEY_D),
+            "del" to Pair(0, KEY_DELETE),
+            // Fn 弹出面板自定义键：F1 ~ F12
+            "f1" to Pair(0, KEY_F1),
+            "f2" to Pair(0, KEY_F1 + 1),
+            "f3" to Pair(0, KEY_F1 + 2),
+            "f4" to Pair(0, KEY_F1 + 3),
+            "f5" to Pair(0, KEY_F1 + 4),
+            "f6" to Pair(0, KEY_F1 + 5),
+            "f7" to Pair(0, KEY_F1 + 6),
+            "f8" to Pair(0, KEY_F1 + 7),
+            "f9" to Pair(0, KEY_F1 + 8),
+            "f10" to Pair(0, KEY_F1 + 9),
+            "f11" to Pair(0, KEY_F1 + 10),
+            "f12" to Pair(0, KEY_F1 + 11),
+            // Fn 层多媒体键
+            "volumeup" to Pair(0, KEY_VOLUME_UP),
+            "volumedown" to Pair(0, KEY_VOLUME_DOWN),
+            "mediaback" to Pair(0, KEY_PREV_TRACK),
+            "mediaforward" to Pair(0, KEY_NEXT_TRACK),
+            "mediaplay" to Pair(0, KEY_PLAY_PAUSE),
         )
 
         /** 触控板语义手势在蓝牙 HID 下的快捷键表（无 PC 服务端时使用）。 */
@@ -153,7 +183,6 @@ class HidPointer(
     }
     private val prefs =
         context.getSharedPreferences("szvoxtap", Context.MODE_PRIVATE)
-    private val handler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var hid: BluetoothHidDevice? = null
@@ -204,21 +233,18 @@ class HidPointer(
                     Log.i(TAG, "hid connect target=${target.address} name=${safeName(target)}")
                     connectNow(target)
                 } else {
-                    Log.w(TAG, "plugged=true 但没找到配对主机（请先在系统蓝牙里配对电脑，将自动重试）")
+                    Log.w(TAG, "plugged=true 但没找到配对主机（请先在系统蓝牙里配对电脑，再手动重试）")
                 }
-                scheduleWatchdog(WATCHDOG_MS)
             } else {
                 val had = registered || host != null
                 registered = false
                 host = null
+                // 系统取消注册/蓝牙关闭：停止，不再自动重试（硬规则）
+                wantRegistered = false
                 if (had) {
                     emitDisconnected()
-                }
-                // 系统可能因为蓝牙关闭或异常把 HID App 取消注册：
-                // 只要用户没有关掉 HID，就由看门狗自动重新注册并重连。
-                if (!stopped && wantRegistered) {
-                    Log.i(TAG, "HID 已断开注册，准备自动重新注册")
-                    scheduleWatchdog(1500L)
+                } else {
+                    emitError("HID 未注册成功；需要时请手动重新点击「注册 HID」")
                 }
             }
         }
@@ -233,14 +259,13 @@ class HidPointer(
                     prefs.edit().putString("hid_host", device.address).apply()
                     Log.i(TAG, "HID 主机已连接 ${device.address} ${safeName(device)}")
                     emitState("connected", "电脑已接管鼠标键盘")
-                    handler.removeCallbacks(reconnectRunnable)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     val had = host != null || registered
                     host = null
                     if (had) emitDisconnected()
-                    Log.w(TAG, "HID 连接断开，自动重连")
-                    scheduleReconnect(1200L)
+                    // 硬规则：断开后不自动重连，等用户显式重新注册
+                    Log.w(TAG, "HID 连接断开，已停止（不自动重连）")
                 }
                 else -> {
                     Log.d(TAG, "HID 过渡状态=$state")
@@ -268,8 +293,8 @@ class HidPointer(
             }
             hid = device
             Log.i(TAG, "HID profile proxy connected")
+            // 一次性注册：失败不再看门狗循环重试
             registerAppWithProxy()
-            scheduleWatchdog(WATCHDOG_MS)
         }
 
         override fun onServiceDisconnected(profile: Int) {
@@ -278,68 +303,11 @@ class HidPointer(
                 hid = null
                 registered = false
                 host = null
-                Log.w(TAG, "HID 服务断开，自动重新注册")
-                emitError("HID 服务断开，正在自动重连")
-                if (!stopped && wantRegistered) scheduleWatchdog(1500L)
+                wantRegistered = false
+                Log.w(TAG, "HID 服务断开，已停止（不自动重连）")
+                emitError("HID 服务断开，已停止；需要时请重新点击「注册 HID」")
             }
         }
-    }
-
-    private val watchdog = object : Runnable {
-        override fun run() {
-            if (stopped || !wantRegistered) return
-            val adapter = manager?.adapter
-            if (adapter == null) {
-                scheduleWatchdog(WATCHDOG_MS)
-                return
-            }
-            val enabled = try {
-                adapter.isEnabled
-            } catch (e: SecurityException) {
-                false
-            }
-            if (!enabled) {
-                logNoHostThrottled("蓝牙未开启，等待系统蓝牙开启后自动注册 HID")
-                scheduleWatchdog(WATCHDOG_MS)
-                return
-            }
-            if (!registered) {
-                if (hid == null) {
-                    if (!proxyPending) requestProxy()
-                } else {
-                    registerAppWithProxy()
-                }
-            } else if (host == null) {
-                tryConnectHost()
-            }
-            scheduleWatchdog(WATCHDOG_MS)
-        }
-    }
-
-    private val reconnectRunnable = object : Runnable {
-        override fun run() {
-            if (stopped || !wantRegistered) return
-            if (!registered) {
-                if (hid == null && !proxyPending) requestProxy() else registerAppWithProxy()
-            }
-            if (registered && host == null) {
-                lastConnectAttemptAt = 0L
-                tryConnectHost()
-            }
-            scheduleWatchdog(WATCHDOG_MS)
-        }
-    }
-
-    private fun scheduleWatchdog(delayMs: Long) {
-        if (stopped) return
-        handler.removeCallbacks(watchdog)
-        handler.postDelayed(watchdog, delayMs)
-    }
-
-    private fun scheduleReconnect(delayMs: Long) {
-        if (stopped || !wantRegistered) return
-        handler.removeCallbacks(reconnectRunnable)
-        handler.postDelayed(reconnectRunnable, delayMs)
     }
 
     private fun emitState(state: String, message: String? = null, force: Boolean = false) {
@@ -351,7 +319,7 @@ class HidPointer(
     }
 
     private fun emitDisconnected() {
-        emitState("disconnected", "电脑断开 HID（自动重连中）")
+        emitState("disconnected", "电脑断开 HID（点击「注册 HID」重试）")
     }
 
     private fun emitError(message: String) {
@@ -391,14 +359,12 @@ class HidPointer(
             if (ok) {
                 proxyPending = true
             } else {
-                emitError("无法获取 HID 代理，自动重试中")
-                scheduleWatchdog(1500L)
+                emitError("无法获取 HID 代理；需要时请重新点击「注册 HID」")
             }
             ok
         } catch (e: SecurityException) {
             Log.e(TAG, "register: 缺少蓝牙权限", e)
-            emitError("缺少蓝牙连接权限（BLUETOOTH_CONNECT），授权后自动注册")
-            scheduleWatchdog(2500L)
+            emitError("缺少蓝牙连接权限（BLUETOOTH_CONNECT）；授权后请重新点击「注册 HID」")
             false
         }
     }
@@ -430,7 +396,7 @@ class HidPointer(
         Log.i(TAG, "registerApp ok=$ok")
         if (ok) {
             // 乐观置位：部分 ROM 的 onAppStatusChanged 回调会晚到或丢失；
-            // 若系统实际未接受，回调 plugged=false 会把状态回滚并由看门狗重试。
+            // 若系统实际未接受，回调 plugged=false 会把状态回滚（不再自动重试）。
             registered = true
             emitState("registered", "HID 已注册")
             tryConnectHost()
@@ -441,9 +407,8 @@ class HidPointer(
             tryConnectHost()
             return true
         }
-        Log.w(TAG, "registerApp 被拒绝（蓝牙未就绪/未配对），稍后自动重试")
-        emitError("HID 等待蓝牙配对/开启（自动重试中）")
-        scheduleWatchdog(1500L)
+        Log.w(TAG, "registerApp 被拒绝（蓝牙未就绪/未配对），已停止（不自动重试）")
+        emitError("HID 注册失败（检查蓝牙开启/已配对后重新点击「注册 HID」）")
         return false
     }
 
@@ -458,7 +423,10 @@ class HidPointer(
             false
         }
         Log.i(TAG, "hid connect 请求 ok=$ok target=${target.address}")
-        if (!ok) scheduleReconnect(2000L)
+        if (!ok) {
+            // 一次尝试即止，不自动重连
+            emitError("HID 连接失败；需要时请重新点击「注册 HID」")
+        }
     }
 
     private fun tryConnectHost() {
@@ -467,30 +435,37 @@ class HidPointer(
         if (now - lastConnectAttemptAt < CONNECT_THROTTLE_MS) return
         val target = lastHostDevice() ?: pickHostFromBonded()
         if (target == null) {
-            logNoHostThrottled("未找到已配对的电脑主机（请在系统蓝牙中配对电脑，将自动重试）")
+            logNoHostThrottled("未找到已配对的电脑主机（请在系统蓝牙中配对电脑后重新点击「注册 HID」）")
             return
         }
         connectNow(target)
     }
 
     fun register(): Boolean {
+        // 显式用户操作：只尝试一次，不启动看门狗循环；忽略节流确保本次真的发起
         stopped = false
         wantRegistered = true
+        lastRegisterAttemptAt = 0L
+        lastConnectAttemptAt = 0L
         if (registered) {
             tryConnectHost()
-            scheduleWatchdog(WATCHDOG_MS)
             return true
         }
-        val ok = (hid != null) || requestProxy()
-        scheduleWatchdog(1500L)
-        return ok
+        if (hid != null) {
+            return (registerAppWithProxy())
+        }
+        return requestProxy()
     }
 
     fun unregister() {
+        // 未启动过就什么都不做，避免启动/销毁阶段触碰蓝牙
+        if (!wantRegistered && !registered && hid == null && host == null &&
+            !proxyPending
+        ) {
+            return
+        }
         stopped = true
         wantRegistered = false
-        handler.removeCallbacks(watchdog)
-        handler.removeCallbacks(reconnectRunnable)
         proxyPending = false
         lastState = ""
         runCatching {
@@ -576,7 +551,6 @@ class HidPointer(
         val device = host
         if (device == null) {
             warnSendFail("host=null")
-            if (registered && wantRegistered && !stopped) scheduleReconnect(300L)
             return false
         }
         val deviceHid = hid

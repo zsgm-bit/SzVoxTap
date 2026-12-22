@@ -24,25 +24,35 @@ $env:Path = (Join-Path $sdk 'platform-tools') + ';' +
 Set-Location (Join-Path $PSScriptRoot '.')
 Write-Output "cwd=$PWD"
 Write-Output "pubspec=$(Test-Path 'pubspec.yaml')"
-# 构建时间戳注入界面显示（0.6.0+2 (tag)），与导出包文件名一致
+# 构建时间戳注入界面显示（0.7.x+code (tag)），与导出包文件名一致
 $buildTag = $BuildTag
 if (-not $buildTag) { $buildTag = $env:VOX_BUILD_TAG }
 if (-not $buildTag) { $buildTag = Get-Date -Format 'yyyyMMddHHmmss' }
 Write-Output "buildTag=$buildTag"
+# 构建前清掉上一次的原始产物，避免旧版本 APK 被误当成本次产物贴上新版本号
+$dir = Join-Path $root 'android\build\app\outputs\flutter-apk'
+if (Test-Path $dir) {
+    Get-ChildItem $dir -Filter 'app-*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
+}
 & $flutter build apk --release --split-per-abi --dart-define=VOX_BUILD_TAG=$buildTag
 
 if ($LASTEXITCODE -eq 0) {
-    $dir = Join-Path $root 'android\build\app\outputs\flutter-apk'
-    $apks = Get-ChildItem $dir -Filter 'app-*-release.apk' -ErrorAction SilentlyContinue | Sort-Object Name
-    if ($apks) {
-        Write-Output ""
-        Write-Output "==== OK ===="
-        foreach ($apk in $apks) {
-            $mb = [math]::Round($apk.Length / 1MB, 2)
-            Write-Output ("{0,-32} {1,6} MB  {2}" -f $apk.Name, $mb, $apk.FullName)
-            if ($apk.Length -gt 30MB) {
-                Write-Output ("WARNING: {0} exceeds 30 MiB" -f $apk.Name)
-            }
+    # 产物文件名必须带版本号：app-*.apk 复制为 szVoxTap_v<version>_<tag>_<abi>.apk
+    $py = Join-Path $root 'win\.venv\Scripts\python.exe'
+    if (-not (Test-Path $py)) { $py = 'python' }
+    & $py (Join-Path $root 'android\tools\package_apk.py') --tag $buildTag
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "FAILED: APK 版本化命名失败（产物文件名必须带版本号）"
+        exit 1
+    }
+    Write-Output ""
+    Write-Output "==== OK ===="
+    $apks = Get-ChildItem $dir -Filter 'szVoxTap_v*.apk' -ErrorAction SilentlyContinue | Sort-Object Name
+    foreach ($apk in $apks) {
+        $mb = [math]::Round($apk.Length / 1MB, 2)
+        Write-Output ("{0,-46} {1,6} MB  {2}" -f $apk.Name, $mb, $apk.FullName)
+        if ($apk.Length -gt 30MB) {
+            Write-Output ("WARNING: {0} exceeds 30 MiB" -f $apk.Name)
         }
     }
 } else {

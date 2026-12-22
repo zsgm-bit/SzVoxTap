@@ -31,22 +31,481 @@ try:
     )
     from PyQt5.QtGui import (
         QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,
-        QPainterPath, QPen, QPixmap,
+        QPainterPath, QPen, QPixmap, QTextOption,
     )
     from PyQt5.QtWidgets import (
         QAbstractButton, QAbstractItemView, QApplication, QButtonGroup,
-        QColorDialog, QComboBox, QDialog, QFileDialog, QFrame,
+        QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFrame,
         QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QHeaderView,
         QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-        QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
-        QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableWidget,
-        QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+        QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
+        QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+        QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
+        QTextBrowser, QVBoxLayout, QWidget, QSystemTrayIcon, QMenu,
     )
 except ImportError:  # pragma: no cover
     sys.stderr.write(
         "未安装 PyQt5，请先执行：pip install PyQt5\n"
         "也可以继续用命令行模式：python -m voxtap_win\n")
     raise SystemExit(2)
+
+_QtMessageBox = QMessageBox
+
+# 弹窗统一卡片语言：透明顶层 + 自绘圆角卡片 + 柔和投影（与托盘菜单同一套观感）
+DIALOG_PAD = 14
+DIALOG_RADIUS = 14
+
+
+def _dialog_theme(widget) -> str:
+    """取当前生效主题（跟随父窗口，其次读配置）。"""
+    parent = widget.parentWidget() if widget is not None else None
+    theme = getattr(parent, "_theme", None)
+    if theme in ("light", "dark"):
+        return theme
+    try:
+        return resolve_theme(load_theme())
+    except Exception:
+        return "light"
+
+
+def paint_dialog_card(widget, rect, theme: str) -> None:
+    """在透明顶层窗口内绘制圆角卡片与外阴影。"""
+    palette = PALETTES.get(theme) or PALETTES["light"]
+    painter = QPainter(widget)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    card = QRectF(rect).adjusted(
+        DIALOG_PAD + 0.5, DIALOG_PAD + 0.5,
+        -DIALOG_PAD - 0.5, -DIALOG_PAD - 0.5)
+    # 外阴影：多层低透明度圆角矩形由外向内叠加，边缘柔和过渡
+    painter.setPen(Qt.NoPen)
+    layers = DIALOG_PAD
+    for i in range(layers, 0, -1):
+        grow = float(i)
+        alpha = int(round(10 * (1.0 - (i - 1) / float(layers)) ** 1.6)) + 1
+        painter.setBrush(QColor(0, 0, 0, alpha))
+        painter.drawRoundedRect(
+            card.adjusted(-grow, -grow + 2.0, grow, grow + 2.0),
+            DIALOG_RADIUS + grow, DIALOG_RADIUS + grow)
+    path = QPainterPath()
+    path.addRoundedRect(card, DIALOG_RADIUS, DIALOG_RADIUS)
+    painter.setBrush(QColor(palette["surface"]))
+    painter.setPen(Qt.NoPen)
+    painter.drawPath(path)
+    pen = QPen(QColor(palette["line"]))
+    pen.setWidthF(1.0)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    painter.drawPath(path)
+
+
+class _MessageIcon(QWidget):
+    """消息框左侧圆形图标：按主题色自绘，不使用系统蓝色图标。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(40, 40)
+        self._kind = "info"
+
+    def set_kind(self, kind: str) -> None:
+        self._kind = kind
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        kind = self._kind
+        if kind == "none":
+            return
+        palette = PALETTES.get(_dialog_theme(self)) or PALETTES["light"]
+        spec = {
+            "info": (palette["brandSoft"], palette["ink"], "i", 18.0),
+            "warn": (None, palette["warn"], "warn", 20.0),
+            "crit": (palette["badBg"], palette["bad"], "close", 18.0),
+            "question": (palette["brandSoft"], palette["ink"], "help", 20.0),
+        }
+        bg, fg, name, size = spec.get(kind, spec["info"])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        if bg is None:
+            fill = QColor(fg)
+            fill.setAlpha(34)
+        else:
+            fill = QColor(bg)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(fill)
+        painter.drawEllipse(QRectF(1, 1, 38, 38))
+        off = (40.0 - size) / 2.0
+        paint_icon(painter, name, QRectF(off, off, size, size), fg, 2.1)
+
+
+class _FramelessMessageBox(QDialog):
+    """主题化无边框消息框：圆角卡片 + 阴影 + 分隔线 + 悬停高亮按钮。
+
+    兼容原 QMessageBox 的静态调用（information / warning / critical / question）
+    与实例用法（setIcon / setWindowTitle / setText / setInformativeText /
+    addButton / setDefaultButton / clickedButton / exec_）。
+    """
+
+    # 与 Qt 常量对齐，调用方可直接比较返回值
+    NoButton = _QtMessageBox.NoButton
+    Ok = _QtMessageBox.Ok
+    Save = _QtMessageBox.Save
+    SaveAll = _QtMessageBox.SaveAll
+    Open = _QtMessageBox.Open
+    Yes = _QtMessageBox.Yes
+    YesToAll = _QtMessageBox.YesToAll
+    No = _QtMessageBox.No
+    NoToAll = _QtMessageBox.NoToAll
+    Abort = _QtMessageBox.Abort
+    Retry = _QtMessageBox.Retry
+    Ignore = _QtMessageBox.Ignore
+    Close = _QtMessageBox.Close
+    Cancel = _QtMessageBox.Cancel
+    Discard = _QtMessageBox.Discard
+    Help = _QtMessageBox.Help
+    Apply = _QtMessageBox.Apply
+    Reset = _QtMessageBox.Reset
+    RestoreDefaults = _QtMessageBox.RestoreDefaults
+    NoIcon = _QtMessageBox.NoIcon
+    Question = _QtMessageBox.Question
+    Information = _QtMessageBox.Information
+    Warning = _QtMessageBox.Warning
+    Critical = _QtMessageBox.Critical
+    ActionRole = _QtMessageBox.ActionRole
+    HelpRole = _QtMessageBox.HelpRole
+    YesRole = _QtMessageBox.YesRole
+    NoRole = _QtMessageBox.NoRole
+    RejectRole = _QtMessageBox.RejectRole
+    AcceptRole = _QtMessageBox.AcceptRole
+    ResetRole = _QtMessageBox.ResetRole
+    ApplyRole = _QtMessageBox.ApplyRole
+    DestructiveRole = _QtMessageBox.DestructiveRole
+
+    _STD_BUTTONS = (
+        (_QtMessageBox.Ok, "确定", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.Cancel, "取消", _QtMessageBox.RejectRole),
+        (_QtMessageBox.Yes, "是", _QtMessageBox.YesRole),
+        (_QtMessageBox.No, "否", _QtMessageBox.NoRole),
+        (_QtMessageBox.Close, "关闭", _QtMessageBox.RejectRole),
+        (_QtMessageBox.Save, "保存", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.SaveAll, "全部保存", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.Discard, "不保存", _QtMessageBox.DestructiveRole),
+        (_QtMessageBox.Open, "打开", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.Abort, "中止", _QtMessageBox.RejectRole),
+        (_QtMessageBox.Retry, "重试", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.Ignore, "忽略", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.YesToAll, "全部是", _QtMessageBox.YesRole),
+        (_QtMessageBox.NoToAll, "全部否", _QtMessageBox.NoRole),
+        (_QtMessageBox.Help, "帮助", _QtMessageBox.HelpRole),
+        (_QtMessageBox.Apply, "应用", _QtMessageBox.AcceptRole),
+        (_QtMessageBox.Reset, "重置", _QtMessageBox.ResetRole),
+        (_QtMessageBox.RestoreDefaults, "恢复默认", _QtMessageBox.ResetRole),
+    )
+    _ROLE_RESULT = {
+        _QtMessageBox.AcceptRole: _QtMessageBox.Ok,
+        _QtMessageBox.YesRole: _QtMessageBox.Yes,
+        _QtMessageBox.NoRole: _QtMessageBox.No,
+        _QtMessageBox.RejectRole: _QtMessageBox.Cancel,
+        _QtMessageBox.ActionRole: _QtMessageBox.Ok,
+        _QtMessageBox.DestructiveRole: _QtMessageBox.Discard,
+        _QtMessageBox.HelpRole: _QtMessageBox.Help,
+        _QtMessageBox.ResetRole: _QtMessageBox.Reset,
+        _QtMessageBox.ApplyRole: _QtMessageBox.Apply,
+    }
+    _PRIMARY_ROLES = (_QtMessageBox.AcceptRole, _QtMessageBox.YesRole)
+    _ICON_KIND = {
+        _QtMessageBox.Information: "info",
+        _QtMessageBox.Warning: "warn",
+        _QtMessageBox.Critical: "crit",
+        _QtMessageBox.Question: "question",
+        _QtMessageBox.NoIcon: "none",
+    }
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("dialogCard")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint
+                            | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self._drag_pos = None
+        self._placed = False
+        self._kind = "info"
+        self._buttons: list[QPushButton] = []
+        self._roles: dict[QPushButton, int] = {}
+        self._results: dict[QPushButton, int] = {}
+        self._std_map: dict[int, QPushButton] = {}
+        self._default_btn: QPushButton | None = None
+        self._clicked: QPushButton | None = None
+        self.setMinimumWidth(460)
+        self.setMaximumWidth(600)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(DIALOG_PAD + 20, DIALOG_PAD + 18,
+                                DIALOG_PAD + 20, DIALOG_PAD + 14)
+        root.setSpacing(0)
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        self._icon = _MessageIcon(self)
+        body.addWidget(self._icon, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(6)
+        self._lbl_title = QLabel("", self)
+        self._lbl_title.setObjectName("dlgTitle")
+        self._lbl_title.setWordWrap(True)
+        col.addWidget(self._lbl_title)
+        self._lbl_text = QLabel("", self)
+        self._lbl_text.setObjectName("dlgText")
+        self._lbl_text.setWordWrap(True)
+        self._lbl_text.setTextFormat(Qt.PlainText)
+        self._lbl_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lbl_text.setFixedWidth(338)
+        col.addWidget(self._lbl_text)
+        self._lbl_info = QLabel("", self)
+        self._lbl_info.setObjectName("dlgMuted")
+        self._lbl_info.setWordWrap(True)
+        self._lbl_info.setTextFormat(Qt.PlainText)
+        self._lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lbl_info.setFixedWidth(338)
+        col.addWidget(self._lbl_info)
+        col.addStretch(1)
+        body.addLayout(col, 1)
+        root.addLayout(body)
+        root.addSpacing(16)
+        line = QFrame(self)
+        line.setObjectName("dlgLine")
+        line.setFixedHeight(1)
+        root.addWidget(line)
+        root.addSpacing(12)
+        self._foot = QHBoxLayout()
+        self._foot.setSpacing(8)
+        self._foot.addStretch(1)
+        root.addLayout(self._foot)
+        self._sync_labels()
+
+    # ---- 兼容 QMessageBox 的实例接口 ----
+    def setWindowTitle(self, title: str) -> None:  # noqa: N802
+        super().setWindowTitle(str(title or ""))
+        self._lbl_title.setText(str(title or ""))
+        self._sync_labels()
+
+    def text(self) -> str:
+        return self._lbl_text.text()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._lbl_text.setText(str(text or ""))
+        self._sync_labels()
+
+    def informativeText(self) -> str:  # noqa: N802
+        return self._lbl_info.text()
+
+    def setInformativeText(self, text: str) -> None:  # noqa: N802
+        self._lbl_info.setText(str(text or ""))
+        self._sync_labels()
+
+    def setIcon(self, icon) -> None:  # noqa: N802
+        self._kind = self._ICON_KIND.get(icon, "info")
+        self._icon.set_kind(self._kind)
+        self._sync_labels()
+
+    def _restyle(self, btn: QPushButton) -> None:
+        if self._default_btn is not None:
+            primary = btn is self._default_btn
+        else:
+            primary = self._roles.get(btn) in self._PRIMARY_ROLES
+        name = "btnPrimary" if primary else "dlgBtn"
+        if btn.objectName() != name:
+            btn.setObjectName(name)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _pick_default(self) -> None:
+        if self._default_btn is not None:
+            return
+        for btn in self._buttons:
+            if self._roles.get(btn) in self._PRIMARY_ROLES:
+                self._default_btn = btn
+                break
+        if self._default_btn is None and self._buttons:
+            self._default_btn = self._buttons[0]
+        if self._default_btn is not None:
+            self._default_btn.setDefault(True)
+        for btn in self._buttons:
+            self._restyle(btn)
+
+    def _clear_buttons(self) -> None:
+        for btn in self._buttons:
+            self._foot.removeWidget(btn)
+            btn.setParent(None)
+            btn.deleteLater()
+        self._buttons = []
+        self._roles = {}
+        self._results = {}
+        self._std_map = {}
+        self._default_btn = None
+
+    def addButton(self, text, role=None):  # noqa: N802
+        # 兼容 addButton(StandardButton) 与 addButton(text, role) 两种用法
+        flag = None
+        if isinstance(text, int) and not isinstance(text, bool):
+            flag = text
+            label, role = next(
+                ((t, r) for f, t, r in self._STD_BUTTONS if f == flag),
+                ("确定", _QtMessageBox.AcceptRole))
+            btn_text = label
+        else:
+            btn_text = str(text)
+            if role is None:
+                role = _QtMessageBox.AcceptRole
+        btn = QPushButton(btn_text, self)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setAutoDefault(False)
+        btn.setDefault(False)
+        btn.clicked.connect(lambda _=False, b=btn: self._on_click(b))
+        self._buttons.append(btn)
+        self._roles[btn] = role
+        self._results[btn] = self._ROLE_RESULT.get(role, _QtMessageBox.Ok)
+        if flag is not None:
+            self._std_map[flag] = btn
+        self._foot.addWidget(btn)
+        self._restyle(btn)
+        self._pick_default()
+        return btn
+
+    def setStandardButtons(self, buttons) -> None:  # noqa: N802
+        self._clear_buttons()
+        for flag, _label, role in self._STD_BUTTONS:
+            if buttons & flag:
+                btn = self.addButton(flag)
+                self._roles[btn] = role
+                self._results[btn] = flag
+                self._std_map[flag] = btn
+        self._pick_default()
+
+    def setDefaultButton(self, button) -> None:  # noqa: N802
+        if isinstance(button, int):
+            if not button:
+                return
+            button = self._std_map.get(button)
+            if button is None:
+                return
+        if button not in self._buttons:
+            return
+        self._default_btn = button
+        for btn in self._buttons:
+            btn.setDefault(btn is button)
+            self._restyle(btn)
+
+    def clickedButton(self):  # noqa: N802
+        return self._clicked
+
+    def _on_click(self, btn: QPushButton) -> None:
+        self._clicked = btn
+        self.done(int(self._results.get(btn, _QtMessageBox.Ok)))
+
+    def _sync_labels(self) -> None:
+        has_title = bool(self._lbl_title.text().strip())
+        has_text = bool(self._lbl_text.text().strip())
+        has_info = bool(self._lbl_info.text().strip())
+        self._lbl_title.setVisible(has_title)
+        self._lbl_text.setVisible(has_text)
+        self._lbl_info.setVisible(has_info)
+        self._icon.setVisible(self._kind != "none")
+        self._icon.set_kind(self._kind)
+
+    def _finalize(self) -> None:
+        self._sync_labels()
+        self._pick_default()
+        self.layout().activate()
+        self.adjustSize()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        paint_dialog_card(self, self.rect(), _dialog_theme(self))
+
+    def exec_(self):
+        self._finalize()
+        return super().exec_()
+
+    exec = exec_
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._finalize()
+        super().showEvent(event)
+        if not self._placed:
+            self._placed = True
+            parent = self.parentWidget()
+            if parent is not None:
+                try:
+                    geo = self.frameGeometry()
+                    geo.moveCenter(parent.frameGeometry().center())
+                    self.move(geo.topLeft())
+                except Exception:
+                    pass
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._drag_pos is None:
+            self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_pos is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPos() - self._drag_pos)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
+
+    @staticmethod
+    def _show(kind, parent, title, text, buttons=None, default=None):
+        box = _FramelessMessageBox(parent)
+        box.setWindowTitle(title)
+        box.setIcon({
+            "info": _QtMessageBox.Information,
+            "warn": _QtMessageBox.Warning,
+            "crit": _QtMessageBox.Critical,
+            "question": _QtMessageBox.Question,
+        }[kind])
+        box.setText(text)
+        if buttons is not None:
+            box.setStandardButtons(buttons)
+        if default is not None:
+            box.setDefaultButton(default)
+        return box.exec_()
+
+    @staticmethod
+    def information(parent, title, text,
+                    buttons=_QtMessageBox.Ok,
+                    defaultButton=_QtMessageBox.NoButton):
+        return _FramelessMessageBox._show(
+            "info", parent, title, text, buttons, defaultButton)
+
+    @staticmethod
+    def warning(parent, title, text,
+                buttons=_QtMessageBox.Ok,
+                defaultButton=_QtMessageBox.NoButton):
+        return _FramelessMessageBox._show(
+            "warn", parent, title, text, buttons, defaultButton)
+
+    @staticmethod
+    def critical(parent, title, text,
+                 buttons=_QtMessageBox.Ok,
+                 defaultButton=_QtMessageBox.NoButton):
+        return _FramelessMessageBox._show(
+            "crit", parent, title, text, buttons, defaultButton)
+
+    @staticmethod
+    def question(parent, title, text,
+                 buttons=_QtMessageBox.Yes | _QtMessageBox.No,
+                 defaultButton=_QtMessageBox.NoButton):
+        return _FramelessMessageBox._show(
+            "question", parent, title, text, buttons, defaultButton)
+
+
+# 模块内所有 QMessageBox 调用统一走无边框版本
+QMessageBox = _FramelessMessageBox
 
 from . import __version__, updater
 from .buildinfo import display_version
@@ -121,6 +580,13 @@ PHONE_GLYPH = {"up": "↑", "down": "↓", "left": "←", "right": "→",
                "tab": "Tab"}
 
 THEME_OPTIONS = [("跟随系统", "system"), ("浅色", "light"), ("深色", "dark")]
+# 标题栏最小化按钮的行为：收进任务栏，或隐藏到右下角系统托盘
+MINIMIZE_OPTIONS = [("任务栏", "taskbar"), ("系统托盘", "tray")]
+
+
+def normalize_minimize_mode(value: object) -> str:
+    # 默认最小化到系统托盘；只有显式选择 taskbar 时才收进任务栏
+    return "taskbar" if str(value or "").strip().lower() == "taskbar" else "tray"
 
 UI_FILE = LOG_DIR / "ui.json"
 
@@ -251,6 +717,44 @@ QToolTip { background:@surface; color:@ink; border:1px solid @line;
            padding:5px 8px; border-radius:6px; font-size:11px; }
 
 QWidget#shell { background:transparent; }
+/* 弹窗 = 透明顶层 + 自绘圆角卡片/投影；QSS 负责卡片内控件：悬停高亮、分隔线 */
+QDialog { background:transparent; border:none; }
+QFrame#dlgLine { background:@lineSoft; border:none; }
+QLabel#dlgTitle { font-size:14px; font-weight:700; color:@ink; }
+QLabel#dlgText { font-size:12.5px; color:@ink; }
+QLabel#dlgMuted { font-size:11.5px; color:@ink3; }
+QDialog#dialogCard QPushButton#dlgBtn { background:@fieldBg;
+              border:1px solid @fieldLine; border-radius:8px; padding:0 14px;
+              min-height:30px; color:@ink2; font-size:12px; }
+QDialog#dialogCard QPushButton#dlgBtn:hover { background:@brandSoft;
+              border-color:@fieldLineHover; color:@ink; }
+QDialog#dialogCard QPushButton#dlgBtn:pressed { background:@grayBg; }
+QDialog#dialogCard QPushButton#btnSm { min-height:28px; padding:0 12px; }
+QDialog#dialogCard QPushButton#btnSm:hover { background:@brandSoft;
+              border-color:@fieldLineHover; color:@ink; }
+QDialog#dialogCard QPushButton:hover { background:@brandSoft;
+              border-color:@fieldLineHover; color:@ink; }
+QDialog#dialogCard QPushButton#btnPrimary:hover { background:@brandHover;
+              border-color:@brandHover; color:@onBrand; }
+QDialog#dialogCard QListWidget { background:@surface2; border:1px solid @line;
+              border-radius:10px; padding:4px; outline:none;
+              color:@ink2; font-size:12px; }
+QDialog#dialogCard QListWidget::item { border-radius:8px; padding:6px 8px; }
+QDialog#dialogCard QListWidget::item:hover { background:@brandSoft; color:@ink; }
+QDialog#dialogCard QListWidget::item:selected { background:@brandSoft;
+              color:@ink; }
+QDialog#dialogCard QTabWidget::pane { border:1px solid @line; border-radius:10px;
+              background:@surface; top:-1px; }
+QDialog#dialogCard QTabBar::tab { background:transparent; color:@ink3;
+              border:1px solid transparent; border-top-left-radius:8px;
+              border-top-right-radius:8px; padding:7px 14px; margin-right:4px;
+              font-size:12px; }
+QDialog#dialogCard QTabBar::tab:hover { background:@brandSoft; color:@ink; }
+QDialog#dialogCard QTabBar::tab:selected { background:@surface2; color:@ink;
+              border-color:@line; }
+QDialog#dialogCard QProgressBar { background:@track; border:none;
+              border-radius:4px; min-height:8px; max-height:8px; }
+QDialog#dialogCard QProgressBar::chunk { background:@brand; border-radius:4px; }
 QFrame#nav { background:@navBg; border-right:1px solid @line;
              border-top-left-radius:12px; border-bottom-left-radius:12px; }
 QLabel#brandName { font-size:13px; font-weight:700; color:@navInk; }
@@ -432,8 +936,7 @@ QPlainTextEdit { background:@fieldBg; border:1px solid @fieldLine;
                  font-size:11px; padding:6px 8px; }
 QPlainTextEdit#logView { border:1px solid @line; border-radius:9px;
                          color:@ink2; font-size:12px; padding:9px 12px; }
-QPlainTextEdit#codeArea { min-height:34px; max-height:34px;
-                          font-size:11px; color:@ink2; }
+QPlainTextEdit#codeArea { font-size:11px; color:@ink2; }
 
 QLabel#qrBox { background:#FFFFFF; border:0; border-radius:2px; }
 QLabel#statValue { font-size:12.5px; font-weight:600; font-family:@mono; color:@ink; }
@@ -646,6 +1149,20 @@ def icon_path(name: str) -> QPainterPath:
         p.moveTo(16, 8)
         p.lineTo(20, 12)
         p.lineTo(16, 16)
+    elif name == "i":
+        p.moveTo(12, 10.4)
+        p.lineTo(12, 17.2)
+        p.moveTo(12, 6.6)
+        p.lineTo(12.1, 6.6)
+    elif name == "warn":
+        p.moveTo(12, 3.6)
+        p.lineTo(21.2, 19.4)
+        p.lineTo(2.8, 19.4)
+        p.closeSubpath()
+        p.moveTo(12, 9.4)
+        p.lineTo(12, 14.2)
+        p.moveTo(12, 16.8)
+        p.lineTo(12.1, 16.8)
     elif name == "min":
         p.moveTo(5, 12)
         p.lineTo(19, 12)
@@ -1115,7 +1632,202 @@ class SlideRow(QWidget):
 
 
 # ================================================================ 对话框
-class KeyCaptureDialog(QDialog):
+class CodeArea(QPlainTextEdit):
+    """只读连接码 / 链接框：自动换行（长 URL 任意处断行），高度随内容增长（34~96px）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("codeArea")
+        self.setReadOnly(True)
+        self.setMinimumWidth(0)
+        self.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        opt = self.document().defaultTextOption()
+        opt.setWrapMode(QTextOption.WrapAnywhere)
+        self.document().setDefaultTextOption(opt)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.setFixedHeight(34)
+        self.document().contentsChanged.connect(self._fit_height)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        width = max(80, self.viewport().width())
+        self.document().setTextWidth(width)
+        # QPlainTextDocumentLayout 的 size().height() 是「换行后的行数」而不是像素
+        lines = max(1.0, float(self.document().size().height()))
+        line_h = max(12, self.fontMetrics().lineSpacing())
+        # QSS padding 6px 上下 = 12px，再留 2px 余量
+        height = int(round(lines * line_h)) + 14
+        height = int(max(34, min(108, height)))
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+
+class _FramelessDialog(QDialog):
+    """无系统标题栏的弹窗：圆角卡片 + 阴影，可按住空白处拖动。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("dialogCard")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint
+                            | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self._drag_pos = None
+        self._placed = False
+        self._card_ready = False
+
+    def _prepare_card(self) -> None:
+        """给内容布局四周留出投影绘制空间（只做一次）。"""
+        if self._card_ready:
+            return
+        self._card_ready = True
+        lay = self.layout()
+        if lay is not None:
+            m = lay.contentsMargins()
+            lay.setContentsMargins(m.left() + DIALOG_PAD, m.top() + DIALOG_PAD,
+                                   m.right() + DIALOG_PAD,
+                                   m.bottom() + DIALOG_PAD)
+
+    def add_separator(self, layout) -> QFrame:
+        line = QFrame(self)
+        line.setObjectName("dlgLine")
+        line.setFixedHeight(1)
+        layout.addWidget(line)
+        return line
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        self._prepare_card()
+        paint_dialog_card(self, self.rect(), _dialog_theme(self))
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._prepare_card()
+        super().showEvent(event)
+        # 首次显示时相对父窗口居中（无边框弹窗没有系统默认位置）
+        if not self._placed:
+            self._placed = True
+            parent = self.parentWidget()
+            if parent is not None:
+                try:
+                    geo = self.frameGeometry()
+                    geo.moveCenter(parent.frameGeometry().center())
+                    self.move(geo.topLeft())
+                except Exception:
+                    pass
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._drag_pos is None:
+            self._drag_pos = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_pos is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPos() - self._drag_pos)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
+
+
+class _FramelessProgressDialog(_FramelessDialog):
+    """更新下载进度框：圆角卡片 + 阴影 + 圆角进度条（兼容原 QProgressDialog 调用）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._title_text = "下载更新"
+        self._value = 0
+        self.setWindowTitle("下载更新")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+        self._title = QLabel("下载更新", self)
+        self._title.setObjectName("dlgTitle")
+        lay.addWidget(self._title)
+        self._label = QLabel("正在下载更新…", self)
+        self._label.setObjectName("dlgText")
+        self._label.setWordWrap(True)
+        lay.addWidget(self._label)
+        self._bar = QProgressBar(self)
+        self._bar.setTextVisible(False)
+        self._bar.setFixedHeight(8)
+        self._bar.setRange(0, 100)
+        self._bar.setValue(0)
+        lay.addWidget(self._bar)
+        self.setMinimumWidth(400)
+
+    def setWindowTitle(self, title: str) -> None:  # noqa: N802
+        self._title_text = str(title or "")
+        super().setWindowTitle(self._title_text)
+        if hasattr(self, "_title"):
+            self._title.setText(self._title_text)
+
+    def setLabelText(self, text: str) -> None:  # noqa: N802
+        self._label.setText(str(text or ""))
+
+    def setRange(self, lo: int, hi: int) -> None:  # noqa: N802
+        self._bar.setRange(int(lo), max(int(lo) + 1, int(hi)))
+
+    def setValue(self, value: int) -> None:  # noqa: N802
+        self._value = int(value)
+        self._bar.setValue(self._value)
+
+    def value(self) -> int:  # noqa: N802
+        return self._value
+
+    def setCancelButton(self, *_args, **_kwargs):  # noqa: N802
+        return None
+
+    def setMinimumDuration(self, *_args, **_kwargs):  # noqa: N802
+        return None
+
+
+class _TextPromptDialog(_FramelessDialog):
+    """无边框单行输入弹窗（替代带系统标题栏的 QInputDialog）。"""
+
+    def __init__(self, parent, title: str, label: str, default: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(480, 210)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        head = QLabel(title)
+        head.setObjectName("dlgTitle")
+        lay.addWidget(head)
+        lbl = QLabel(label)
+        lbl.setWordWrap(True)
+        lbl.setObjectName("note")
+        lay.addWidget(lbl)
+        self.edit = QLineEdit()
+        self.edit.setText(default)
+        lay.addWidget(self.edit)
+        lay.addSpacing(2)
+        self.add_separator(lay)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.setObjectName("btnSm")
+        btn_cancel.clicked.connect(self.reject)
+        btn_ok = QPushButton("确定")
+        btn_ok.setObjectName("btnSm")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(self.accept)
+        row.addWidget(btn_cancel)
+        row.addWidget(btn_ok)
+        lay.addLayout(row)
+        self.edit.returnPressed.connect(self.accept)
+
+
+class KeyCaptureDialog(_FramelessDialog):
     """弹出后按任意键，取它的虚拟键码作为绑定（支持修饰键组合）。
 
     修复：原先焦点落在「取消」按钮上，空格/回车会被按钮吃掉（空格直接触发
@@ -1147,7 +1859,7 @@ class KeyCaptureDialog(QDialog):
         self.vks: list[int] | None = None
         self._app_filter = None
         self.setModal(True)
-        self.resize(360, 150)
+        self.resize(400, 190)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 18, 18, 12)
         lay.setSpacing(10)
@@ -1158,6 +1870,8 @@ class KeyCaptureDialog(QDialog):
         font.setBold(True)
         self._hint.setFont(font)
         lay.addWidget(self._hint)
+        lay.addSpacing(2)
+        self.add_separator(lay)
         row = QHBoxLayout()
         row.addStretch(1)
         btn = QPushButton("取消")
@@ -1236,7 +1950,7 @@ class KeyCaptureDialog(QDialog):
         return int(cls._QT_FALLBACK.get(qt, 0))
 
 
-class HelpDialog(QDialog):
+class HelpDialog(_FramelessDialog):
     """帮助窗口：界面上不放说明文字，全收在这里。"""
 
     def __init__(self, parent=None) -> None:
@@ -1262,6 +1976,10 @@ class HelpDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         head_lay.addWidget(btn_close, 0, Qt.AlignVCenter)
         lay.addWidget(head)
+        line = QFrame()
+        line.setObjectName("dlgLine")
+        line.setFixedHeight(1)
+        lay.addWidget(line)
 
         view = QTextBrowser()
         view.setOpenExternalLinks(False)
@@ -1272,14 +1990,14 @@ class HelpDialog(QDialog):
         lay.addWidget(view, 1)
 
 
-class CodeDialog(QDialog):
+class CodeDialog(_FramelessDialog):
     """分通道连接码：局域网一条、USB 一条，各自可复制。"""
 
     def __init__(self, codes: list[tuple[str, str, str]], parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("连接码")
         self.setMinimumWidth(560)
-        self.resize(640, 280)
+        self.resize(640, 320)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
@@ -1313,11 +2031,8 @@ class CodeDialog(QDialog):
             box.setFixedWidth(112)
             row.addWidget(box, 0, Qt.AlignTop)
 
-            edit = QPlainTextEdit()
-            edit.setObjectName("codeArea")
-            edit.setReadOnly(True)
+            edit = CodeArea()
             edit.setPlainText(code or "（未生成）")
-            edit.setFixedHeight(54)
             row.addWidget(edit, 1)
 
             btn = QPushButton("复制")
@@ -1329,8 +2044,9 @@ class CodeDialog(QDialog):
             row.addWidget(btn, 0, Qt.AlignTop)
             lay.addLayout(row)
 
+        lay.addStretch(1)
         line = QFrame()
-        line.setObjectName("cellLine")
+        line.setObjectName("dlgLine")
         line.setFixedHeight(1)
         lay.addWidget(line)
 
@@ -1380,6 +2096,19 @@ class MainWindow(QWidget):
         self._switches: list[Switch] = []
 
         self._prefs = load_ui_config()
+        # 最小化行为：默认最小化到系统托盘。旧版本默认「任务栏」并会落盘
+        # minimizeTo=taskbar，这里做一次性迁移（minimizeTrayDefault 标记），
+        # 升级后默认走托盘；之后用户显式改成任务栏不再被覆盖。
+        if not self._prefs.get("minimizeTrayDefault"):
+            self._prefs["minimizeTo"] = "tray"
+            self._prefs["minimizeTrayDefault"] = True
+            self._prefs.pop("hide", None)
+            save_ui_config(self._prefs)
+        self._minimize_mode = normalize_minimize_mode(
+            self._prefs.get("minimizeTo"))
+        # 托盘图标（仅隐藏到托盘时创建/显示）
+        self._tray: QSystemTrayIcon | None = None
+        self._tray_hint_shown = False
         # 旧版默认识别语言是「中文」；升级后一次性迁移到新默认「中英混合」，
         # 已显式保存过“中英混合/英文”的不受影响。
         if not self._prefs.get("langMigrated"):
@@ -1591,19 +2320,126 @@ class MainWindow(QWidget):
         lay.setSpacing(4)
         lay.addStretch(1)
         btn_min = WinButton("min", self._theme)
-        btn_min.setToolTip("最小化到任务栏（不中断服务）")
+        btn_min.setToolTip(self._min_tooltip())
         btn_min.clicked.connect(self._minimize_app)
         btn_exit = WinButton("close", self._theme, danger=True)
         btn_exit.setToolTip("退出 szVoxTap（结束服务并关闭窗口）")
         btn_exit.clicked.connect(self._quit_app)
         self._win_buttons = [btn_min, btn_exit]
+        self._btn_min = btn_min
         lay.addWidget(btn_min)
         lay.addWidget(btn_exit)
         return bar
 
+    def _min_tooltip(self) -> str:
+        if self._minimize_mode == "tray":
+            return "最小化到系统托盘（服务保持运行，点击托盘图标恢复）"
+        return "最小化到任务栏（不中断服务）"
+
     def _minimize_app(self) -> None:
-        """最小化窗口到任务栏；后台服务保持运行。"""
+        """按「通用设置 → 最小化时」收进任务栏或系统托盘；后台服务保持运行。"""
+        if self._minimize_mode == "tray":
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                self._append_log("系统托盘不可用，已回退为最小化到任务栏")
+                self.showMinimized()
+                return
+            tray = self._ensure_tray()
+            self.hide()
+            tray.show()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                try:
+                    tray.showMessage(
+                        "szVoxTap 仍在后台运行",
+                        "点击右下角托盘图标可重新打开主界面，右键可退出。",
+                        QSystemTrayIcon.Information, 3000)
+                except Exception:
+                    pass
+            return
         self.showMinimized()
+
+    def _ensure_tray(self) -> QSystemTrayIcon:
+        """懒创建托盘图标：图标 + 「打开主界面 / 退出」菜单 + 单击/双击恢复。"""
+        if self._tray is not None:
+            return self._tray
+        icon = QIcon(str(ICON_PATH)) if ICON_PATH else QIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(self.style().SP_ComputerIcon)
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("szVoxTap · 服务运行中")
+        menu = QMenu(self)
+        # 无系统边框 + 透明底：才能画出圆角卡片与阴影（参考托盘菜单样式）
+        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint
+                            | Qt.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WA_TranslucentBackground, True)
+        menu.setStyleSheet(
+            "QMenu{background:%s;border:1px solid %s;border-radius:12px;"
+            "padding:8px 6px;min-width:118px;}"
+            "QMenu::item{padding:10px 34px 10px 16px;border-radius:8px;"
+            "color:%s;font-size:13px;}"
+            "QMenu::item:selected{background:%s;}"
+            "QMenu::separator{height:1px;background:%s;margin:6px 8px;}"
+            % (self.c("surface"), self.c("line"), self.c("ink"),
+               self.c("brandSoft"), self.c("lineSoft")))
+        try:
+            shadow = QGraphicsDropShadowEffect(menu)
+            shadow.setBlurRadius(20)
+            shadow.setOffset(0, 4)
+            shadow.setColor(QColor(0, 0, 0, 70))
+            menu.setGraphicsEffect(shadow)
+        except Exception:
+            pass
+        act_open = menu.addAction("打开主界面")
+        act_open.triggered.connect(self._restore_from_tray)
+        act_settings = menu.addAction("设置")
+        act_settings.triggered.connect(self._open_settings_from_tray)
+        menu.addSeparator()
+        act_quit = menu.addAction("退出")
+        act_quit.triggered.connect(self._quit_app)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        self._tray_menu = menu
+        self._tray = tray
+        return tray
+
+    def _open_settings_from_tray(self) -> None:
+        """托盘菜单「设置」：恢复主界面并切到设置页。"""
+        self._restore_from_tray()
+        self._go_page(SETTINGS_PAGE)
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._restore_from_tray()
+
+    def _restore_from_tray(self) -> None:
+        """从托盘恢复主窗口。"""
+        if self._tray is not None:
+            self._tray.hide()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _hide_tray(self) -> None:
+        if self._tray is not None:
+            self._tray.hide()
+
+    def _on_minimize_choice(self, value: str) -> None:
+        mode = normalize_minimize_mode(value)
+        if mode == "tray" and not QSystemTrayIcon.isSystemTrayAvailable():
+            QMessageBox.information(self, "系统托盘不可用",
+                                    "当前系统环境没有可用的托盘区域，已保持「最小化到任务栏」。")
+            mode = "taskbar"
+            if hasattr(self, "choice_min"):
+                self.choice_min.set_value(mode)
+        self._minimize_mode = mode
+        if hasattr(self, "_btn_min"):
+            self._btn_min.setToolTip(self._min_tooltip())
+        if mode != "tray":
+            self._hide_tray()
+        self._save_prefs()
+        if hasattr(self, "_log_lines"):
+            self._append_log("最小化行为已改为：%s" % ("系统托盘" if mode == "tray"
+                                                     else "任务栏"))
 
     def _side_link(self, icon: str, text: str, slot, tip: str) -> QAbstractButton:
         """侧栏底部居中的「图标 + 文字」入口（帮助 / 关于）。"""
@@ -2000,6 +2836,16 @@ class MainWindow(QWidget):
         saved_channel = self._prefs.get("channel", "lan")
         if saved_channel not in ("lan", "usb", "bt"):
             saved_channel = "lan"
+        if saved_channel == "bt":
+            # 硬规则：启动不占用蓝牙，上次选的蓝牙通道不在启动时恢复
+            saved_channel = "lan"
+            try:
+                data = load_ui_config()
+                data["channel"] = "lan"
+                save_ui_config(data)
+                self._prefs = data
+            except Exception:
+                pass
         self.seg_channel.set_value(saved_channel)
         info.addWidget(self.seg_channel, 0, Qt.AlignLeft)
 
@@ -2116,12 +2962,23 @@ class MainWindow(QWidget):
         self.lbl_bt_peer = QLabel("—")
         self.lbl_bt_peer.setObjectName("connValue")
         bt_hint = QLabel(
-            "手机与电脑在系统蓝牙里配对后由系统接管 HID 键鼠；语音与触控输入由本程序"
-            "自动扫描手机 BLE 并连接，断线后自动重连，无需二维码/IP。")
+            "启动时不会扫描蓝牙；点击下方「扫描并连接」只扫描一次（最多 "
+            "%.0f 秒）。未发现、连接失败或断开后自动停止，不循环扫描、不自动重连，"
+            "需要时再次点击。输入/语音走 BLE GATT，无需二维码/IP。"
+            % ServerRuntime.BLE_SCAN_TIMEOUT)
+        self.btn_bt_scan = self._btn("扫描并连接", "btnSm")
+        self.btn_bt_scan.clicked.connect(self._retry_ble)
+        bt_btn_row = QWidget()
+        bt_btn_lay = QHBoxLayout(bt_btn_row)
+        bt_btn_lay.setContentsMargins(0, 10, 0, 0)
+        bt_btn_lay.setSpacing(0)
+        bt_btn_lay.addWidget(self.btn_bt_scan, 0, Qt.AlignLeft)
+        bt_btn_lay.addStretch(1)
         self.rows_bt = rows_box([
             conn_row("蓝牙适配器", self.lbl_bt_adapter),
             conn_row("BLE 连接", self.lbl_bt_state),
             conn_row("手机设备", self.lbl_bt_peer, last=True),
+            bt_btn_row,
         ], bt_hint)
         info.addWidget(self.rows_bt)
 
@@ -2129,15 +2986,8 @@ class MainWindow(QWidget):
         code_row = QHBoxLayout(self.code_row_wrap)
         code_row.setContentsMargins(0, 0, 0, 0)
         code_row.setSpacing(8)
-        self.ed_code = QPlainTextEdit()
-        self.ed_code.setObjectName("codeArea")
-        self.ed_code.setReadOnly(True)
-        self.ed_code.setMinimumWidth(0)
-        self.ed_code.setFixedHeight(34)
-        self.ed_code.setLineWrapMode(QPlainTextEdit.NoWrap)
-        # 原型地址框是只读单行 input：内容再长也不出现滚动条，只裁切显示
-        self.ed_code.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.ed_code.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 连接码自动换行：长链接在框内折行显示，框随行数增高（不再横向截断）
+        self.ed_code = CodeArea()
         self.ed_code.setPlaceholderText("启动服务后生成连接码")
         code_row.addWidget(self.ed_code, 1)
         self.btn_copy = self._btn("复制", "btnSm")
@@ -2371,11 +3221,11 @@ class MainWindow(QWidget):
                                       "自动连接上次的手机",
                                       self.chk_autostart, line=False), 0, 1)
 
-        self.chk_hide = self._mk_switch(bool(self._prefs.get("hide")))
-        self.chk_hide.toggled.connect(self._save_prefs)
-        grid.addWidget(self._set_cell("关闭窗口时隐藏到任务栏", "",
-                                      self.chk_hide, line=False,
-                                      badge="保留右下角图标"), 1, 0)
+        self.choice_min = ChoiceBox(MINIMIZE_OPTIONS)
+        self.choice_min.on_change = self._on_minimize_choice
+        self.choice_min.set_value(self._minimize_mode)
+        grid.addWidget(self._set_cell("最小化到", "点击最小化按钮后的去处，服务继续运行",
+                                      self.choice_min, line=False), 1, 0)
 
         self.choice_theme = ChoiceBox(THEME_OPTIONS)
         self.choice_theme.on_change = self._on_theme_choice
@@ -2837,91 +3687,72 @@ class MainWindow(QWidget):
         return row
 
     def _mac_side_panel(self) -> QWidget:
-        """MAC 全屏触控板左右各 3 个侧键的自定义配置（显示开关 + 左右两列）。"""
-        from .keymap import SIDE_KEY_ACTIONS
-        km = get_keymap()
+        """MAC 全屏按键布局：与 App 的固定布局保持一致（只读说明）。"""
         panel = QFrame()
         panel.setObjectName("panel")
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(14, 10, 14, 12)
-        outer.setSpacing(6)
+        outer.setSpacing(8)
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        title = QLabel("MAC 全屏侧键")
+        title = QLabel("MAC 全屏按键（与 App 一致）")
         title.setObjectName("setTitle")
         head.addWidget(title, 0, Qt.AlignVCenter)
-        tip = QLabel("左右边各 3 个，启用 / 动作 / 名称可分别自定义，修改后立即下发手机")
+        tip = QLabel(
+            "左右两列按键固定；Fn 面板的自定义按键在手机「设置 → MAC 全屏触控板」勾选，"
+            "多功能键弹出方向键 + OK")
         tip.setObjectName("setDesc")
+        tip.setWordWrap(True)
         head.addWidget(tip, 0, Qt.AlignVCenter)
         head.addStretch(1)
-        lbl_show = QLabel("显示自定义")
-        lbl_show.setObjectName("setDesc")
-        head.addWidget(lbl_show, 0, Qt.AlignVCenter)
-        self.chk_mac_side = self._mk_switch(bool(km.show_mac_side_keys))
-        self.chk_mac_side.setToolTip("在按键页显示或隐藏 MAC 全屏侧键自定义配置")
-        self.chk_mac_side.toggled.connect(self._on_mac_side_toggle)
-        head.addWidget(self.chk_mac_side, 0, Qt.AlignVCenter)
         outer.addLayout(head)
 
-        self._mac_side_body = QWidget()
-        grid = QGridLayout(self._mac_side_body)
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(22)
-        grid.setVerticalSpacing(6)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        self._mac_side_widgets: dict[tuple[str, int], tuple] = {}
-        for col, (side, side_label) in enumerate((("left", "左侧"),
-                                                   ("right", "右侧"))):
-            cap = QLabel(side_label)
+        columns = (
+            ("左列（从上到下）", (
+                ("主页", "Explorer · Win+E"),
+                ("桌面", "显示桌面 · Win+D"),
+                ("Fn", "弹出 Fn 自定义键 + 多功能键 Fn 层"),
+                ("空格", "Space"),
+            )),
+            ("右列（从上到下）", (
+                ("Esc", "Esc"),
+                ("Backspace", "Backspace"),
+                ("多功能键", "弹出 上 / 下 / 左 / 右 / OK"),
+                ("Tab", "Tab"),
+            )),
+        )
+        cols = QHBoxLayout()
+        cols.setSpacing(22)
+        for cap_text, keys in columns:
+            col_w = QWidget()
+            col = QVBoxLayout(col_w)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(6)
+            cap = QLabel(cap_text)
             cap.setObjectName("note")
-            grid.addWidget(cap, 0, col)
-            for i in range(3):
-                slot = km.side_keys(side)[i]
+            col.addWidget(cap)
+            for name, desc in keys:
                 row_w = QWidget()
                 row = QHBoxLayout(row_w)
                 row.setContentsMargins(0, 0, 0, 0)
                 row.setSpacing(8)
-                lbl = QLabel("%s %d" % (side_label, i + 1))
-                lbl.setObjectName("setDesc")
-                lbl.setFixedWidth(44)
-                row.addWidget(lbl, 0, Qt.AlignVCenter)
-                sw = self._mk_switch(bool(slot.get("enabled", True)))
-                sw.setToolTip("是否在 MAC 全屏触控板显示该侧键")
-                sw.toggled.connect(
-                    lambda checked, s=side, idx=i:
-                    self._on_mac_side_changed(s, idx, enabled=bool(checked)))
-                row.addWidget(sw, 0, Qt.AlignVCenter)
-                cb = QComboBox()
-                for key, label in SIDE_KEY_ACTIONS:
-                    cb.addItem(label, key)
-                idx_action = cb.findData(slot.get("action") or "home")
-                cb.setCurrentIndex(idx_action if idx_action >= 0 else 0)
-                cb.setFixedWidth(100)
-                cb.currentIndexChanged.connect(
-                    lambda _i, s=side, idx=i, box=cb:
-                    self._on_mac_side_changed(s, idx,
-                                              action=box.currentData()))
-                row.addWidget(cb, 0)
-                ed = QLineEdit()
-                ed.setMaxLength(12)
-                ed.setText(str(slot.get("label") or ""))
-                ed.setFixedWidth(100)
-                ed.setPlaceholderText(
-                    dict(SIDE_KEY_ACTIONS).get(slot.get("action") or "home",
-                                               "侧键名称"))
-                ed.setToolTip("该侧键在手机 MAC 全屏触控板上的显示名称"
-                              "（最多 12 个字符，回车保存；留空则用动作默认名）")
-                ed.editingFinished.connect(
-                    lambda s=side, idx=i, box=ed:
-                    self._on_mac_side_changed(s, idx, label=box.text()))
-                row.addWidget(ed, 0)
-                row.addStretch(1)
-                self._mac_side_widgets[(side, i)] = (sw, cb, ed)
-                grid.addWidget(row_w, i + 1, col)
-        outer.addWidget(self._mac_side_body)
-        self._mac_side_body.setVisible(bool(km.show_mac_side_keys))
+                key_lbl = QLabel(name)
+                key_lbl.setAlignment(Qt.AlignCenter)
+                key_lbl.setFixedSize(76, 26)
+                key_lbl.setStyleSheet(
+                    "QLabel{background:%s;border:1px solid %s;border-radius:7px;"
+                    "font-size:11px;font-weight:600;color:%s;}"
+                    % (self.c("surface"), self.c("line"), self.c("ink")))
+                row.addWidget(key_lbl, 0, Qt.AlignVCenter)
+                d = QLabel(desc)
+                d.setObjectName("setDesc")
+                d.setWordWrap(True)
+                row.addWidget(d, 1, Qt.AlignVCenter)
+                col.addWidget(row_w)
+            col.addStretch(1)
+            cols.addWidget(col_w, 1)
+        outer.addLayout(cols)
         return panel
 
     def _on_mac_side_toggle(self, checked: bool) -> None:
@@ -3230,6 +4061,12 @@ class MainWindow(QWidget):
     def _engine_panel(self) -> QWidget:
         panel, lay = self._panel()
         head, _title = self._panel_header("识别设置")
+        btn_local = self._btn("本地离线识别…", "btnSm")
+        btn_local.setToolTip(
+            "本地大模型（离线识别）：sherpa-onnx · SenseVoice 外挂包，装在插件目录、"
+            "不侵入 asr_backends。支持引导模式（自选模型一键下载并挂载）与手动配置两种方式")
+        btn_local.clicked.connect(self._open_local_engine)
+        head.addWidget(btn_local, 0, Qt.AlignVCenter)
         btn_manage = self._btn("编辑引擎…", "btnSm")
         btn_manage.setToolTip(
             "编辑内置豆包 API 等引擎（协议/地址/密钥/模型），或新增标准 API / MCP / 本地引擎")
@@ -3300,6 +4137,11 @@ class MainWindow(QWidget):
                 grid.addWidget(control, row_base * 2 + 1, col)
                 grid.setColumnStretch(col, 1)
         lay.addLayout(grid)
+        self.lbl_local_state = QLabel("")
+        self.lbl_local_state.setObjectName("note")
+        self.lbl_local_state.setWordWrap(True)
+        lay.addWidget(self.lbl_local_state)
+        self._refresh_local_state()
         lay.addSpacing(4)
 
         self.chk_inject = self._mk_switch(True)
@@ -3372,6 +4214,37 @@ class MainWindow(QWidget):
             self._append_log("已打开热词文件：%s" % path)
         except Exception as exc:
             self._append_log("打开热词文件失败：%r" % exc)
+
+    def _refresh_local_state(self) -> None:
+        """识别设置里显示本地离线插件（本地大模型）的当前挂载状态。"""
+        if not hasattr(self, "lbl_local_state"):
+            return
+        try:
+            from . import local_engine
+            infos = local_engine.list_plugins()
+            if not infos:
+                self.lbl_local_state.setText(
+                    "本地离线识别（本地大模型）：未挂载 —— 点「本地离线识别…」选模型一键下载，"
+                    "或手动配置插件目录")
+                return
+            parts = []
+            for info in infos:
+                ready = local_engine.is_ready(info.id)
+                parts.append("%s：%s" % (info.name, "已就绪 · 离线可用" if ready
+                                        else "已挂载但未就绪（缺模型/运行时）"))
+            self.lbl_local_state.setText(
+                "本地离线识别（本地大模型）：" + "；".join(parts))
+        except Exception as exc:
+            self.lbl_local_state.setText("本地离线识别状态读取失败：%r" % exc)
+
+    def _open_local_engine(self) -> None:
+        dlg = LocalEngineDialog(self)
+        dlg.exec_()
+        keep = getattr(dlg, "selected_engine", None)
+        self._reload_engine_choices(keep=keep)
+        self._refresh_local_state()
+        if self.runtime is not None and hasattr(self, "cb_engine"):
+            self.runtime.engine = self.cb_engine.currentData() or "doubao_sdk"
 
     def _open_engine_manager(self) -> None:
         current = (self.cb_engine.currentData()
@@ -4074,10 +4947,15 @@ class MainWindow(QWidget):
         if row_index < 0 or row_index >= len(self._rec_rows):
             return
         row = self._rec_rows[row_index]
-        dlg = QDialog(self)
+        dlg = _FramelessDialog(self)
         dlg.setWindowTitle("识别记录详情")
         dlg.resize(560, 300)
         lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        _title = QLabel("识别记录详情")
+        _title.setObjectName("dlgTitle")
+        lay.addWidget(_title)
         try:
             ts = time.strftime("%Y-%m-%d %H:%M:%S",
                                time.localtime(float(row.get("ts") or 0)))
@@ -4091,6 +4969,10 @@ class MainWindow(QWidget):
         view.setReadOnly(True)
         view.setPlainText(str(row.get("text") or ""))
         lay.addWidget(view, 1)
+        self_line = QFrame(dlg)
+        self_line.setObjectName("dlgLine")
+        self_line.setFixedHeight(1)
+        lay.addWidget(self_line)
         row_btns = QHBoxLayout()
         btn_copy = self._btn("复制", "btnSm")
         btn_copy.clicked.connect(
@@ -4329,8 +5211,12 @@ class MainWindow(QWidget):
                             and self.chk_boot.isChecked())
         data["autostart"] = bool(getattr(self, "chk_autostart", None)
                                  and self.chk_autostart.isChecked())
-        data["hide"] = bool(getattr(self, "chk_hide", None)
-                            and self.chk_hide.isChecked())
+        data["minimizeTo"] = (self.choice_min.value()
+                              if hasattr(self, "choice_min") else "")
+        if data["minimizeTo"] not in ("taskbar", "tray"):
+            data["minimizeTo"] = getattr(self, "_minimize_mode", "tray")
+        data["minimizeTrayDefault"] = True
+        data.pop("hide", None)
         chk_diag = getattr(self, "chk_diag", None)
         if chk_diag is not None:
             data["diag"] = bool(chk_diag.isChecked())
@@ -4543,12 +5429,12 @@ class MainWindow(QWidget):
             QMessageBox.warning(self, "蓝牙设置", "打开系统设置失败：\n%r" % exc)
 
     def _choose_device(self) -> None:
-        text, ok = QInputDialog.getText(
+        dlg = _TextPromptDialog(
             self, "选择设备",
             "把手机端的连接码粘贴到这里（szvoxtap://connect?...）：")
-        if not ok:
+        if dlg.exec_() != QDialog.Accepted:
             return
-        code = (text or "").strip()
+        code = (dlg.edit.text() or "").strip()
         if not code:
             return
         self._append_log("收到连接码：%s" % self._elide(code, 60))
@@ -4622,7 +5508,7 @@ class MainWindow(QWidget):
     def _start_update(self, release, asset) -> None:
         safe_tag = re.sub(r"[^0-9A-Za-z._-]", "_", release.tag_name) or "latest"
         update_dir = config_dir() / "updates" / safe_tag
-        progress = QProgressDialog(self)
+        progress = _FramelessProgressDialog(self)
         progress.setLabelText("正在下载更新…")
         progress.setRange(0, 100)
         progress.setWindowTitle("下载更新")
@@ -4943,6 +5829,11 @@ class MainWindow(QWidget):
         if hasattr(self, "btn_service"):
             self.btn_service.setEnabled(True)
             self.btn_service.setText("关闭服务")
+        if channel == "bt":
+            # serve() 固定以网络通道启动（启动不触碰蓝牙）；只有用户显式选择/
+            # 启动蓝牙页面时，才在启动完成后手动切到蓝牙并执行一次限时扫描。
+            rt.set_channel("bt")
+            self._append_log("启动固定使用网络通道；按当前选择进入蓝牙（仅单次扫描）")
         self._append_log("遥控器服务已启动（当前通道：%s）" % channel_label)
         self._refresh_channel_view()
 
@@ -5188,6 +6079,9 @@ class MainWindow(QWidget):
             self.lbl_bt_state.setText("—")
             self.lbl_bt_peer.setText("—")
             self.lbl_bt_state.setToolTip("")
+            if hasattr(self, "btn_bt_scan"):
+                self.btn_bt_scan.setEnabled(False)
+                self.btn_bt_scan.setText("扫描并连接")
             return
         self.lbl_bt_adapter.setText(
             "可用（Windows 蓝牙）" if getattr(rt, "ble_enabled", True) else "不可用")
@@ -5195,16 +6089,39 @@ class MainWindow(QWidget):
         err = getattr(rt, "ble_error", "") or ""
         peer = getattr(rt, "ble_peer", "") or ""
         text = {
-            "scanning": "正在扫描手机…",
-            "connecting": "正在连接…",
-            "connected": "已连接 · 断线自动重连",
-            "error": "连接失败，自动重试中",
+            "scanning": "正在扫描（仅本次，最多 %.0f 秒）" % ServerRuntime.BLE_SCAN_TIMEOUT,
+            "connecting": "正在连接（仅尝试一次）…",
+            "connected": "已连接（断开后不自动重连）",
+            "not_found": "未发现手机，已停止扫描",
+            "disconnected": "连接已断开，已停止",
+            "error": "失败，已停止（可手动重试）",
             "disabled": "不可用",
-            "idle": "等待启动",
+            "idle": "未扫描（点击「扫描并连接」）",
         }.get(state, state)
         self.lbl_bt_state.setText(text)
         self.lbl_bt_state.setToolTip(err)
         self.lbl_bt_peer.setText(peer if peer else ("—" if not err else err))
+        if hasattr(self, "btn_bt_scan"):
+            busy = state in ("scanning", "connecting", "connected")
+            self.btn_bt_scan.setEnabled(not busy)
+            self.btn_bt_scan.setText(
+                "扫描中…" if state == "scanning" else
+                ("连接中…" if state == "connecting" else
+                 ("已连接" if state == "connected" else "扫描并连接")))
+
+    def _retry_ble(self) -> None:
+        """用户显式触发一次蓝牙单次扫描；不会后台循环。"""
+        if self._closing:
+            return
+        if self.runtime is None:
+            self._start()
+            return
+        if self._channel() != "bt":
+            return
+        if getattr(self.runtime, "ble_connected", False):
+            return
+        self.runtime.retry_ble()
+        self._append_log("蓝牙：开始一次新的限时扫描（不会循环）")
 
     def _on_channel_changed(self, value: str) -> None:
         if value not in ("lan", "usb", "bt"):
@@ -5325,11 +6242,13 @@ class MainWindow(QWidget):
             ble_state = snap.get("ble_state") or "idle"
             self.lbl_state.setText({
                 "connected": "蓝牙已连接",
-                "scanning": "蓝牙扫描中",
+                "scanning": "蓝牙扫描中（单次）",
                 "connecting": "蓝牙连接中",
-                "error": "蓝牙重试中",
+                "not_found": "蓝牙未发现手机",
+                "disconnected": "蓝牙已断开",
+                "error": "蓝牙已停止",
                 "disabled": "蓝牙不可用",
-                "idle": "待启动",
+                "idle": "蓝牙待扫描",
             }.get(ble_state, ble_state))
         self.lbl_state.setToolTip(
             str(snap.get("ble_error") or snap.get("usb_error") or ""))
@@ -5579,7 +6498,23 @@ class MainWindow(QWidget):
 
     def _on_text(self, text: str, ok: bool, how: str) -> None:
         # 识别结果不再实时展示，也不写入明文日志：后台已加密记录。
-        if hasattr(self, "lbl_live"):
+        # 但「一个字都没识别到 / 引擎失败」必须显式反馈，否则用户以为语音失效。
+        fail_hint = ""
+        if not ok:
+            if how == "empty":
+                fail_hint = "未识别到语音：检查麦克风音量/是否静音，或说话时间过短"
+            elif str(how).startswith("engine_error"):
+                fail_hint = "识别引擎失败：%s" % str(how).split(":", 1)[-1].strip()
+        if fail_hint and hasattr(self, "lbl_live"):
+            self.lbl_live.setText(fail_hint)
+            self._status(fail_hint)
+            # 几秒后恢复默认文案，避免失败提示一直停留
+            QTimer.singleShot(
+                5000,
+                lambda: hasattr(self, "lbl_live")
+                and self.lbl_live.setText("已加密记录 · 点「刷新」查看"),
+            )
+        elif hasattr(self, "lbl_live"):
             self.lbl_live.setText("已加密记录 · 点「刷新」查看")
 
     def _on_partial(self, text: str) -> None:
@@ -5800,6 +6735,7 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
+        self._hide_tray()
         self._timer.stop()
         if self._prune_timer is not None:
             self._prune_timer.stop()
@@ -5846,6 +6782,17 @@ def engine_choices() -> list[tuple[str, str]]:
             out.append(("%s（自定义）" % cfg.get("name", "引擎"), key))
     except Exception:
         pass
+    # 本地离线识别外挂插件（plugin:<id>）：只在插件目录里已挂载时出现
+    try:
+        from . import local_engine
+        for info in local_engine.list_plugins():
+            key = "plugin:" + info.id
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(("本地离线 · %s" % info.name, key))
+    except Exception:
+        pass
     return out
 
 
@@ -5859,7 +6806,390 @@ PUNCTUATION_MODES = [
 ]
 
 
-class EngineDialog(QDialog):
+class _LocalInstallWorker(QThread):
+    """后台执行「引导模式」的运行时 + 模型下载与挂载，避免卡住界面。"""
+
+    progress = pyqtSignal(int, str)
+    done = pyqtSignal(bool, str)
+
+    def __init__(self, model_key: str, parent=None) -> None:
+        super().__init__(parent)
+        self.model_key = model_key
+
+    def run(self) -> None:
+        from . import local_engine
+        try:
+            local_engine.install_sensevoice(
+                self.model_key,
+                progress=lambda p, t: self.progress.emit(int(p), str(t)))
+            ok, msg, ms = local_engine.load_test("sensevoice")
+            if ok:
+                self.done.emit(
+                    True,
+                    "完成：模型已挂载并加载成功（%.0f ms），已可离线识别" % ms)
+            else:
+                self.done.emit(False, "已下载并挂载，但模型加载失败：%s" % msg)
+        except Exception as exc:
+            self.done.emit(False, "安装失败：%s" % exc)
+
+
+class LocalEngineDialog(_FramelessDialog):
+    """本地离线识别（本地大模型）：引导模式 + 手动配置两种方式。
+
+    - 引导模式：自选模型（SenseVoice INT8 / FP32）→ 一键下载运行时 + 模型并挂载，
+      全部落在插件目录，不改 asr_backends；
+    - 手动配置：逐项指定模型文件 / tokens / 运行时目录 / 线程 / 语言 / ITN，保存后挂载。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        from . import local_engine
+
+        self._le = local_engine
+        self._worker: QThread | None = None
+        self.selected_engine: str | None = None
+        self.setWindowTitle("本地离线识别")
+        self.resize(760, 620)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        title = QLabel("本地离线识别（SenseVoice）")
+        title.setObjectName("dlgTitle")
+        root.addWidget(title)
+
+        desc = QLabel("离线运行，不联网。模型与运行库保存在：%s"
+                      % local_engine.plugin_root())
+        desc.setObjectName("note")
+        desc.setWordWrap(True)
+        desc.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(desc)
+
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+        self.tabs.addTab(self._build_guide_tab(), "① 一键下载")
+        self.tabs.addTab(self._build_manual_tab(), "② 手动配置")
+
+        self.lbl_state = QLabel("")
+        self.lbl_state.setObjectName("note")
+        self.lbl_state.setWordWrap(True)
+        root.addWidget(self.lbl_state)
+
+        root.addSpacing(2)
+        self.add_separator(root)
+        root.addSpacing(4)
+
+        btns = QHBoxLayout()
+        btn_open = QPushButton("打开插件目录")
+        btn_open.setObjectName("btnSm")
+        btn_open.setCursor(Qt.PointingHandCursor)
+        btn_open.clicked.connect(self._open_plugin_dir)
+        btns.addWidget(btn_open)
+        btns.addStretch(1)
+        btn_close = QPushButton("关闭")
+        btn_close.setObjectName("btnSm")
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        btns.addWidget(btn_close)
+        root.addLayout(btns)
+
+        self._refresh_state()
+        self._load_manual_fields()
+
+    # ------------------------------------------------------------ 引导模式
+    def _build_guide_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setSpacing(8)
+
+        tip = QLabel("选择模型，点「下载并挂载」。完成后会自动加入语音引擎列表。")
+        tip.setObjectName("note")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        self.lst_models = QListWidget()
+        self.lst_models.setFixedHeight(112)
+        for item in self._le.MODEL_CATALOG:
+            text = "%s  ·  %s\n%s" % (item["name"], item["size"], item["desc"])
+            li = QListWidgetItem(text)
+            li.setData(Qt.UserRole, item["key"])
+            self.lst_models.addItem(li)
+        self.lst_models.setCurrentRow(0)
+        lay.addWidget(self.lst_models)
+
+        self.lbl_model_pick = QLabel("")
+        self.lbl_model_pick.setObjectName("note")
+        self.lbl_model_pick.setWordWrap(True)
+        lay.addWidget(self.lbl_model_pick)
+        self.lst_models.currentRowChanged.connect(self._on_model_pick)
+        self._on_model_pick(0)
+
+        row = QHBoxLayout()
+        self.btn_install = QPushButton("下载并挂载")
+        self.btn_install.setCursor(Qt.PointingHandCursor)
+        self.btn_install.clicked.connect(self._start_install)
+        row.addWidget(self.btn_install, 0, Qt.AlignLeft)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.pb_install = QProgressBar()
+        self.pb_install.setRange(0, 100)
+        self.pb_install.setValue(0)
+        self.pb_install.setTextVisible(True)
+        self.pb_install.setVisible(False)
+        lay.addWidget(self.pb_install)
+
+        self.lbl_progress = QLabel("")
+        self.lbl_progress.setObjectName("note")
+        self.lbl_progress.setWordWrap(True)
+        lay.addWidget(self.lbl_progress)
+        lay.addStretch(1)
+        return page
+
+    def _on_model_pick(self, row: int) -> None:
+        if row < 0 or row >= len(self._le.MODEL_CATALOG):
+            return
+        item = self._le.MODEL_CATALOG[row]
+        self.lbl_model_pick.setText("已选：%s（%s，另含运行库约 40~90 MB）"
+                                    % (item["name"], item["size"]))
+
+    def _picked_model_key(self) -> str:
+        it = self.lst_models.currentItem()
+        if it is None:
+            return self._le.MODEL_CATALOG[0]["key"]
+        return str(it.data(Qt.UserRole) or self._le.MODEL_CATALOG[0]["key"])
+
+    def _start_install(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        key = self._picked_model_key()
+        self.btn_install.setEnabled(False)
+        self.pb_install.setVisible(True)
+        self.pb_install.setValue(0)
+        self.lbl_progress.setText("准备下载…")
+        self.tabs.setTabEnabled(1, False)
+        worker = _LocalInstallWorker(key, self)
+        self._worker = worker
+        worker.progress.connect(self._on_install_progress)
+        worker.done.connect(self._on_install_done)
+        worker.start()
+
+    def _on_install_progress(self, pct: int, text: str) -> None:
+        self.pb_install.setValue(max(0, min(100, int(pct))))
+        self.lbl_progress.setText("[%d%%] %s" % (pct, text))
+
+    def _on_install_done(self, ok: bool, message: str) -> None:
+        self.btn_install.setEnabled(True)
+        self.tabs.setTabEnabled(1, True)
+        self.lbl_progress.setText(message)
+        if ok:
+            self.pb_install.setValue(100)
+            self.selected_engine = "plugin:" + self._le.SENSEVOICE_ID
+        self._refresh_state()
+        self._load_manual_fields()
+
+    # ------------------------------------------------------------ 手动配置
+    def _build_manual_tab(self) -> QWidget:
+        page = QWidget()
+        grid = QGridLayout(page)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        row = 0
+
+        tip = QLabel("已有模型和运行库时在这里指定路径，保存后立即生效。")
+        tip.setObjectName("note")
+        tip.setWordWrap(True)
+        grid.addWidget(tip, row, 0, 1, 3)
+        row += 1
+
+        def pick_row(label: str, mode: str, flt: str = "") -> QLineEdit:
+            nonlocal row
+            lbl = QLabel(label)
+            lbl.setObjectName("note")
+            grid.addWidget(lbl, row, 0)
+            ed = QLineEdit()
+            grid.addWidget(ed, row, 1)
+            btn = QPushButton("浏览…")
+            btn.setObjectName("btnSm")
+            btn.setCursor(Qt.PointingHandCursor)
+
+            def browse() -> None:
+                if mode == "dir":
+                    p = QFileDialog.getExistingDirectory(self, "选择目录", ed.text() or "")
+                else:
+                    p, _f = QFileDialog.getOpenFileName(
+                        self, "选择文件", ed.text() or "", flt or "所有文件 (*.*)")
+                if p:
+                    ed.setText(p)
+
+            btn.clicked.connect(browse)
+            grid.addWidget(btn, row, 2)
+            row += 1
+            return ed
+
+        self.ed_model = pick_row("模型文件", "file", "ONNX 模型 (*.onnx);;所有文件 (*.*)")
+        self.ed_model.setPlaceholderText("…/plugins/sensevoice/models/model.int8.onnx")
+        self.ed_tokens = pick_row("tokens.txt", "file", "词表 (*.txt);;所有文件 (*.*)")
+        self.ed_tokens.setPlaceholderText("…/plugins/sensevoice/models/tokens.txt")
+        self.ed_runtime = pick_row("运行时目录", "dir")
+        self.ed_runtime.setPlaceholderText("sherpa_onnx 与 numpy 所在目录（wheel 解压目录）")
+
+        lbl = QLabel("推理参数")
+        lbl.setObjectName("note")
+        grid.addWidget(lbl, row, 0)
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        self.sp_threads = QSpinBox()
+        self.sp_threads.setRange(1, 16)
+        self.sp_threads.setFixedWidth(64)
+        self.cb_lang = QComboBox()
+        for lang in self._le.LANGUAGES:
+            self.cb_lang.addItem(lang, lang)
+        self.chk_itn = QCheckBox("逆文本正则（数字 / 标点 ITN）")
+        opt_row.addWidget(QLabel("线程"))
+        opt_row.addWidget(self.sp_threads)
+        opt_row.addWidget(QLabel("语言"))
+        opt_row.addWidget(self.cb_lang)
+        opt_row.addWidget(self.chk_itn)
+        opt_row.addStretch(1)
+        grid.addLayout(opt_row, row, 1, 1, 2)
+        row += 1
+
+        self.lbl_manual = QLabel("")
+        self.lbl_manual.setObjectName("note")
+        self.lbl_manual.setWordWrap(True)
+        grid.addWidget(self.lbl_manual, row, 0, 1, 3)
+        row += 1
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        for text, slot in (
+                ("填入推荐配置", self._restore_recommended),
+                ("保存配置并挂载", self._save_manual),
+                ("测试加载", self._test_manual)):
+            b = QPushButton(text)
+            b.setObjectName("btnSm")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            btns.addWidget(b)
+        btns.addStretch(1)
+        grid.addLayout(btns, row, 0, 1, 3)
+        grid.setRowStretch(row + 1, 1)
+        grid.setColumnStretch(1, 1)
+        return page
+
+    def _load_manual_fields(self) -> None:
+        cfg = self._le.resolved_config(self._le.SENSEVOICE_ID)
+        pdir = self._le.plugin_root() / self._le.SENSEVOICE_ID
+        self.ed_model.setText(cfg.get("model") or str(pdir / "models" / "model.int8.onnx"))
+        self.ed_tokens.setText(cfg.get("tokens") or str(pdir / "models" / "tokens.txt"))
+        self.ed_runtime.setText(cfg.get("runtime") or str(pdir / "runtime"))
+        self.sp_threads.setValue(int(cfg.get("threads") or 2))
+        idx = self.cb_lang.findData(cfg.get("language") or "auto")
+        self.cb_lang.setCurrentIndex(idx if idx >= 0 else 0)
+        self.chk_itn.setChecked(bool(cfg.get("use_itn", True)))
+
+    def _restore_recommended(self) -> None:
+        pdir = self._le.plugin_root() / self._le.SENSEVOICE_ID
+        models = pdir / "models"
+        model = models / "model.int8.onnx"
+        if not model.is_file():
+            alt = models / "model.onnx"
+            if alt.is_file():
+                model = alt
+        self.ed_model.setText(str(model))
+        self.ed_tokens.setText(str(models / "tokens.txt"))
+        self.ed_runtime.setText(str(pdir / "runtime"))
+        self.sp_threads.setValue(self._le.default_threads())
+        self.cb_lang.setCurrentIndex(0)
+        self.chk_itn.setChecked(True)
+        self.lbl_manual.setText("已填入推荐配置（指向插件目录下的默认位置），点「保存配置并挂载」生效。")
+
+    def _manual_cfg(self) -> dict:
+        return {
+            "model": self.ed_model.text().strip(),
+            "tokens": self.ed_tokens.text().strip(),
+            "runtime": self.ed_runtime.text().strip() or "runtime",
+            "threads": int(self.sp_threads.value()),
+            "language": self.cb_lang.currentData() or "auto",
+            "use_itn": bool(self.chk_itn.isChecked()),
+            "model_key": "manual",
+        }
+
+    def _save_manual(self) -> None:
+        try:
+            self._le.ensure_plugin(self._le.SENSEVOICE_ID)
+            self._le.save_config(self._le.SENSEVOICE_ID, self._manual_cfg())
+        except Exception as exc:
+            self.lbl_manual.setText("保存失败：%s" % exc)
+            return
+        problems = self._le.config_problems(self._le.SENSEVOICE_ID)
+        if problems:
+            self.lbl_manual.setText("配置已保存，但还没就绪：\n· " + "\n· ".join(problems))
+        else:
+            self.lbl_manual.setText("配置已保存并挂载成功：plugin:sensevoice 已就绪。")
+            self.selected_engine = "plugin:" + self._le.SENSEVOICE_ID
+        self._refresh_state()
+
+    def _test_manual(self) -> None:
+        self._save_manual()
+        if self._le.config_problems(self._le.SENSEVOICE_ID):
+            return
+        self.lbl_manual.setText("正在加载模型测试…")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            ok, msg, ms = self._le.load_test(self._le.SENSEVOICE_ID)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if ok:
+            self.lbl_manual.setText("测试通过：%s（%.0f ms）" % (msg, ms))
+            self.selected_engine = "plugin:" + self._le.SENSEVOICE_ID
+        else:
+            self.lbl_manual.setText("测试失败：%s" % msg)
+
+    def _open_plugin_dir(self) -> None:
+        try:
+            pdir = self._le.ensure_plugin(self._le.SENSEVOICE_ID)
+            if sys.platform == "win32":
+                os.startfile(str(pdir))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(pdir)])
+            else:
+                subprocess.Popen(["xdg-open", str(pdir)])
+        except Exception as exc:
+            self.lbl_state.setText("打开插件目录失败：%s" % exc)
+
+    # ------------------------------------------------------------ 状态刷新
+    def _refresh_state(self) -> None:
+        try:
+            infos = self._le.list_plugins()
+            if not infos:
+                self.lbl_state.setText("未挂载")
+                return
+            parts = []
+            for info in infos:
+                problems = self._le.config_problems(info.id)
+                if not problems:
+                    parts.append("%s：已就绪" % info.name)
+                else:
+                    parts.append("%s：未就绪 —— %s" % (
+                        info.name, "；".join(problems)))
+            self.lbl_state.setText("状态：" + " ｜ ".join(parts))
+        except Exception as exc:
+            self.lbl_state.setText("读取插件状态失败：%s" % exc)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            QMessageBox.information(self, "正在下载", "模型正在下载中，请等待完成后再关闭。")
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+
+class EngineDialog(_FramelessDialog):
     """语音引擎管理：内置引擎（如豆包 API）与自定义引擎的编辑 / 测试。"""
 
     def __init__(self, parent=None, select_engine: str | None = None) -> None:
@@ -5896,7 +7226,12 @@ class EngineDialog(QDialog):
         self.resize(720, 640)
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
         root.setSpacing(10)
+
+        _title = QLabel("语音引擎配置")
+        _title.setObjectName("dlgTitle")
+        root.addWidget(_title)
 
         guide = QLabel("操作提示：内置引擎仅协议支持且会生效的字段可编辑（其余置灰），可恢复默认；自定义引擎可新增 / 删除。")
         guide.setObjectName("note")
@@ -5984,6 +7319,22 @@ class EngineDialog(QDialog):
         self.lbl_status.setWordWrap(True)
         root.addWidget(self.lbl_status)
 
+        try:
+            from .engine_config import _config_path
+            path_hint = QLabel(
+                "配置文件：%s（内置豆包 API 与自定义引擎都保存在这里）"
+                % _config_path())
+            path_hint.setObjectName("note")
+            path_hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            path_hint.setWordWrap(True)
+            root.addWidget(path_hint)
+        except Exception:
+            pass
+
+        root.addSpacing(2)
+        self.add_separator(root)
+        root.addSpacing(4)
+
         btns = QHBoxLayout()
         btns.setSpacing(8)
 
@@ -6014,17 +7365,6 @@ class EngineDialog(QDialog):
         self.btn_close.clicked.connect(self.accept)
         btns.addWidget(self.btn_close)
         root.addLayout(btns)
-
-        try:
-            from .engine_config import _config_path
-            path_hint = QLabel(
-                "配置文件：%s（内置豆包 API 与自定义引擎都保存在这里）"
-                % _config_path())
-            path_hint.setObjectName("note")
-            path_hint.setWordWrap(True)
-            root.addWidget(path_hint)
-        except Exception:
-            pass
 
         self._refresh_list(select_engine)
         target_row = 0

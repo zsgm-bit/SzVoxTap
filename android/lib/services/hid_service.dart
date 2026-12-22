@@ -117,7 +117,8 @@ class HidService extends ChangeNotifier {
         break;
       case 'disconnected':
         _hostConnected = false;
-        _message = '电脑断开 HID（请重新配对）';
+        _message = event['message']?.toString() ??
+            '电脑断开 HID（点击「注册 HID」重试）';
         break;
       case 'error':
         _registered = false;
@@ -169,7 +170,9 @@ class HidService extends ChangeNotifier {
     }
     final ok = await NativeBridge.instance.hidRegister(silent: silent);
     _registered = ok;
-    _message = ok ? 'HID 已注册' : 'HID 注册失败（需先在系统蓝牙里配对电脑）';
+    _message = ok
+        ? 'HID 已注册'
+        : 'HID 注册失败（检查蓝牙/配对后重新点击「注册 HID」）';
     notifyListeners();
     refreshChannel();
   }

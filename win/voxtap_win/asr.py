@@ -201,6 +201,11 @@ def resolve_auto_engine() -> str:
             eid = selected.split(":", 1)[1].strip()
             if eid and engine_config.find_engine(eid) is not None:
                 return "custom:" + eid
+        elif selected.lower().startswith("plugin:"):
+            # 本地离线插件（外挂包）：插件目录里存在 manifest 就允许直接选中
+            from . import local_engine
+            if local_engine.get_plugin(selected) is not None:
+                return "plugin:" + local_engine.normalize_plugin_name(selected)
         elif selected in engine_config.BUILTIN_DEFAULTS:
             default = engine_config.normalize_builtin_config(selected, None)
             if engine_config.load_builtin_config(selected) != default:
@@ -237,6 +242,12 @@ def create_engine(name: str, lang: str = "zh"):
     name = normalize_engine_name(name)
     if name == "auto":
         name = normalize_engine_name(resolve_auto_engine())
+
+    # 1.5) 本地离线插件（外挂包）：plugin:<插件目录名>，动态加载插件目录里的 engine.py，
+    # 不侵入 asr_backends（不在其中注册引擎类型）。
+    if name.lower().startswith("plugin:"):
+        from . import local_engine
+        return local_engine.create_engine(name, lang)
 
     # 2) 用户自定义引擎
     if name.startswith("custom:"):

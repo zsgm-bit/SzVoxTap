@@ -10,11 +10,11 @@ English: Turn an Android phone into a second microphone and a wireless input dev
 
 | 组件 | 当前版本 | 说明 |
 |---|---|---|
-| Windows 伴侣 | `0.7.2` | `win/voxtap_win/__init__.py` 的 `__version__`；界面显示 `v0.7.2 (构建时间)` |
-| Android 端 | `0.7.2+5` | `android/pubspec.yaml`；界面显示 `0.7.2+5 (构建时间)` |
+| Windows 伴侣 | `0.7.3` | `win/voxtap_win/__init__.py` 的 `__version__`；界面显示 `v0.7.3 (构建时间)` |
+| Android 端 | `0.7.3+6` | `android/pubspec.yaml`；界面显示 `0.7.3+6 (构建时间)` |
 | 文档基线 | `2026-12-15` | 按当前工作树重构，CI/CD 同步落地 |
 
-> 构建时间由构建脚本注入，与导出的 exe / APK 文件名时间戳一致；两端均可在「检查更新」中读取 GitHub 最新 Release 并下载安装新版本（Android 需同签名安装包；CI 打 `v*` 标签时若配置了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 四个 Secrets，会额外发布已签名的 release APK）。
+> **打包必须带版本号**：App 与电脑端的安装包文件名一律为 `szVoxTap_v<版本>_<构建时间>…`（如 `szVoxTap_v0.7.3_20261222160000.exe`、`szVoxTap_v0.7.3_20261222160000.apk`、`szVoxTap_v0.7.3_20261222160000_arm64-v8a.apk`），版本号取自上面两个唯一来源，命名由 `win/voxtap_win/packaging.py` 与 `android/tools/package_apk.py` 统一生成（缺版本直接报错），构建时间只作后缀区分同版本多次构建。构建时间戳同时注入界面显示，与文件名一致；两端均可在「检查更新」中读取 GitHub 最新 Release 并下载安装新版本（Android 需同签名安装包；CI 打 `v*` 标签时若配置了 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 四个 Secrets，会额外发布已签名的 release APK）。
 
 本地工作副本请放在 **ASCII 路径**（如 `C:\dev\szvoxap`）：AGP 生成的 CMake JSON 对中文路径转义有缺陷，放在中文目录下会直接构建失败。
 
@@ -213,7 +213,7 @@ python -m voxtap_win.server
 # 浏览器打开 http://127.0.0.1:5007，点「启动服务」后用手机扫码或粘贴连接码
 ```
 
-首次注入前请在「系统设置 → 隐私与安全性 → 辅助功能」中授权运行中的 Python / 打包程序，并在「麦克风」中授权语音输入；否则键鼠注入会被系统静默拒绝。使用 CI 产物时，解压 `szvoxap-macos.zip` 后直接运行 `szvoxap-server_v<时间戳>` 即可，无需 Python 环境。
+首次注入前请在「系统设置 → 隐私与安全性 → 辅助功能」中授权运行中的 Python / 打包程序，并在「麦克风」中授权语音输入；否则键鼠注入会被系统静默拒绝。使用 CI 产物时，解压 `szvoxap-macos-v<版本>.zip` 后直接运行其中的 `szvoxap-server_v<版本>_<时间戳>` 即可，无需 Python 环境。
 
 Web 控制台复用了 Qt 版的四页结构（设备 / 按键映射 / 语音 / 日志），通过 `GET /api/status` 取快照、`POST /api/control` 控制服务、`GET /api/events` 订阅 SSE 推送，按键与飞鼠/触控配置分别走 `/api/keys`、`/api/touchpad`、`/api/airmouse`。控制面默认只绑 `127.0.0.1:5007`，可用 `VOX_CONTROL_HOST` / `VOX_CONTROL_PORT` 覆盖；不要把控制面暴露到不可信网络。
 
@@ -233,11 +233,15 @@ flutter pub get
 flutter run            # 真机调试
 flutter build apk --debug
 flutter build apk --release --split-per-abi
-# Windows 也可直接运行 .\build_release.ps1（自动探测 Flutter/JDK/Android SDK，并打印各包体积）
-# 输出（build/app/outputs/flutter-apk/）：
+# Windows 也可直接运行 .\build_release.ps1（自动探测 Flutter/JDK/Android SDK，构建后调用
+# tools/package_apk.py 把产物复制成带版本号的 szVoxTap_v<版本>_<时间戳>_<abi>.apk 并打印各包体积）
+# Flutter 原始输出（build/app/outputs/flutter-apk/）：
 #   app-arm64-v8a-release.apk    ~24.3 MB  绝大多数现代手机
 #   app-armeabi-v7a-release.apk  ~20.4 MB  旧 32 位手机
 #   app-x86_64-release.apk       ~26.4 MB  模拟器
+# 版本化产物（发布/装机用这些，文件名必带版本号）：
+#   szVoxTap_v0.7.3_<时间戳>_arm64-v8a.apk / _armeabi-v7a.apk / _x86_64.apk
+#   （整包构建时为 szVoxTap_v0.7.3_<时间戳>.apk，debug 为 ..._debug.apk）
 ```
 
 体积控制：不要发布通用 `app-release.apk`（三套 ABI 的原生库打在一起约 64.4 MB）。体积主要来自 `libflutter.so`（约 11 MB/ABI）、`libapp.so`（约 5.4 MB/ABI）、ML Kit 条码扫描原生库 `libbarhopper_v3.so`（约 5 MB/ABI）和 `classes.dex`（约 2 MB）；按 ABI 拆分后每包都在 30 MB 内，二维码扫码功能保持内置可用，无需裁剪。
@@ -254,7 +258,7 @@ powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -DebugOnly  # 只�
 powershell -ExecutionPolicy Bypass -File tools\export_all.ps1 -SkipAndroid
 ```
 
-产物统一复制到 `dist\export_<时间戳>\` 并生成 `SHA256SUMS.txt`；也可以直接运行 `tools\build_debug.ps1` / `tools\build_release.ps1`（位于 `android\`）单独构建。
+产物统一复制到 `dist\export_<时间戳>\` 并生成 `SHA256SUMS.txt`，文件名一律带版本号（如 `szVoxTap_v0.7.3_20261222_160000_release_arm64-v8a.apk`、`szVoxTap_v0.7.3_20261222160000.exe`）；也可以直接运行 `android\build_debug.ps1` / `android\build_release.ps1` 单独构建，构建脚本会自动调用 `android\tools\package_apk.py` 生成版本化 APK。
 
 Release 构建不使用 debug 签名：放置 `android/app/release.keystore`，或通过环境变量 `VOXTAP_KEYSTORE`、`VOXTAP_STORE_PASSWORD`、`VOXTAP_KEY_ALIAS`、`VOXTAP_KEY_PASSWORD` 提供；未配置时构建直接失败（而不是悄悄退回 debug 签名）。Windows 下已在 `android/android/gradle.properties` 关闭 Kotlin 增量编译并改用进程内编译，规避多模块并行编译时 `Storage ... is already registered` 的缓存注册错误。
 
@@ -353,13 +357,13 @@ flutter test
 | `push` 到 `main` / Pull Request / 手动触发 | Python 3.13 + 全量 `pytest` + `voxtap.spec` onedir 打包 | Python 3.13 + 跨平台测试子集 + `server.spec` onedir 打包 | Flutter 3.50.1 + JDK 17 + `flutter test` + debug APK 构建 |
 | 打 `v*` 标签 | 三个作业产物合并为 GitHub Release | 同上 | 同上（配置签名 Secrets 时额外发布 signed release APK） |
 
-自动更新：Windows 端「检查更新」与 Android 端「设置 → 关于 → 更新」通过 GitHub Releases 最新版本判断是否有更新；有新版时可一键下载并安装（Windows 下载 `szvoxap-windows.zip` 解压后启动新版本，Android 下载 APK 并拉起系统安装器，需允许「安装未知应用」）。Release 由推送 `v*` 标签触发自动创建。
+自动更新：Windows 端「检查更新」与 Android 端「设置 → 关于 → 更新」通过 GitHub Releases 最新版本判断是否有更新；有新版时可一键下载并安装（Windows 下载 `szvoxap-windows-v<版本>.zip` 解压后启动新版本，Android 下载 APK 并拉起系统安装器，需允许「安装未知应用」）。Release 由推送 `v*` 标签触发自动创建。
 
 CI 产物从 Actions 运行页的 **Artifacts** 下载：
 
-- `szvoxap-windows`：onedir 目录（`szVoxTap_v<14位时间戳>/szVoxTap_v<14位时间戳>.exe`，含 `webui/`）
-- `szvoxap-macos-server`：跨平台后端 + Web 控制台（`szvoxap-server_v<14位时间戳>/`，直接运行同名可执行文件）
-- `szvoxap-android-debug`：`app-debug.apk`
+- `szvoxap-windows`：onedir 目录（`szVoxTap_v<版本>_<14位时间戳>/szVoxTap_v<版本>_<14位时间戳>.exe`，含 `webui/`）
+- `szvoxap-macos-server`：跨平台后端 + Web 控制台（`szvoxap-server_v<版本>_<14位时间戳>/`，直接运行同名可执行文件）
+- `szvoxap-android-debug`：`szVoxTap_v<版本>_<14位时间戳>_debug.apk`
 
 > `win/third_party/DoubaoVoiceIME/` 是上游识别引擎与 `opus.dll` 的本地只读引用，按 `.gitignore` 不入库。Windows CI 缺少 `opus.dll` 时会跳过 `tests/test_opus.py` 及 `test_send_ctrl_is_newline_delimited`；云端产物不含第三方 ASR 引擎与 Opus 运行库，macOS 侧依赖系统 libopus（`brew install opus`）。本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`（Windows）或 `pyinstaller --clean server.spec`（macOS）。
 

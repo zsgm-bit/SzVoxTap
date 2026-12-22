@@ -28,17 +28,39 @@ LEGACY_DATA_DIRS = ("logs",)
 _legacy_migrated: set[str] = set()
 
 
-def config_dir() -> Path:
-    """用户配置目录：Windows 兼容旧路径，macOS/Linux 走 platformdirs。
+PORTABLE_MARKER = "portable.flag"
+PORTABLE_DIR_ENV = "VOXTAP_PORTABLE"
 
-    - `VOXTAP_CONFIG_DIR`：直接指定目录（便于测试与便携部署）。
-    - `APPDATA`：保留旧行为与现有单测的隔离方式，三平台均生效。
-    - 否则 Windows 用 `%APPDATA%\\szVoxTap`，macOS 用
-      `~/Library/Application Support/szVoxTap`，Linux 用 XDG 配置目录。
+
+def app_base_dir() -> Path:
+    """程序所在目录：打包态 = exe 所在目录；源码态 = 项目 win/ 目录。"""
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def is_portable() -> bool:
+    """便携版判定：exe 同目录（或 SzVoxTapData/ 内）有 portable.flag。
+
+    zip 便携版把配置、插件、模型与运行数据全部放 exe 旁的 SzVoxTapData，
+    不写 %APPDATA%；安装版（无 marker）仍按系统规范写 AppData。
+    也可用环境变量 VOXTP_PORTABLE=1 强制便携模式（测试 / 调试）。
     """
-    override = os.environ.get("VOXTAP_CONFIG_DIR")
-    if override:
-        return Path(override).expanduser()
+    flag = os.environ.get(PORTABLE_DIR_ENV, "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    try:
+        base = app_base_dir()
+        return ((base / PORTABLE_MARKER).exists()
+                or (base / DATA_DIR_NAME / PORTABLE_MARKER).exists())
+    except Exception:
+        return False
+
+
+def _roaming_config_dir() -> Path:
+    """系统规范的用户配置目录（不读 VOXTAP_CONFIG_DIR，不判便携）。"""
     appdata = os.environ.get("APPDATA")
     if appdata:
         return Path(appdata).expanduser() / APP_NAME
@@ -53,6 +75,21 @@ def config_dir() -> Path:
             return Path.home() / "AppData" / "Roaming" / APP_NAME
         base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
         return Path(base) / APP_NAME
+
+
+def config_dir() -> Path:
+    """用户配置目录。
+
+    - `VOXTAP_CONFIG_DIR`：直接指定目录（测试 / 调试，最高优先级）。
+    - 便携版（exe 旁有 portable.flag）：`SzVoxTapData/config`（与数据同目录）。
+    - 安装版：Windows `%APPDATA%\\szVoxTap`（macOS / Linux 走 platformdirs）。
+    """
+    override = os.environ.get("VOXTAP_CONFIG_DIR")
+    if override:
+        return Path(override).expanduser()
+    if is_portable():
+        return data_dir() / "config"
+    return _roaming_config_dir()
 
 
 def _is_writable(directory: Path) -> bool:
@@ -116,6 +153,7 @@ def data_dir() -> Path:
     - 打包态：exe 同目录 `SzVoxTapData`；若 exe 位于 Program Files 或该目录
       不可写（Win11 普通用户场景，历史 bug：PermissionError [WinError 5]），
       回退到 `%APPDATA%\\szVoxTap\\SzVoxTapData`（用户目录恒可写）。
+      便携版（portable.flag）的配置目录也落在 `SzVoxTapData/config`。
     - 源码态：`win/ / SzVoxTapData`（bundle_root() 即 win/）。
     """
     override = os.environ.get("VOXTAP_DATA_DIR")
@@ -127,7 +165,12 @@ def data_dir() -> Path:
         # Program Files 下先判定再探测，避免 UAC 虚拟化误判 os.access
         if not _under_program_files(exe_dir) and _is_writable(local):
             return local
-        return config_dir() / DATA_DIR_NAME
+        # 回退到漫游目录：显式 VOXTAP_CONFIG_DIR 优先，否则系统规范配置目录
+        # （不能走 config_dir()：便携版 config_dir() 依赖 data_dir()，会递归）
+        cfg_override = os.environ.get("VOXTAP_CONFIG_DIR")
+        base = (Path(cfg_override).expanduser() if cfg_override
+                else _roaming_config_dir())
+        return base / DATA_DIR_NAME
     return bundle_root() / DATA_DIR_NAME
 
 

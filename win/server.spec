@@ -4,16 +4,23 @@
 在 win/ 目录下执行：
     VOX_BUILD_TAG=20261215160000 pyinstaller --noconfirm --clean server.spec
 
-产出 onedir：dist/szvoxap-server_v<tag>/szvoxap-server_v<tag>，
+产出 onedir：dist/szvoxap-server_v<version>_<tag>/szvoxap-server_v<version>_<tag>
+（版本号来自 voxtap_win.__version__，见 voxtap_win/packaging.py），
 浏览器访问 http://127.0.0.1:5007 即可。macOS 首次运行需授予辅助功能与麦克风权限。
 """
 import os
+import sys
 
 from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = os.path.abspath(os.getcwd())
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+from voxtap_win import __version__ as APP_VERSION  # noqa: E402
+from voxtap_win.packaging import server_stem  # noqa: E402
+
 TAG = os.environ.get("VOX_BUILD_TAG", "").strip()
-NAME = "szvoxap-server" + ("_v" + TAG if TAG else "")
+NAME = server_stem(APP_VERSION, TAG)
 
 
 def _tree(src_dir, dest_dir, skip_dirs=(), skip_names=()):

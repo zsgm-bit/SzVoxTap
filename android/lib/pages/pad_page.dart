@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/air_mouse.dart';
 import '../services/app_config.dart';
 import '../services/app_settings.dart';
+import '../services/audio_service.dart';
 import '../services/ble_service.dart';
 import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
@@ -29,8 +30,15 @@ class PadPage extends StatefulWidget {
 }
 
 class _PadPageState extends State<PadPage> {
-  /// 触控板所占弹性比例（拖动分割线可调）
-  int _topFlex = 120;
+  /// 拖动分割线过程中的临时比例；松手后写入 AppSettings，重启后保持。
+  double? _dragRatio;
+  bool _draggingSplit = false;
+
+  /// 触控板与键盘区之间的拖动手柄高度
+  static const double _splitHandleHeight = 20;
+
+  /// 按键区与底部输入栏的间距（原 40 过大，收紧到 10）
+  static const double _keyboardInputGap = 10;
 
   @override
   void initState() {
@@ -41,87 +49,15 @@ class _PadPageState extends State<PadPage> {
     _bootstrap();
   }
 
-  TransportService? _transport;
-  Timer? _baseTimer;
-  bool _ensuring = false;
-  DateTime _lastEnsure = DateTime.fromMillisecondsSinceEpoch(0);
-
   Future<void> _bootstrap() async {
-    // 蓝牙（HID 注册 / BLE 广播）只在用户明确切到蓝牙模式后才允许启动；
-    // 默认网络模式（TCP）下不做任何蓝牙活动。这里只挂监听与保活定时器，
-    // 由 TransportService 在切换到蓝牙模式时负责首次启动与权限申请。
-    _transport = TransportService.instance;
-    TransportService.instance.addListener(_syncBaseServices);
-    _syncBaseServices();
-    _baseTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (!mounted) return;
-      if (!TransportService.instance.bluetoothMode) return;
-      final hid = HidService.instance;
-      final ble = BleService.instance;
-      final hidMissing = hid.enabled && !hid.registered;
-      final bleMissing =
-          ble.state != BleState.advertising && ble.state != BleState.connected;
-      if (hidMissing || bleMissing) {
-        unawaited(_ensureBaseServices());
-      }
-    });
-  }
-
-  Future<void> _syncBaseServices() async {
-    if (!TransportService.instance.bluetoothMode) return;
-    final hid = HidService.instance;
-    final ble = BleService.instance;
-    if ((hid.enabled && !hid.registered) ||
-        ble.state == BleState.idle ||
-        ble.state == BleState.error) {
-      await _ensureBaseServices();
-    }
-  }
-
-  Future<void> _ensureBaseServices({bool silent = true}) async {
-    // 再次确认：非蓝牙模式下绝不触发任何蓝牙注册/广播（哪怕状态短暂变化）。
-    if (!TransportService.instance.bluetoothMode) return;
-    if (_ensuring) return;
-    final now = DateTime.now();
-    if (now.difference(_lastEnsure).inMilliseconds < 1200) return;
-    _lastEnsure = now;
-    _ensuring = true;
-    try {
-      final hid = HidService.instance;
-      var hidRequested = false;
-      if (hid.enabled && !hid.registered) {
-        hidRequested = true;
-        try {
-          await hid.register(silent: silent);
-          debugPrint('✅ hid.register OK');
-        } catch (e) {
-          debugPrint('❌ hid.register FAILED: $e');
-        }
-      }
-      if (!TransportService.instance.bluetoothMode) return;
-      final ble = BleService.instance;
-      if (ble.state == BleState.idle || ble.state == BleState.error) {
-        try {
-          // HID 与 BLE 申请同一组蓝牙权限：HID 已发起过申请时 BLE 必须静默，
-          // 避免被拒后立刻二次弹框；仅 HID 关闭的首次启动由 BLE 申请一次。
-          final bleSilent = silent || hidRequested;
-          await ble.startAdvertising(silent: bleSilent);
-          debugPrint('✅ ble.start OK');
-        } catch (e) {
-          debugPrint('❌ ble.start FAILED: $e');
-        }
-      }
-    } finally {
-      _ensuring = false;
-    }
+    // 硬规则（写死）：启动阶段不做任何蓝牙活动——不注册 HID、不启动 BLE 广播、
+    // 不挂任何周期性“补启动/重试”定时器。蓝牙只能由用户在设置页显式点击
+    // 「蓝牙 BLE」后单次开启（BLE 广播最多 60 秒，断开/超时即停，不自动重播）。
   }
 
   @override
   void dispose() {
     ScreenMode.setPadVisible(false);
-    _baseTimer?.cancel();
-    _baseTimer = null;
-    _transport?.removeListener(_syncBaseServices);
     super.dispose();
   }
 
@@ -165,48 +101,96 @@ class _PadPageState extends State<PadPage> {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-          child: Column(
-            children: [
-              // 触控板（高度可用下方拖动手柄调节）
-              Expanded(
-                flex: _topFlex,
-                child: Stack(
-                  children: const [
-                    Positioned.fill(child: Touchpad()),
-                    // 光标预览窗落在操控区内部（标题行以下）。
-                    Positioned(right: 10, top: 44, child: _CursorMap()),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              _SplitHandle(
-                onDrag: (dy) => setState(() {
-                  _topFlex = (_topFlex + dy * 2).round().clamp(20, 460);
-                }),
-              ),
-              const ControlCluster(),
-              // 按键区与底部输入栏的间距：原 10 → 40（增加 3 倍）
-              const SizedBox(height: 40),
-              const ChatInputBar(),
-              const SizedBox(height: 6),
-              // 底栏：未连接胶囊 | HID | 音频流信息 + 最弱网络提示；下方一行仅放
-              // 飞鼠卡边/回中提示。
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final avail = constraints.maxHeight;
+              // 触控板高度按“可用高度 × 比例”计算（默认 0.38，明显小于旧版
+              // 吃满剩余空间的布局）；拖动分割线会改写这个比例并持久化。
+              // 拖动后键盘区（Expanded）拿到剩余高度并由 ControlCluster
+              // 自动重排圆盘与侧键尺寸，输入栏多行撑高时键盘区也会同步收缩。
+              final ratio = _dragRatio ?? settings.padTouchpadRatio;
+              const bottomFixed = 46.0 + 24.0; // 单行输入栏 + 底栏
+              const minKbH = 200.0; // 键盘按键自然高度，拖到上限也不压扁按键
+              final maxPadH = math.max(
+                0.0,
+                avail -
+                    _splitHandleHeight -
+                    _keyboardInputGap -
+                    bottomFixed -
+                    minKbH,
+              );
+              final minPadH = math.min(110.0, maxPadH);
+              final padH = (avail * ratio).clamp(minPadH, maxPadH);
+
+              void persistSplit() {
+                final r = _dragRatio;
+                if (r != null) {
+                  // setter 同步更新字段并通知，随后清掉临时值避免回跳
+                  unawaited(settings.setPadTouchpadRatio(r));
+                }
+                if (_draggingSplit || _dragRatio != null) {
+                  setState(() {
+                    _draggingSplit = false;
+                    _dragRatio = null;
+                  });
+                }
+              }
+
+              return Column(
                 children: [
-                  const _StatusChips(),
-                  const SizedBox(width: 8),
-                  const _HidChip(),
-                  const SizedBox(width: 8),
-                  Flexible(child: _StreamHint()),
+                  // 触控板（高度可用下方拖动手柄调节）
+                  SizedBox(
+                    height: padH,
+                    child: Stack(
+                      children: const [
+                        Positioned.fill(child: Touchpad()),
+                        // 光标预览窗落在操控区内部（标题行以下）。
+                        Positioned(right: 10, top: 44, child: _CursorMap()),
+                      ],
+                    ),
+                  ),
+                  _SplitHandle(
+                    height: _splitHandleHeight,
+                    active: _draggingSplit,
+                    onDragStart: () => setState(() => _draggingSplit = true),
+                    onDrag: (dy) => setState(() {
+                      final current = (avail * ratio).clamp(minPadH, maxPadH);
+                      final next = (current + dy).clamp(minPadH, maxPadH);
+                      _dragRatio = avail <= 0 ? ratio : next / avail;
+                    }),
+                    onDragEnd: persistSplit,
+                  ),
+                  // 键盘区占满剩余高度，但按键保持固定基准尺寸（不随高度拉大）；
+                  // 贴近输入栏底部对齐，多出的高度留在触控板手柄与键盘之间。
+                  const Expanded(
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ControlCluster(),
+                    ),
+                  ),
+                  const SizedBox(height: _keyboardInputGap),
+                  const ChatInputBar(),
+                  const SizedBox(height: 6),
+                  // 底栏：未连接胶囊 | HID | 音频流信息 + 最弱网络提示；
+                  // 下方一行仅放飞鼠卡边/回中提示。
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const _StatusChips(),
+                      const SizedBox(width: 8),
+                      const _HidChip(),
+                      const SizedBox(width: 8),
+                      Flexible(child: _StreamHint()),
+                    ],
+                  ),
+                  const _BottomHintBar(showNetwork: false),
+                  if (settings.debugMode && AppConfig.showDebug) ...[
+                    const SizedBox(height: 6),
+                    const DebugHud(),
+                  ],
                 ],
-              ),
-              const _BottomHintBar(showNetwork: false),
-              if (settings.debugMode && AppConfig.showDebug) ...[
-                const SizedBox(height: 6),
-                const DebugHud(),
-              ],
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -214,80 +198,154 @@ class _PadPageState extends State<PadPage> {
   }
 }
 
-/// MAC 模式全屏触控板：
+/// MAC 模式全屏触控板（固定按键布局）：
 ///
 /// 隐藏 AppBar / 方向键区 / 输入栏 / 底栏 / 三键条，整屏都是触控板；
-/// 左右边各保留 3 个可配置侧键（在设置中开关与自定义），右上角为
-/// 「切换 WIN / 设置」小胶囊（可在设置中控制显示与透明度）。
-class _MacFullPad extends StatelessWidget {
+/// - 左列（从上到下）：主页（打开资源管理器）、桌面（显示桌面）、Fn、空格
+/// - 右列（从上到下）：Esc、Backspace、多功能键、Tab
+/// - Fn：弹出「自定义按键」选择框（可多个，如 F4 / F5…，在设置中配置），
+///   同时右侧多功能键面板以 Fn 层弹出（音量 ± / 上一首 / 下一首）
+/// - 多功能键：弹出方向面板，显示 上 / 下 / 左 / 右 / OK
+/// - 右上角只保留「切换 WIN」小胶囊（设置入口已按要求移除）
+class _MacFullPad extends StatefulWidget {
   const _MacFullPad();
 
   @override
+  State<_MacFullPad> createState() => _MacFullPadState();
+}
+
+/// MAC 全屏右下方浮层面板状态
+enum _MacPanel { none, nav, fn }
+
+class _MacFullPadState extends State<_MacFullPad> {
+  _MacPanel _panel = _MacPanel.none;
+
+  void _togglePanel(_MacPanel panel) {
+    HapticFeedback.selectionClick();
+    setState(() => _panel = _panel == panel ? _MacPanel.none : panel);
+  }
+
+  void _closePanel() {
+    if (_panel == _MacPanel.none) return;
+    HapticFeedback.selectionClick();
+    setState(() => _panel = _MacPanel.none);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final settings = AppSettings.instance;
     final pad = MediaQuery.of(context).padding;
     return Scaffold(
       backgroundColor: const Color(0xFF0D0F13),
-      body: Stack(
-        children: [
-          const Positioned.fill(
-            child: Touchpad(
-              fullscreen: true,
-              showPlatformToggle: false,
-              showMouseButtons: false,
-            ),
-          ),
-          // 飞鼠光标预览：不拦截触控板触摸（卡边/回中提示在 Touchpad 内统一显示）
-          Positioned(
-            left: pad.left + 12,
-            top: pad.top + 12,
-            child: const IgnorePointer(child: _CursorMap()),
-          ),
-          // 左侧 3 个快捷键
-          Positioned(
-            left: pad.left + 8,
-            top: pad.top + 8,
-            bottom: pad.bottom + 8,
-            child: Center(child: _MacSideColumn(slots: settings.leftSideKeys)),
-          ),
-          // 右侧 3 个快捷键
-          Positioned(
-            right: pad.right + 8,
-            top: pad.top + 8,
-            bottom: pad.bottom + 8,
-            child: Center(child: _MacSideColumn(slots: settings.rightSideKeys)),
-          ),
-          // 右上角小型「切换 WIN / 设置」胶囊
-          if (settings.macCapsuleVisible)
-            Positioned(
-              right: pad.right + 12,
-              top: pad.top + 10,
-              child: _MacCapsule(opacity: settings.macCapsuleOpacity),
-            ),
-          // Debug 模式浮层：不拦截触控板触摸
-          if (settings.debugMode && AppConfig.showDebug)
-            Positioned(
-              left: pad.left + 80,
-              right: pad.right + 80,
-              bottom: pad.bottom + 8,
-              child: const IgnorePointer(
-                child: Opacity(opacity: 0.8, child: DebugHud()),
+      body: AnimatedBuilder(
+        animation: AppSettings.instance,
+        builder: (context, _) {
+          final settings = AppSettings.instance;
+          return Stack(
+            children: [
+              const Positioned.fill(
+                child: Touchpad(
+                  fullscreen: true,
+                  showPlatformToggle: false,
+                  showMouseButtons: false,
+                ),
               ),
-            ),
-          // 弱网/断连状态提示：MAC 全屏没有底栏，放在屏幕底部居中并自动恢复
-          Positioned(
-            left: pad.left + 90,
-            right: pad.right + 90,
-            bottom: pad.bottom + 12,
-            child: const IgnorePointer(child: _BottomHintBar()),
-          ),
-        ],
+              // 飞鼠光标预览：不拦截触控板触摸（卡边/回中提示在 Touchpad 内统一显示）
+              Positioned(
+                left: pad.left + 12,
+                top: pad.top + 12,
+                child: const IgnorePointer(child: _CursorMap()),
+              ),
+              // 左列固定 4 键：主页 / 桌面 / Fn / 空格
+              Positioned(
+                left: pad.left + 8,
+                top: pad.top + 8,
+                bottom: pad.bottom + 8,
+                child: Center(
+                  child: _MacKeyColumn(
+                    children: [
+                      const _MacPadKey(label: '主页', macroId: 'explorer'),
+                      const _MacPadKey(label: '桌面', macroId: 'show_desktop'),
+                      _MacPadKey(
+                        label: 'Fn',
+                        active: _panel == _MacPanel.fn,
+                        onTap: () => _togglePanel(_MacPanel.fn),
+                      ),
+                      const _MacPadKey(label: '空格', macroId: 'space'),
+                    ],
+                  ),
+                ),
+              ),
+              // 右列固定 4 键：Esc / Backspace / 多功能键 / Tab
+              Positioned(
+                right: pad.right + 8,
+                top: pad.top + 8,
+                bottom: pad.bottom + 8,
+                child: Center(
+                  child: _MacKeyColumn(
+                    children: [
+                      const _MacPadKey(label: 'Esc', macroId: 'esc'),
+                      const _MacPadKey(
+                        label: 'Backspace',
+                        macroId: 'backspace',
+                      ),
+                      _MacPadKey(
+                        label: '多功能键',
+                        active: _panel != _MacPanel.none,
+                        onTap: () => _togglePanel(_MacPanel.nav),
+                      ),
+                      const _MacPadKey(label: 'Tab', macroId: 'tab'),
+                    ],
+                  ),
+                ),
+              ),
+              // 弹出面板：右侧浮层（多功能方向键 / Fn 自定义键 + 多媒体层）
+              if (_panel != _MacPanel.none)
+                Positioned(
+                  right: pad.right + 96,
+                  top: pad.top + 8,
+                  bottom: pad.bottom + 8,
+                  child: Center(
+                    child: _MacPopupPanel(
+                      fnMode: _panel == _MacPanel.fn,
+                      labels: settings.keyLabels,
+                      fnKeys: settings.macFnKeys,
+                      onClose: _closePanel,
+                    ),
+                  ),
+                ),
+              // 右上角小型「切换 WIN」胶囊（设置入口已移除）
+              if (settings.macCapsuleVisible)
+                Positioned(
+                  right: pad.right + 12,
+                  top: pad.top + 10,
+                  child: _MacCapsule(opacity: settings.macCapsuleOpacity),
+                ),
+              // Debug 模式浮层：不拦截触控板触摸
+              if (settings.debugMode && AppConfig.showDebug)
+                Positioned(
+                  left: pad.left + 80,
+                  right: pad.right + 80,
+                  bottom: pad.bottom + 8,
+                  child: const IgnorePointer(
+                    child: Opacity(opacity: 0.8, child: DebugHud()),
+                  ),
+                ),
+              // 弱网/断连状态提示：MAC 全屏没有底栏，放在屏幕底部居中并自动恢复
+              Positioned(
+                left: pad.left + 90,
+                right: pad.right + 90,
+                bottom: pad.bottom + 12,
+                child: const IgnorePointer(child: _BottomHintBar()),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-/// MAC 全屏右上角胶囊：切换 WIN / 打开设置
+/// MAC 全屏右上角胶囊：只保留「切换 WIN」
 class _MacCapsule extends StatelessWidget {
   const _MacCapsule({required this.opacity});
 
@@ -299,12 +357,6 @@ class _MacCapsule extends StatelessWidget {
     HapticFeedback.selectionClick();
     unawaited(s.setPlatformMode('win'));
     unawaited(TransportService.instance.syncPlatformMode());
-  }
-
-  void _openSettings(BuildContext context) {
-    HapticFeedback.selectionClick();
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const SettingsPage()));
   }
 
   @override
@@ -326,12 +378,6 @@ class _MacCapsule extends StatelessWidget {
               label: '切换 WIN',
               icon: Icons.desktop_windows_outlined,
               onTap: _toWin,
-            ),
-            Container(width: 1, height: 15, color: const Color(0xFF2A2F3A)),
-            _CapsuleItem(
-              label: '设置',
-              icon: Icons.settings_outlined,
-              onTap: () => _openSettings(context),
             ),
           ],
         ),
@@ -378,36 +424,44 @@ class _CapsuleItem extends StatelessWidget {
   }
 }
 
-/// MAC 全屏左/右侧键列：只显示启用中的槽位（最多 3 个）
-class _MacSideColumn extends StatelessWidget {
-  const _MacSideColumn({required this.slots});
+/// MAC 全屏侧键列容器
+class _MacKeyColumn extends StatelessWidget {
+  const _MacKeyColumn({required this.children});
 
-  final List<SideKeySlot> slots;
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
-    final children = <Widget>[];
-    for (final slot in slots) {
-      if (!slot.enabled) continue;
-      if (children.isNotEmpty) children.add(const SizedBox(height: 10));
-      children.add(_MacSideKey(slot: slot));
+    final out = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) out.add(const SizedBox(height: 10));
+      out.add(children[i]);
     }
-    if (children.isEmpty) return const SizedBox.shrink();
-    return Column(mainAxisSize: MainAxisSize.min, children: children);
+    return Column(mainAxisSize: MainAxisSize.min, children: out);
   }
 }
 
-/// MAC 全屏侧键：触摸按下高亮，抬手发送宏（与主界面 SmartKey 类似的单次触发）
-class _MacSideKey extends StatefulWidget {
-  const _MacSideKey({required this.slot});
+/// MAC 全屏按键：文字键（macroId 走 SmartKey 宏）+ 本地键（Fn / 多功能键，onTap）
+class _MacPadKey extends StatefulWidget {
+  const _MacPadKey({
+    required this.label,
+    this.macroId,
+    this.active = false,
+    this.onTap,
+  });
 
-  final SideKeySlot slot;
+  final String label;
+
+  /// 发给电脑的宏名；本地键（Fn / 多功能键）传 null，走 [onTap]
+  final String? macroId;
+  final bool active;
+  final VoidCallback? onTap;
 
   @override
-  State<_MacSideKey> createState() => _MacSideKeyState();
+  State<_MacPadKey> createState() => _MacPadKeyState();
 }
 
-class _MacSideKeyState extends State<_MacSideKey> with WidgetsBindingObserver {
+class _MacPadKeyState extends State<_MacPadKey> with WidgetsBindingObserver {
   bool _down = false;
   int? _pointer;
 
@@ -447,67 +501,248 @@ class _MacSideKeyState extends State<_MacSideKey> with WidgetsBindingObserver {
     if (!_down || _pointer != pointer) return;
     if (mounted) setState(() => _down = false);
     _pointer = null;
-    if (fire) {
+    if (fire && widget.macroId != null) {
       HapticFeedback.lightImpact();
-      unawaited(HidService.instance.macroKey(widget.slot.action));
+      unawaited(HidService.instance.macroKey(widget.macroId!));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: AppSettings.instance,
-      builder: (context, _) {
-        final key = widget.slot.action;
-        final slotName = widget.slot.label.trim();
-        final custom = AppSettings.instance.keyLabels[key];
-        final label = slotName.isNotEmpty
-            ? slotName
-            : ((custom != null && custom.isNotEmpty)
-                  ? custom
-                  : AppSettings.sideKeyLabel(key));
-        final fontSize = label.length >= 4 ? 11.5 : 13.0;
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: (e) => _press(e.pointer),
-          onPointerUp: (e) => _release(e.pointer, fire: true),
-          onPointerCancel: (e) => _release(e.pointer, fire: false),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 90),
-            width: 76,
-            height: 68,
-            decoration: BoxDecoration(
-              color: _down
-                  ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
-                  : const Color(0xFF151922).withValues(alpha: 0.72),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: _down
-                    ? const Color(0xFF7FA6FF)
-                    : const Color(0xFF2A2F3A),
-                width: _down ? 1.5 : 1,
-              ),
-            ),
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: fontSize,
-                      fontWeight: FontWeight.w700,
-                      color: _down ? Colors.white : const Color(0xFFC6CEDA),
-                    ),
-                  ),
+    final active = widget.active;
+    final label = widget.label;
+    final fontSize = label.length >= 4 ? 11.5 : 13.0;
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (e) => _press(e.pointer),
+      onPointerUp: (e) {
+        final wasDown = _down && _pointer == e.pointer;
+        _release(e.pointer, fire: wasDown && widget.macroId != null);
+        if (wasDown && widget.macroId == null) {
+          HapticFeedback.lightImpact();
+          widget.onTap?.call();
+        }
+      },
+      onPointerCancel: (e) => _release(e.pointer, fire: false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 90),
+        width: 76,
+        height: 68,
+        decoration: BoxDecoration(
+          color: _down
+              ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
+              : (active
+                    ? const Color(0xFF2D6BFF).withValues(alpha: 0.18)
+                    : const Color(0xFF151922).withValues(alpha: 0.72)),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(
+            color: _down || active
+                ? const Color(0xFF7FA6FF)
+                : const Color(0xFF2A2F3A),
+            width: _down ? 1.5 : 1,
+          ),
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w700,
+                  color: _down
+                      ? Colors.white
+                      : (active
+                            ? const Color(0xFFBBD1FF)
+                            : const Color(0xFFC6CEDA)),
                 ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 弹出面板容器：右侧浮层，带暗色背景与关闭按钮。
+///
+/// - [fnMode] = true：Fn 层 —— 左侧「Fn 自定义键」选择框（多个自定义键，如 F4），
+///   右侧多功能键圆盘切到 Fn 层（音量 ± / 上一首 / 下一首）
+/// - [fnMode] = false：多功能键面板 —— 主页的 上 / 下 / 左 / 右 / OK
+class _MacPopupPanel extends StatelessWidget {
+  const _MacPopupPanel({
+    required this.fnMode,
+    required this.labels,
+    required this.fnKeys,
+    required this.onClose,
+  });
+
+  final bool fnMode;
+  final Map<String, String> labels;
+  final List<String> fnKeys;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final dpad = MacDpad(
+      fnActive: fnMode,
+      size: fnMode ? 172 : 188,
+      labels: labels,
+    );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10141B).withValues(alpha: 0.95),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFF2A3140)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.45),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                fnMode ? 'Fn 自定义键' : '多功能键 · 方向 / OK',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF8B94A3),
+                ),
+              ),
+              const SizedBox(width: 10),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onClose,
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A1F27),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF2A2F3A)),
+                  ),
+                  child: const Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: Color(0xFF9AA3B2),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (fnMode) ...[
+                _FnKeyGrid(keys: fnKeys, labels: labels),
+                const SizedBox(width: 14),
+              ],
+              dpad,
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Fn 自定义键选择框：多列自定义按键（如 F4 / F5 / 自定义键），点按即发送对应宏。
+class _FnKeyGrid extends StatelessWidget {
+  const _FnKeyGrid({required this.keys, required this.labels});
+
+  final List<String> keys;
+  final Map<String, String> labels;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < keys.length; i += 2) {
+      final row = <Widget>[];
+      for (var j = i; j < i + 2 && j < keys.length; j++) {
+        if (row.isNotEmpty) row.add(const SizedBox(width: 8));
+        row.add(
+          _FnKeyButton(
+            id: keys[j],
+            label: AppSettings.macFnKeyLabel(keys[j], labels),
+          ),
         );
+      }
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+      rows.add(Row(mainAxisSize: MainAxisSize.min, children: row));
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
+  }
+}
+
+class _FnKeyButton extends StatefulWidget {
+  const _FnKeyButton({required this.id, required this.label});
+
+  final String id;
+  final String label;
+
+  @override
+  State<_FnKeyButton> createState() => _FnKeyButtonState();
+}
+
+class _FnKeyButtonState extends State<_FnKeyButton> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: () {
+        HapticFeedback.lightImpact();
+        unawaited(HidService.instance.macroKey(widget.id));
       },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 90),
+        width: 66,
+        height: 46,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: _down
+              ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
+              : const Color(0xFF1A1F27),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: _down ? const Color(0xFF7FA6FF) : const Color(0xFF2A2F3A),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              widget.label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: _down ? Colors.white : const Color(0xFFC6CEDA),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -535,24 +770,42 @@ class _LogoText extends StatelessWidget {
 
 /// 可拖动分割线：上下拖动改变触控板与控制区的高度比例
 class _SplitHandle extends StatelessWidget {
-  const _SplitHandle({required this.onDrag});
+  const _SplitHandle({
+    required this.height,
+    required this.active,
+    required this.onDragStart,
+    required this.onDrag,
+    required this.onDragEnd,
+  });
 
+  final double height;
+  final bool active;
+  final VoidCallback onDragStart;
   final void Function(double dy) onDrag;
+  final VoidCallback onDragEnd;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (_) => onDragStart(),
       onVerticalDragUpdate: (d) => onDrag(d.delta.dy),
+      onVerticalDragEnd: (_) => onDragEnd(),
+      onVerticalDragCancel: onDragEnd,
+      // 必须撑满整行宽度：Column 默认居中，只给 SizedBox(height) 时命中区
+      // 只有中间小药丸那么大，手指很难按住拖动。
       child: SizedBox(
-        height: 22,
+        key: const ValueKey('padSplitHandle'),
+        width: double.infinity,
+        height: height,
         child: Center(
-          child: Container(
-            width: 46,
-            height: 4,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: active ? 56 : 44,
+            height: active ? 5 : 4,
             decoration: BoxDecoration(
-              color: const Color(0xFF2C323D),
-              borderRadius: BorderRadius.circular(2),
+              color: active ? const Color(0xFF4A5262) : const Color(0xFF2C323D),
+              borderRadius: BorderRadius.circular(3),
             ),
           ),
         ),
@@ -853,11 +1106,13 @@ class _StreamHint extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = InputModeController.instance;
     final tcp = TransportService.instance;
+    final audio = AudioService.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge([controller, tcp]),
+      animation: Listenable.merge([controller, tcp, audio]),
       builder: (context, _) {
         // 帧长是编码参数（Opus 20ms），延迟是实测的端到端时延：
         // 采集一帧 + 半程网络 RTT（ping/pong 测出来）+ 电脑端解码注入约 2ms。
+        final mode = audio.mode;
         final lat = tcp.latencyMs;
         final latText = lat == null ? '延迟 --' : '延迟 $lat ms';
         final paused = controller.pointerPaused;
@@ -867,10 +1122,54 @@ class _StreamHint extends StatelessWidget {
             : weak
             ? const Color(0xFFF0A020)
             : const Color(0xFF5E6675);
-        final tip = paused
+        final netTip = paused
             ? '链路异常：触控/飞鼠已暂停，仅保留按键/语音/文字；恢复后自动继续'
             : weak
             ? '网络波动 · 已自动优化触控'
+            : '';
+        // 输入法出字模式（模式 1 / 2）不传音频流：只显示简短的输入法状态，
+        // 但延迟、弱网、暂停等链路状态必须保留，不再被整段省略。
+        if (mode.isImeText) {
+          final auto = mode == VoiceMode.imeAutoSend;
+          final alert = paused || weak;
+          final tip = alert
+              ? netTip
+              : auto
+              ? '输入法自动发送：手机输入法转文字后自动发到电脑'
+              : '输入法手动发送：手机输入法转文字后点输入栏箭头发送';
+          return Tooltip(
+            message: tip,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: alert ? netColor : const Color(0xFF26B36B),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '${auto ? '输入法 · 自动发送' : '输入法 · 手动发送'} · $latText',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: alert ? netColor : const Color(0xFF8B94A3),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final tip = paused
+            ? netTip
+            : weak
+            ? netTip
             : '音频流直传 · 端到端延迟';
         return Tooltip(
           message: tip,

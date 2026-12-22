@@ -47,6 +47,10 @@ class BlePeripheral(
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         private const val DEFAULT_MTU = 23
+
+        // 硬规则（写死，不可配置）：每次用户显式开启蓝牙模式，BLE 只广播一个
+        // 有界窗口；到点自动停止，绝不自动续播、不自动重试。
+        const val ADVERTISE_WINDOW_MS = 60_000
     }
 
     private val manager: BluetoothManager? by lazy {
@@ -69,38 +73,77 @@ class BlePeripheral(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             advertising = true
-            Log.i(TAG, "advertising started")
+            handler.removeCallbacks(advertiseStartFallback)
+            Log.i(TAG, "advertising started (window=${ADVERTISE_WINDOW_MS}ms)")
             onEvent(mapOf("type" to "ble", "state" to "advertising"))
+            // 只广播一个有界窗口；到点自动停，不自动续播
+            handler.removeCallbacks(advertiseTimeout)
+            handler.postDelayed(advertiseTimeout, ADVERTISE_WINDOW_MS.toLong())
         }
 
         override fun onStartFailure(errorCode: Int) {
-            // ALREADY_STARTED 说明广播其实在跑，按成功处理，避免重复重试
+            // ALREADY_STARTED 说明广播其实在跑，按成功处理，但同样只保留有界窗口
             if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
                 advertising = true
                 onEvent(mapOf("type" to "ble", "state" to "advertising"))
+                handler.removeCallbacks(advertiseTimeout)
+                handler.postDelayed(advertiseTimeout, ADVERTISE_WINDOW_MS.toLong())
                 return
             }
-            advertising = false
-            Log.e(TAG, "advertising failed $errorCode")
+            Log.e(TAG, "advertising failed $errorCode; stop (no retry)")
+            stopInternal()
             onEvent(
                 mapOf(
                     "type" to "ble",
                     "state" to "error",
-                    "message" to "广播启动失败 code=$errorCode（检查蓝牙与广播权限，自动重试中）",
+                    "message" to "广播启动失败 code=$errorCode（已停止，不自动重试）",
                 )
             )
-            if (wantAdvertising && server != null) {
-                handler.removeCallbacks(advertiseRetry)
-                handler.postDelayed(advertiseRetry, 2000L)
-            }
         }
     }
 
-    private val advertiseRetry = Runnable {
+    private val advertiseStartFallback = Runnable {
         if (wantAdvertising && server != null && !advertising && central == null) {
-            Log.i(TAG, "retry advertising")
+            Log.i(TAG, "start advertising fallback (one-shot)")
             startAdvertisingInternal()
         }
+    }
+
+    // 有界广播窗口到期：彻底停止 GATT 服务与广播，等待用户再次显式开启。
+    private val advertiseTimeout = Runnable {
+        if (!wantAdvertising) return@Runnable
+        Log.i(TAG, "advertise window elapsed; stop (no auto-restart)")
+        stopInternal()
+        onEvent(
+            mapOf(
+                "type" to "ble",
+                "state" to "stopped",
+                "message" to "蓝牙广播已满 60 秒自动停止；需要时请重新开启蓝牙模式",
+            )
+        )
+    }
+
+    /** 只做清理，不发起任何新的广播/重试；调用后必须由用户再次 start()。 */
+    private fun stopInternal() {
+        wantAdvertising = false
+        handler.removeCallbacks(advertiseTimeout)
+        handler.removeCallbacks(advertiseStartFallback)
+        advertising = false
+        try {
+            advertiser?.stopAdvertising(advertiseCallback)
+        } catch (_: Exception) {
+        }
+        try {
+            server?.clearServices()
+            server?.close()
+        } catch (_: Exception) {
+        }
+        server = null
+        advertiser = null
+        central = null
+        rxChar = null
+        notifyEnabled = false
+        mtu = DEFAULT_MTU
     }
 
     private val serverCallback = object : BluetoothGattServerCallback() {
@@ -108,18 +151,19 @@ class BlePeripheral(
             Log.i(TAG, "gatt service added status=$status uuid=${service.uuid}")
             if (service.uuid == SERVICE_UUID) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    // 服务真正注册完成后再广播，避免电脑连上时服务发现为空
+                    // 服务真正注册完成后再广播（仍只在本次有界窗口内）
                     handler.post {
                         if (wantAdvertising && server != null && central == null) {
                             startAdvertisingInternal()
                         }
                     }
                 } else {
+                    stopInternal()
                     onEvent(
                         mapOf(
                             "type" to "ble",
                             "state" to "error",
-                            "message" to "GATT 服务注册失败 status=$status",
+                            "message" to "GATT 服务注册失败 status=$status（已停止，不自动重试）",
                         )
                     )
                 }
@@ -130,7 +174,9 @@ class BlePeripheral(
             if (newState == BluetoothGatt.STATE_CONNECTED) {
                 central = device
                 advertising = false
-                handler.removeCallbacks(advertiseRetry)
+                // 已连上：取消广播窗口定时器，连接期间不广播
+                handler.removeCallbacks(advertiseStartFallback)
+                handler.removeCallbacks(advertiseTimeout)
                 requestHighPriority(device)
                 Log.i(TAG, "central connected ${device.address} status=$status")
                 onEvent(
@@ -146,12 +192,15 @@ class BlePeripheral(
                 notifyEnabled = false
                 mtu = DEFAULT_MTU
                 Log.i(TAG, "central disconnected status=$status")
-                onEvent(mapOf("type" to "ble", "state" to "disconnected"))
-                // 断开后重新广播，电脑端会自动扫描并重连
-                if (wantAdvertising && server != null) {
-                    handler.removeCallbacks(advertiseRetry)
-                    handler.postDelayed(advertiseRetry, 600L)
-                }
+                // 硬规则：断开后不自动重播/重连；直接关掉 GATT 服务，等待用户显式重开
+                stopInternal()
+                onEvent(
+                    mapOf(
+                        "type" to "ble",
+                        "state" to "disconnected",
+                        "message" to "蓝牙连接已断开；不会自动重新广播，需要时请重新开启蓝牙模式",
+                    )
+                )
             } else {
                 Log.d(TAG, "connection state=$newState status=$status")
             }
@@ -207,15 +256,23 @@ class BlePeripheral(
     }
 
     /**
+     * 仅由用户显式开启蓝牙模式时调用：只开一次有界广播窗口（最多 60 秒）。
      * [requestEnable] 为 true 时蓝牙关闭会拉起系统“开启蓝牙”弹框；
-     * 后台保活/定时重试必须传 false，避免反复弹系统界面打断用户操作。
+     * 失败/超时/断开都直接停止，不再自动重试。
      */
     fun start(requestEnable: Boolean = true) {
+        // 显式用户操作入口：只开一次有界广播窗口，失败/超时/断开都停，不自动重试
         wantAdvertising = true
         val adapter = manager?.adapter
         if (server != null) {
-            Log.i(TAG, "GATT server already running, ensure advertising")
-            if (!advertising && central == null) startAdvertisingInternal()
+            Log.i(TAG, "GATT server already running, ensure one bounded window")
+            if (central != null) return
+            if (advertising) {
+                handler.removeCallbacks(advertiseTimeout)
+                handler.postDelayed(advertiseTimeout, ADVERTISE_WINDOW_MS.toLong())
+            } else {
+                startAdvertisingInternal()
+            }
             return
         }
         Log.i(
@@ -224,6 +281,7 @@ class BlePeripheral(
                 "state=${adapter?.state} name=${adapter?.name}"
         )
         if (adapter == null) {
+            wantAdvertising = false
             onEvent(mapOf("type" to "ble", "state" to "error", "message" to "无法获取 BluetoothAdapter"))
             return
         }
@@ -239,9 +297,10 @@ class BlePeripheral(
                 } catch (e: ActivityNotFoundException) {
                     Log.e(TAG, "系统无 enable Intent", e)
                 }
-            } else {
-                Log.i(TAG, "后台保活不弹开启蓝牙框，等待系统蓝牙开启后自动重试")
             }
+            wantAdvertising = false
+            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "蓝牙未开启；请打开蓝牙后重新开启蓝牙模式"))
+            return
         }
 
         val srv = try {
@@ -251,6 +310,7 @@ class BlePeripheral(
             null
         }
         if (srv == null) {
+            wantAdvertising = false
             onEvent(mapOf("type" to "ble", "state" to "error", "message" to "无法打开 GATT 服务（蓝牙未开启或缺少 BLUETOOTH_CONNECT 权限）"))
             return
         }
@@ -280,16 +340,20 @@ class BlePeripheral(
         val added = srv.addService(service)
         Log.i(TAG, "addService=$added")
         if (!added) {
-            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "GATT 服务添加失败，自动重试中"))
+            stopInternal()
+            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "GATT 服务添加失败（已停止，不自动重试）"))
+            return
         }
         advertiser = adapter.bluetoothLeAdvertiser
         if (advertiser == null) {
-            Log.w(TAG, "bluetoothLeAdvertiser=null，稍后重试")
-            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "设备不支持 BLE 广播或蓝牙未就绪"))
+            Log.w(TAG, "bluetoothLeAdvertiser=null, stop (no retry)")
+            stopInternal()
+            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "设备不支持 BLE 广播或蓝牙未就绪（已停止）"))
+            return
         }
-        // 兜底：部分机型 onServiceAdded 回调较慢/不回调，800ms 后仍没广播就主动启动一次
-        handler.removeCallbacks(advertiseRetry)
-        handler.postDelayed(advertiseRetry, 800L)
+        // 兜底：部分机型 onServiceAdded 回调较慢/不回调，800ms 后仅检查一次并启动广播
+        handler.removeCallbacks(advertiseStartFallback)
+        handler.postDelayed(advertiseStartFallback, 800L)
     }
 
     private fun startAdvertisingInternal() {
@@ -299,6 +363,7 @@ class BlePeripheral(
             Log.d(TAG, "central connected, skip advertising")
             return
         }
+        if (advertising) return
         val adapter = manager?.adapter ?: return
         val adv = advertiser ?: try {
             adapter.bluetoothLeAdvertiser
@@ -307,9 +372,9 @@ class BlePeripheral(
             null
         }?.also { advertiser = it }
         if (adv == null) {
-            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "设备不支持 BLE 广播或蓝牙未就绪，自动重试中"))
-            handler.removeCallbacks(advertiseRetry)
-            handler.postDelayed(advertiseRetry, 2000L)
+            Log.w(TAG, "advertiser=null, stop (no retry)")
+            stopInternal()
+            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "设备不支持 BLE 广播或蓝牙未就绪（已停止）"))
             return
         }
         try {
@@ -320,7 +385,8 @@ class BlePeripheral(
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true)
-            .setTimeout(0)
+            // 硬规则：有界广播窗口，绝不用 0（0 表示无限广播）
+            .setTimeout(ADVERTISE_WINDOW_MS)
             .build()
         // 主包带 Service UUID（电脑端按 UUID 发现，不依赖蓝牙名）；
         // scanResponse 带系统当前设备名（只读，不改 adapter.name，避免重启蓝牙栈）。
@@ -333,43 +399,20 @@ class BlePeripheral(
             .build()
         try {
             adv.startAdvertising(settings, data, scanResponse, advertiseCallback)
-            Log.i(TAG, "startAdvertising requested")
+            Log.i(TAG, "startAdvertising requested (one bounded window)")
         } catch (e: Exception) {
             Log.e(TAG, "startAdvertising 异常", e)
-            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "广播启动失败：${e.message}，自动重试中"))
-            handler.removeCallbacks(advertiseRetry)
-            handler.postDelayed(advertiseRetry, 2000L)
+            stopInternal()
+            onEvent(mapOf("type" to "ble", "state" to "error", "message" to "广播启动失败：${e.message}（已停止，不自动重试）"))
         }
-    }
-
-    /** 静默保活：已启动时只在没广播且没连接时才重新广播，避免重复 start 刷日志。 */
-    fun ensureStarted() {
-        wantAdvertising = true
-        if (server == null) {
-            start(requestEnable = false)
-            return
-        }
-        if (central != null) return
-        if (!advertising) startAdvertisingInternal()
     }
 
     fun stop() {
-        wantAdvertising = false
-        handler.removeCallbacks(advertiseRetry)
-        try {
-            advertiser?.stopAdvertising(advertiseCallback)
-            server?.clearServices()
-            server?.close()
-        } catch (error: Exception) {
-            Log.w(TAG, "stop failed", error)
+        // 未运行过就什么都不做，避免启动/销毁阶段触碰蓝牙适配器
+        if (!wantAdvertising && !advertising && server == null && advertiser == null && central == null) {
+            return
         }
-        server = null
-        advertiser = null
-        central = null
-        rxChar = null
-        notifyEnabled = false
-        advertising = false
-        mtu = DEFAULT_MTU
+        stopInternal()
     }
 
     private fun requestHighPriority(device: BluetoothDevice) {

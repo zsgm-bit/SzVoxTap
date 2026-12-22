@@ -332,6 +332,15 @@ MACRO_KEYS = {
     "home": (VK_HOME,),
     "newline": (VK_SHIFT, VK_RETURN),
     "submit": (VK_CONTROL, VK_RETURN),
+    # 系统快捷键：打开资源管理器 / 显示桌面
+    "explorer": (0x5B, 0x45),      # Win+E
+    "show_desktop": (0x5B, 0x44),  # Win+D
+    "desktop": (0x5B, 0x44),       # show_desktop 别名
+    # 独立功能键（Fn 弹出面板的自定义键，如 F4 / F5）
+    "f1": (0x70,), "f2": (0x71,), "f3": (0x72,), "f4": (0x73,),
+    "f5": (0x74,), "f6": (0x75,), "f7": (0x76,), "f8": (0x77,),
+    "f9": (0x78,), "f10": (0x79,), "f11": (0x7A,), "f12": (0x7B,),
+    "del": (0x2E,),                # VK_DELETE（"delete" 历史上等同 Backspace，保持兼容）
     # Fn + 方向键：多媒体
     "volumeup": (0xAF,),
     "volumedown": (0xAE,),

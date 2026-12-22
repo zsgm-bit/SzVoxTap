@@ -180,6 +180,14 @@ def _parse_pkt(pkt: bytes):
 class ServerRuntime:
     """一个可启动/停止的电脑端服务实例。"""
 
+    # 蓝牙硬规则（写死，不读环境变量、不随配置改变）：
+    #   1) 任何启动路径都不触碰蓝牙：启动固定网络通道，绝不自动扫描 BLE；
+    #   2) 用户显式切到蓝牙通道后，只做「一次限时扫描 + 一次连接」；
+    #   3) 未发现/失败/断开后立即停止，不循环扫描、不自动重连，等用户再次点击。
+    BLE_SCAN_TIMEOUT = 6.0
+    BLE_CONNECT_TIMEOUT = 10.0
+    STARTUP_CHANNEL = "lan"
+
     def __init__(self, port: int = 5005, engine: str = "doubao_sdk",
                  inject: bool = True, bind_all: bool = False,
                  adapter: PlatformAdapter | None = None,
@@ -279,12 +287,13 @@ class ServerRuntime:
         self._last_device_id = ""
         # 光标位置回传任务（手机开飞鼠时启动，15Hz）
         self._cursor_task: Optional[asyncio.Task] = None
-        # 蓝牙 BLE GATT 客户端：仅在电脑端选择「蓝牙」通道时启动扫描与连接，
-        # 输入事件（INPUT）、语音（AUDIO/CTRL）与 TCP 走同一套 _on_packet。
-        self.ble_enabled = (os.getenv("VOX_BLE", "1") != "0") and sys.platform == "win32"
+        # 蓝牙 BLE GATT 客户端：硬规则同类常量——启动绝不触碰蓝牙，
+        # 仅用户显式切到「蓝牙」通道时执行一次有界扫描/连接，绝不循环扫描。
+        self.ble_enabled = sys.platform == "win32"
         self.ble_connected = False
         self.ble_peer = ""
-        self.ble_state = "idle"      # idle / scanning / connecting / connected / error / disabled
+        # idle / scanning / connecting / connected / not_found / disconnected / error / disabled
+        self.ble_state = "idle"
         self.ble_error = ""
         self._ble_client = None
         self._ble_task: Optional[asyncio.Task] = None
@@ -426,6 +435,10 @@ class ServerRuntime:
 
     async def serve(self) -> None:
         """在当前事件循环里跑服务（CLI 用 await，GUI 用线程）。"""
+        # 硬规则：启动固定网络通道。即使调用方传了 "bt"（例如恢复了上次选择），
+        # 也绝不在这里启动 BLE 扫描；蓝牙只能由启动后的显式切换/点击触发。
+        if self.channel == "bt":
+            self.channel = self.STARTUP_CHANNEL
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
         self._asr_lock = asyncio.Lock()
@@ -526,12 +539,26 @@ class ServerRuntime:
         except RuntimeError:
             pass
 
+    def retry_ble(self) -> None:
+        """用户显式重试：仅在蓝牙通道下触发一次新的有界扫描（不循环）。"""
+        if self.channel != "bt":
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._apply_channel(announce=False)))
+        except RuntimeError:
+            pass
+
     async def _apply_channel(self, announce: bool = True) -> None:
         if self.channel == "bt":
             await self._stop_usb_task()
-            self._ensure_ble_task()
+            if not self.ble_connected:
+                self._ensure_ble_task()
             if announce:
-                self.log("已切换到「蓝牙」通道，正在自动扫描并连接手机蓝牙…")
+                self.log("已切换到「蓝牙」通道：仅执行一次限时扫描，不会后台循环扫描")
         elif self.channel == "usb":
             await self._stop_ble_task()
             self._ensure_usb_task()
@@ -554,6 +581,8 @@ class ServerRuntime:
             self.ble_state = "disabled"
             self.ble_error = "当前环境不支持 BLE（仅 Windows 可用）"
             return
+        # 只有上一次单次尝试彻底结束（done）才允许用户再次显式触发；
+        # 扫描/连接/已连接期间不会新建第二个任务。
         if self._ble_task is None or self._ble_task.done():
             self._ble_task = asyncio.create_task(self._ble_loop())
 
@@ -583,95 +612,89 @@ class ServerRuntime:
             self._emit_status()
 
     async def _ble_loop(self) -> None:
-        """后台扫描并连接手机的 BLE GATT 外设，断线自动重连。"""
+        """单次有界蓝牙尝试（硬规则）：扫描一次 → 连接一次 → 保持连接；
+        未发现/失败/断开后立即结束，不循环扫描、不自动重连。"""
         from .ble_client import BleClient
 
         loop = asyncio.get_running_loop()
-        last_err_log = 0.0
-        last_scan_log = 0.0
-        while self.channel == "bt":
-            client = None
+        client = BleClient()
+
+        def on_pkt(pkt: bytes) -> None:
+            # bleak 回调线程不一定是事件循环线程，统一切回 loop
             try:
-                client = BleClient()
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                self._on_packet(pkt, "ble")
+            else:
+                loop.call_soon_threadsafe(self._on_packet, pkt, "ble")
 
-                def on_pkt(pkt: bytes) -> None:
-                    # bleak 回调线程不一定是事件循环线程，统一切回 loop
-                    try:
-                        running = asyncio.get_running_loop()
-                    except RuntimeError:
-                        running = None
-                    if running is loop:
-                        self._on_packet(pkt, "ble")
-                    else:
-                        loop.call_soon_threadsafe(self._on_packet, pkt, "ble")
-
-                client._on_packet = on_pkt
-                self.ble_state = "scanning"
-                self.ble_error = ""
-                self._emit_status()
-                now = time.monotonic()
-                if now - last_scan_log >= 20.0:
-                    last_scan_log = now
-                    LOG.debug("BLE 扫描手机中（每 4 秒一轮，未发现会持续重试）")
-                matches = await client.scan(timeout=4.0)
-                if self.channel != "bt":
-                    break
-                if not matches:
-                    await asyncio.sleep(1.5)
-                    continue
-                dev = matches[0]
-                name = getattr(dev, "name", "") or getattr(dev, "address", "手机")
-                addr = getattr(dev, "address", "")
-                self.ble_peer = name
-                self.ble_state = "connecting"
-                self.ble_error = ""
-                self._emit_status()
-                self.log("发现手机蓝牙 %s（%s），正在连接…" % (name, addr))
-                info = await client.connect(device=dev, timeout=10.0)
-                if self.channel != "bt":
-                    break
-                self._ble_client = client
-                self.ble_connected = True
-                self.ble_peer = info.name or info.address or name
-                self.ble_state = "connected"
-                self.ble_error = ""
-                LOG.info("BLE 已连接 %s mtu=%s", self.ble_peer, info.mtu)
-                self.log("蓝牙 BLE 已连接：%s（输入/语音走 GATT）" % self.ble_peer)
-                self._emit_status()
-                while client.connected and self.channel == "bt":
-                    await asyncio.sleep(0.5)
-                if self.channel == "bt":
-                    self.log("蓝牙 BLE 已断开，正在自动重连…")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                now = time.monotonic()
+        client._on_packet = on_pkt
+        try:
+            self.ble_state = "scanning"
+            self.ble_error = ""
+            self.ble_peer = ""
+            self._emit_status()
+            self.log("蓝牙单次扫描中（最多 %.0f 秒，不循环扫描、不自动重连）"
+                     % self.BLE_SCAN_TIMEOUT)
+            matches = await client.scan(timeout=self.BLE_SCAN_TIMEOUT)
+            if self.channel != "bt":
+                return
+            if not matches:
+                self.ble_state = "not_found"
+                self.ble_error = "未发现手机（请先在手机端手动开启蓝牙模式）"
+                self.log("蓝牙扫描结束：未发现手机；已停止扫描，不自动重试")
+                return
+            dev = matches[0]
+            name = getattr(dev, "name", "") or getattr(dev, "address", "手机")
+            addr = getattr(dev, "address", "")
+            self.ble_peer = name
+            self.ble_state = "connecting"
+            self.ble_error = ""
+            self._emit_status()
+            self.log("发现手机蓝牙 %s（%s），正在连接一次…" % (name, addr))
+            info = await client.connect(device=dev, timeout=self.BLE_CONNECT_TIMEOUT)
+            if self.channel != "bt":
+                return
+            self._ble_client = client
+            self.ble_connected = True
+            self.ble_peer = info.name or info.address or name
+            self.ble_state = "connected"
+            self.ble_error = ""
+            LOG.info("BLE 已连接 %s mtu=%s", self.ble_peer, info.mtu)
+            self.log("蓝牙 BLE 已连接：%s（输入/语音走 GATT；断开后不自动重连）"
+                     % self.ble_peer)
+            self._emit_status()
+            while client.connected and self.channel == "bt":
+                await asyncio.sleep(0.5)
+            if self.channel == "bt":
+                self.ble_state = "disconnected"
+                self.ble_error = "连接已断开，点击「扫描并连接」重试"
+                self.log("蓝牙 BLE 已断开；已停止，不自动重连")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self.channel == "bt":
                 self.ble_state = "error"
                 self.ble_error = str(exc)
-                self._emit_status()
-                if now - last_err_log >= 8.0:
-                    last_err_log = now
-                    LOG.warning("BLE 连接失败: %s", exc)
-                    self.log("蓝牙连接失败：%s（自动重试中）" % exc)
-            finally:
-                self.ble_connected = False
-                self._ble_client = None
-                if client is not None:
-                    try:
-                        await client.disconnect()
-                    except Exception:
-                        pass
-                if self.channel == "bt" and self.ble_state == "connected":
-                    self.ble_state = "scanning"
-                    self.ble_peer = ""
-                self._emit_status()
+                self.log("蓝牙连接失败：%s（已停止，不自动重试）" % exc)
+            LOG.warning("BLE 连接失败: %s", exc)
+        finally:
+            self.ble_connected = False
+            self._ble_client = None
+            self.ble_peer = ""
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
             if self.channel != "bt":
-                break
-            await asyncio.sleep(1.5)
-        self.ble_state = "idle"
-        self.ble_peer = ""
-        self.ble_error = ""
-        self._emit_status()
+                self.ble_state = "idle"
+                self.ble_error = ""
+            elif self.ble_state in ("scanning", "connecting", "connected"):
+                self.ble_state = "idle"
+                self.ble_error = ""
+            self._emit_status()
 
     # -------------------------------------------------- USB 有线通道
     def _ensure_usb_task(self) -> None:
@@ -1505,13 +1528,24 @@ class ServerRuntime:
         if not text:
             if live is not None:
                 await loop.run_in_executor(None, live.rollback)
-            self.log("识别结果为空")
+            # 显式失败提示：一个字都没识别到，不能静默当成成功结束。
+            # 用户常见困惑是「说了半天没反应」，这里给出明确原因。
+            sess_error = getattr(sess, "error", None)
+            if sess_error is not None:
+                reason = "识别失败：%s" % sess_error
+                how = "engine_error:%s" % sess_error
+            else:
+                reason = "未识别到语音（检查麦克风音量/是否静音，或说话时间过短）"
+                how = "empty"
+            self.log(reason)
+            self._emit_text("", False, how)
             return
         text = await self._postprocess(text)
         if not text:
             if live is not None:
                 await loop.run_in_executor(None, live.rollback)
-            self.log("识别结果为空")
+            self.log("后处理结果为空")
+            self._emit_text("", False, "empty")
             return
         await self._inject_recognized_text(text, live=live)
 

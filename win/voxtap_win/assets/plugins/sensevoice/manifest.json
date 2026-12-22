@@ -1,0 +1,8 @@
+{
+  "id": "sensevoice",
+  "name": "SenseVoice 本地离线识别",
+  "version": "1.0.0",
+  "engine": "engine.py",
+  "description": "sherpa-onnx + SenseVoice，完全离线（中/英/日/韩/粤），插件目录外挂，不侵入 asr_backends",
+  "requires": "sherpa_onnx"
+}

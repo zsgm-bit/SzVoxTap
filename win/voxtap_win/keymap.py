@@ -418,15 +418,18 @@ class KeyMap:
         if press not in ("tap", "double", "long"):
             press = "tap"
 
+        adapter = get_adapter()
         vks = self.keys(button, press)
         if not vks:
             # 双击/长按没单独设置时回落到单击
             if press != "tap":
                 vks = self.keys(button, "tap")
             if not vks:
-                return False
+                # MAC 全屏固定键（explorer / show_desktop / backspace）与 Fn 面板
+                # 自定义键（f1~f12 等）不是按键映射表里的按钮，直接走语义宏；
+                # 未知名字 send_macro 返回 False，行为与之前一致。
+                return adapter.send_macro(button) if press == "tap" else False
 
-        adapter = get_adapter()
         # 仍等于默认绑定且是单击时，走原来的语义宏实现
         if press == "tap" and vks == DEFAULTS.get(button, {}).get("tap") and adapter.send_macro(button):
             return True

@@ -7,13 +7,14 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 
 /**
- * 模式 3 音频采集：AudioRecord 16kHz 单声道 PCM → MediaCodec(Opus) 20ms/帧。
+ * 模式 4 音频采集：AudioRecord 16kHz 单声道 PCM → MediaCodec(Opus) 20ms/帧。
  * 硬编码器不可用时自动降级为 PCM 直传，由协议层标 AUDIO_PCM。
  */
 @SuppressLint("MissingPermission")
@@ -29,6 +30,11 @@ class AudioEncoder(
         const val FRAME_BYTES = FRAME_SAMPLES * 2  // 640 bytes
         private const val BITRATE = 32000
         private const val OPUS_MIME = "audio/opus"
+        // 尾音保护：停止时若最近有人声，多录一小段再关麦，避免截掉最后一个字的尾音。
+        // 做法对齐 say-it：按「最近是否有 voice」决定，已经停顿过再按停止不增加等待。
+        private const val VOICE_RMS = 0.02          // 归一化 rms 超过此值视为有人声
+        private const val TAIL_VOICE_WINDOW_MS = 200L  // 最近 200ms 内有人声
+        private const val TAIL_GRACE_MS = 200L          // 多录 200ms
     }
 
     private var record: AudioRecord? = null
@@ -37,6 +43,14 @@ class AudioEncoder(
 
     @Volatile
     private var running = false
+
+    // 最近一次检测到人声的时刻（elapsedRealtime），采集线程写、停止逻辑读。
+    @Volatile
+    private var lastVoiceAtMs = 0L
+
+    // 宽限期截止时刻：>0 时即使 running=false，loop 仍继续采集到该时刻再退出。
+    @Volatile
+    private var tailDeadlineMs = 0L
 
     var opusSupported = true
         private set
@@ -92,9 +106,46 @@ class AudioEncoder(
         return true
     }
 
+    /**
+     * 正常停止。若最近 [TAIL_VOICE_WINDOW_MS] 内有人声，先进入宽限期多录
+     * [TAIL_GRACE_MS]，再真正关麦，避免把最后一个字的尾音截掉；若已经停顿，
+     * 立即停止，不增加延迟。
+     *
+     * 注意：不要直接 stop() 某个正在跑的采集线程，宽限期由 loop 依据
+     * [tailDeadlineMs] 自行收尾，发送侧在宽限期内继续把尾音帧推给电脑端。
+     */
     fun stop() {
         val wasRunning = running
+        if (wasRunning) {
+            val now = SystemClock.elapsedRealtime()
+            if (lastVoiceAtMs > 0 && now - lastVoiceAtMs <= TAIL_VOICE_WINDOW_MS) {
+                tailDeadlineMs = now + TAIL_GRACE_MS
+                Log.i(TAG, "audio stop: tail voice detected, grace ${TAIL_GRACE_MS}ms")
+            }
+        }
+        // running=false 让采集循环进入收尾判定；宽限期内 loop 仍继续读帧。
         running = false
+        val worker = thread
+        thread = null
+        try {
+            // 宽限期需要额外等待，join 时长覆盖宽限 + 常规收尾。
+            worker?.join(TAIL_GRACE_MS + 800)
+        } catch (_: InterruptedException) {
+        }
+        tailDeadlineMs = 0L
+        releaseAll()
+        if (wasRunning) {
+            onEvent(mapOf("type" to "audio", "event" to "stopped"))
+            Log.i(TAG, "audio stopped")
+        }
+    }
+
+    /**
+     * 立即停止，不等待尾音。用于取消、切换会话、启动失败等不需要保留尾音的场景。
+     */
+    fun stopNow() {
+        running = false
+        tailDeadlineMs = 0L
         val worker = thread
         thread = null
         try {
@@ -103,10 +154,6 @@ class AudioEncoder(
         } catch (_: InterruptedException) {
         }
         releaseAll()
-        if (wasRunning) {
-            onEvent(mapOf("type" to "audio", "event" to "stopped"))
-            Log.i(TAG, "audio stopped")
-        }
     }
 
     private fun releaseAll() {
@@ -156,15 +203,16 @@ class AudioEncoder(
         var ptsUs = 0L
         var frames = 0
         try {
-            while (running) {
+            // 宽限期内虽然 running 已置 false，仍继续读帧把尾音送给电脑端。
+            while (running || tailActive()) {
                 val recorder = record ?: break
                 val read = try {
                     recorder.read(buffer, 0, FRAME_SAMPLES)
                 } catch (t: Throwable) {
-                    if (running) Log.w(TAG, "AudioRecord.read failed: $t")
+                    if (running || tailActive()) Log.w(TAG, "AudioRecord.read failed: $t")
                     break
                 }
-                if (!running) break
+                if (!running && !tailActive()) break
                 if (read < 0) {
                     Log.w(TAG, "AudioRecord.read error=$read")
                     break
@@ -206,6 +254,12 @@ class AudioEncoder(
         return out
     }
 
+    /** 是否处于尾音宽限期（stop 已请求但截止时间未到）。 */
+    private fun tailActive(): Boolean {
+        val deadline = tailDeadlineMs
+        return deadline > 0 && SystemClock.elapsedRealtime() < deadline
+    }
+
     private fun emitLevel(samples: ShortArray, count: Int) {
         var sum = 0.0
         for (i in 0 until count) {
@@ -213,6 +267,9 @@ class AudioEncoder(
             sum += value.toDouble() * value
         }
         val rms = kotlin.math.sqrt(sum / count) / 32768.0
+        if (rms >= VOICE_RMS) {
+            lastVoiceAtMs = SystemClock.elapsedRealtime()
+        }
         onEvent(mapOf("type" to "audio", "event" to "level", "value" to rms))
     }
 

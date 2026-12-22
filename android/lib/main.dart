@@ -13,6 +13,7 @@ import 'services/input_mode.dart';
 import 'services/native_bridge.dart';
 import 'services/screen_mode.dart';
 import 'services/transport_service.dart';
+import 'services/version_display.dart';
 
 late final String appVersion;
 late final String appVersionName;
@@ -32,11 +33,16 @@ void main() async {
   await AppConfig.load();
   final pkg = await PackageInfo.fromPlatform();
   appVersionName = pkg.version;
-  final baseVersion = "$appVersionName+${pkg.buildNumber}";
-  appVersion = kBuildTag.isEmpty ? baseVersion : "$baseVersion ($kBuildTag)";
+  appVersion = formatAppVersion(
+    version: appVersionName,
+    rawBuildNumber: pkg.buildNumber,
+    buildTag: kBuildTag,
+  );
   AudioService.instance;
   // 必须等偏好读完再应用启动默认项，否则会拿到硬编码默认值。
   await AppSettings.instance.load();
+  // 恢复上次选的语音模式（如模式 1 输入法出字），避免重启回退到音频流。
+  await AudioService.instance.restoreSavedMode();
   await applyBootDefaults();
   ScreenMode.attach();
   NativeBridge.instance.events.listen((evt) {

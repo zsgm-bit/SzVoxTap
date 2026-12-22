@@ -42,50 +42,101 @@ class _ControlClusterState extends State<ControlCluster> {
           final custom = labels[id];
           return (custom == null || custom.isEmpty) ? fallback : custom;
         }
-        return LayoutBuilder(builder: (context, constraints) {
-      final w = constraints.maxWidth;
-      const gap = 8.0;
 
-      // 圆盘直径：占可用宽度 55%（上限 300 防止平板过大）
-      final dpad = (w * 0.55).clamp(180.0, 300.0);
-      // 侧键列宽：吃掉剩余宽度平分，下限 64、上限 120
-      final sideW = ((w - dpad - gap * 2) / 2).clamp(64.0, 120.0);
-      // 每侧 4 个文字键，高度按圆盘均分：4*46 + 3*8 ≈ 208，与 206 圆盘齐平。
-      final keyH = ((dpad - gap * 3) / 4).clamp(36.0, 52.0);
-      final colH = keyH * 4 + gap * 3;
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final w = constraints.maxWidth;
+            final h = constraints.maxHeight;
+            const gap = 8.0;
 
-      Widget sideCol(List<Widget> keys) => SizedBox(
-            width: sideW,
-            height: colH,
-            child: Column(
+            // 按键尺寸只按屏幕宽度取基准值（与旧版一致），不随键盘区高度放大：
+            // 左右侧键拉高/拉宽既难看也没有意义。键盘区高度不足时（如输入框
+            // 多行撑高、触控板拖到上限）才按比例整体缩小，保证不溢出。
+            if (h.isFinite && h < 48) return const SizedBox.shrink();
+            final baseDpad = (w * 0.55).clamp(180.0, 300.0);
+            final baseSideW = ((w - baseDpad - gap * 2) / 2).clamp(64.0, 120.0);
+            final baseKeyH = ((baseDpad - gap * 3) / 4).clamp(36.0, 52.0);
+            final baseColH = baseKeyH * 4 + gap * 3;
+            final scale = h.isFinite && h < baseColH ? h / baseColH : 1.0;
+            final dpad = baseDpad * scale;
+            final sideW = baseSideW * scale;
+            final keyH = baseKeyH * scale;
+            final colH = baseColH * scale;
+
+            Widget sideCol(List<Widget> keys) => SizedBox(
+              width: sideW,
+              height: colH,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: keys,
+              ),
+            );
+
+            return Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: keys,
-            ),
-          );
-
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          // 左列：Home / Cus1 / Fn / Space
-          sideCol([
-            _SideKey(label: labelOf('home', 'Home'), macroId: 'home', width: sideW, height: keyH),
-            _SideKey(label: labelOf('custom1', 'F4'), macroId: 'custom1', width: sideW, height: keyH),
-            _SideKey(label: 'Fn', active: _fn, onTap: _toggleFn, width: sideW, height: keyH),
-            _SideKey(label: labelOf('space', 'Space'), macroId: 'space', width: sideW, height: keyH),
-          ]),
-          // 中间：圆形方向键
-          MacDpad(fnActive: _fn, size: dpad, labels: labels),
-          // 右列：Esc/Del / Cus2 / P/P / Tab
-          sideCol([
-            _SideKey(label: labelOf('esc', 'Esc/Del'), macroId: 'esc', width: sideW, height: keyH),
-            _SideKey(label: labelOf('custom2', 'Backspace'), macroId: 'custom2', width: sideW, height: keyH),
-            _SideKey(label: labelOf('custom3', 'P/P'), macroId: 'custom3', width: sideW, height: keyH),
-            _SideKey(label: labelOf('tab', 'Tab'), macroId: 'tab', width: sideW, height: keyH),
-          ]),
-        ],
-      );
-        });
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // 左列：Home / Cus1 / Fn / Space
+                sideCol([
+                  _SideKey(
+                    label: labelOf('home', 'Home'),
+                    macroId: 'home',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: labelOf('custom1', 'F4'),
+                    macroId: 'custom1',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: 'Fn',
+                    active: _fn,
+                    onTap: _toggleFn,
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: labelOf('space', 'Space'),
+                    macroId: 'space',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                ]),
+                // 中间：圆形方向键
+                MacDpad(fnActive: _fn, size: dpad, labels: labels),
+                // 右列：Esc/Del / Cus2 / P/P / Tab
+                sideCol([
+                  _SideKey(
+                    label: labelOf('esc', 'Esc/Del'),
+                    macroId: 'esc',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: labelOf('custom2', 'Backspace'),
+                    macroId: 'custom2',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: labelOf('custom3', 'P/P'),
+                    macroId: 'custom3',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                  _SideKey(
+                    label: labelOf('tab', 'Tab'),
+                    macroId: 'tab',
+                    width: sideW,
+                    height: keyH,
+                  ),
+                ]),
+              ],
+            );
+          },
+        );
       },
     );
   }
@@ -103,6 +154,7 @@ class _SideKey extends StatefulWidget {
 
   /// 发给电脑的宏名（Fn 这种纯本地键传 null）
   final String? macroId;
+
   /// 有 label 时不显示图标（Fn 这类需要文字标识的键）
   final String? label;
   final bool active;
@@ -128,23 +180,29 @@ class _SideKeyState extends State<_SideKey> {
         : (widget.active ? _accent : const Color(0xFF9AA3B2));
     // 文字键字号随按键高度缩放
     final fontSize = (widget.height * 0.24).clamp(11.0, 13.0);
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 90),
+    // 尺寸由外层布局每一帧实时给出，不能用 AnimatedContainer 过渡：
+    // 拖动分割线时父级高度瞬间变化，尺寸动画滞后会导致侧键列溢出。
+    return Container(
       width: widget.width,
       height: widget.height,
       decoration: BoxDecoration(
         color: _down
             ? _accent.withValues(alpha: 0.38)
             : (widget.active
-                ? _accent.withValues(alpha: 0.18)
-                : const Color(0xFF1A1F27)),
+                  ? _accent.withValues(alpha: 0.18)
+                  : const Color(0xFF1A1F27)),
         borderRadius: BorderRadius.circular(15),
         border: Border.all(
           color: _down || widget.active ? _accent : const Color(0xFF2A2F3A),
           width: _down ? 2 : (widget.active ? 1.6 : 1),
         ),
         boxShadow: _down
-            ? [BoxShadow(color: _accent.withValues(alpha: 0.35), blurRadius: 14)]
+            ? [
+                BoxShadow(
+                  color: _accent.withValues(alpha: 0.35),
+                  blurRadius: 14,
+                ),
+              ]
             : null,
       ),
       child: Center(
@@ -270,8 +328,9 @@ class _MacDpadState extends State<MacDpad> {
 
   Widget _arrow({required String dir, required Alignment align}) {
     final on = _active == dir;
-    final accent =
-        widget.fnActive ? const Color(0xFF2D6BFF) : const Color(0xFF26B36B);
+    final accent = widget.fnActive
+        ? const Color(0xFF2D6BFF)
+        : const Color(0xFF26B36B);
     return Align(
       alignment: align,
       child: SmartKey(
@@ -320,8 +379,8 @@ class _MacDpadState extends State<MacDpad> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
+    // 直径随键盘区高度实时变化，不能用尺寸过渡动画（会与侧键列宽度计算错位）
+    return Container(
       width: _size,
       height: _size,
       decoration: BoxDecoration(
