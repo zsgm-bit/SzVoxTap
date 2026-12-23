@@ -119,28 +119,21 @@ class _PadPageState extends State<PadPage> {
               const ControlCluster(),
               const SizedBox(height: 30),
               const ChatInputBar(),
-              // 底栏区域：输入栏下方到屏幕底部的 76 高区域内垂直居中（上移，
-              // 上下留白一致），底栏：未连接胶囊 | HID | 音频流信息；其下放
-              // 飞鼠卡边 / 回中提示。
-              SizedBox(
-                height: 76,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const _StatusChips(),
-                        const SizedBox(width: 8),
-                        const _HidChip(),
-                        const SizedBox(width: 8),
-                        Flexible(child: _StreamHint()),
-                      ],
-                    ),
-                    const _BottomHintBar(showNetwork: false),
-                  ],
-                ),
+              // 输入栏与底栏间距 25；底栏下方到屏幕底部固定 20。
+              // 底栏：未连接胶囊 | HID | 音频流信息；其下放飞鼠卡边 / 回中提示。
+              const SizedBox(height: 25),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const _StatusChips(),
+                  const SizedBox(width: 8),
+                  const _HidChip(),
+                  const SizedBox(width: 8),
+                  Flexible(child: _StreamHint()),
+                ],
               ),
+              const _BottomHintBar(showNetwork: false),
+              const SizedBox(height: 20),
               if (settings.debugMode && AppConfig.showDebug) ...[
                 const SizedBox(height: 6),
                 const DebugHud(),
