@@ -543,20 +543,4 @@ void main() {
     await s.setMacFnKeys([]);
     expect(s.macFnKeys, ['f2']);
   });
-
-  test('WIN 触控板高度比例：默认 0.38、拖动后持久化、越界钳制', () async {
-    final s = await freshSettings();
-    expect(s.padTouchpadRatio, closeTo(0.38, 0.001));
-
-    await s.setPadTouchpadRatio(0.52);
-    expect(s.padTouchpadRatio, closeTo(0.52, 0.001));
-    await s.load();
-    expect(s.padTouchpadRatio, closeTo(0.52, 0.001));
-
-    // 越界值钳制在 0.18 ~ 0.72，避免触控板被拖到完全不可用
-    await s.setPadTouchpadRatio(0.01);
-    expect(s.padTouchpadRatio, closeTo(0.18, 0.001));
-    await s.setPadTouchpadRatio(9.9);
-    expect(s.padTouchpadRatio, closeTo(0.72, 0.001));
-  });
 }

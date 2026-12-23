@@ -63,7 +63,6 @@ class AppSettings extends ChangeNotifier {
   static const _kMacCapsuleOpacity = 'ui.macCapsuleOpacity';
   static const _kSideKeys = 'touchpad.sideKeys';
   static const _kMacFnKeys = 'mac.fnKeys';
-  static const _kPadTouchpadRatio = 'ui.padTouchpadRatio';
 
   /// 触控板当前对齐的系统：`win`（竖屏布局，默认）或 `mac`（横屏全屏触控板）。
   String _platformMode = 'win';
@@ -143,10 +142,6 @@ class AppSettings extends ChangeNotifier {
   String get fiveDoubleTapAction => _fiveDoubleTapAction;
   String get fivePinchAction => _fivePinchAction;
   String get fiveSpreadAction => _fiveSpreadAction;
-
-  /// WIN 竖屏布局中触控板占可用高度的比例（拖动分割线可调，默认 0.38）
-  double _padTouchpadRatio = 0.38;
-  double get padTouchpadRatio => _padTouchpadRatio;
 
   // ------------------------------------------------------ MAC 全屏胶囊/侧键
   bool _macCapsuleVisible = true;
@@ -568,10 +563,6 @@ class AppSettings extends ChangeNotifier {
       _fiveDoubleTapAction = sp.getString(_kFiveDoubleTap) ?? 'voice_always_on';
       _fivePinchAction = sp.getString(_kFivePinch) ?? 'launchpad';
       _fiveSpreadAction = sp.getString(_kFiveSpread) ?? 'show_desktop';
-      _padTouchpadRatio = (sp.getDouble(_kPadTouchpadRatio) ?? 0.38).clamp(
-        0.18,
-        0.72,
-      );
       _macCapsuleVisible = sp.getBool(_kMacCapsuleVisible) ?? true;
       _macCapsuleOpacity = (sp.getDouble(_kMacCapsuleOpacity) ?? 0.85).clamp(
         0.15,
@@ -946,14 +937,6 @@ class AppSettings extends ChangeNotifier {
       _ => _kFiveSpread,
     };
     await _persist(key, v);
-  }
-
-  Future<void> setPadTouchpadRatio(double v) async {
-    final next = v.clamp(0.18, 0.72).toDouble();
-    if ((next - _padTouchpadRatio).abs() < 0.001) return;
-    _padTouchpadRatio = next;
-    notifyListeners();
-    await _persist(_kPadTouchpadRatio, next);
   }
 
   Future<void> setMacCapsuleVisible(bool v) async {

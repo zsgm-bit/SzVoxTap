@@ -30,15 +30,8 @@ class PadPage extends StatefulWidget {
 }
 
 class _PadPageState extends State<PadPage> {
-  /// 拖动分割线过程中的临时比例；松手后写入 AppSettings，重启后保持。
-  double? _dragRatio;
-  bool _draggingSplit = false;
-
-  /// 触控板与键盘区之间的拖动手柄高度
-  static const double _splitHandleHeight = 20;
-
-  /// 按键区与底部输入栏的间距（原 40 过大，收紧到 10）
-  static const double _keyboardInputGap = 10;
+  /// 触控板所占弹性比例（拖动分割线可调）
+  int _topFlex = 120;
 
   @override
   void initState() {
@@ -100,97 +93,59 @@ class _PadPageState extends State<PadPage> {
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final avail = constraints.maxHeight;
-              // 触控板高度按“可用高度 × 比例”计算（默认 0.38，明显小于旧版
-              // 吃满剩余空间的布局）；拖动分割线会改写这个比例并持久化。
-              // 拖动后键盘区（Expanded）拿到剩余高度并由 ControlCluster
-              // 自动重排圆盘与侧键尺寸，输入栏多行撑高时键盘区也会同步收缩。
-              final ratio = _dragRatio ?? settings.padTouchpadRatio;
-              const bottomFixed = 46.0 + 24.0; // 单行输入栏 + 底栏
-              const minKbH = 200.0; // 键盘按键自然高度，拖到上限也不压扁按键
-              final maxPadH = math.max(
-                0.0,
-                avail -
-                    _splitHandleHeight -
-                    _keyboardInputGap -
-                    bottomFixed -
-                    minKbH,
-              );
-              final minPadH = math.min(110.0, maxPadH);
-              final padH = (avail * ratio).clamp(minPadH, maxPadH);
-
-              void persistSplit() {
-                final r = _dragRatio;
-                if (r != null) {
-                  // setter 同步更新字段并通知，随后清掉临时值避免回跳
-                  unawaited(settings.setPadTouchpadRatio(r));
-                }
-                if (_draggingSplit || _dragRatio != null) {
-                  setState(() {
-                    _draggingSplit = false;
-                    _dragRatio = null;
-                  });
-                }
-              }
-
-              return Column(
-                children: [
-                  // 触控板（高度可用下方拖动手柄调节）
-                  SizedBox(
-                    height: padH,
-                    child: Stack(
-                      children: const [
-                        Positioned.fill(child: Touchpad()),
-                        // 光标预览窗落在操控区内部（标题行以下）。
-                        Positioned(right: 10, top: 44, child: _CursorMap()),
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+          child: Column(
+            children: [
+              // 触控板（高度可用下方拖动手柄调节）
+              Expanded(
+                flex: _topFlex,
+                child: Stack(
+                  children: const [
+                    Positioned.fill(child: Touchpad()),
+                    // 光标预览窗落在操控区内部（标题行以下）。
+                    Positioned(right: 10, top: 44, child: _CursorMap()),
+                  ],
+                ),
+              ),
+              // 触控板与按键区间距固定 40（拖动手柄居中放在这段间距内）。
+              const SizedBox(height: 9),
+              _SplitHandle(
+                onDrag: (dy) => setState(() {
+                  _topFlex = (_topFlex + dy * 2).round().clamp(20, 460);
+                }),
+              ),
+              const SizedBox(height: 9),
+              // 按键区与输入栏的间距固定 30
+              const ControlCluster(),
+              const SizedBox(height: 30),
+              const ChatInputBar(),
+              // 底栏区域：输入栏下方到屏幕底部的 76 高区域内垂直居中（上移，
+              // 上下留白一致），底栏：未连接胶囊 | HID | 音频流信息；其下放
+              // 飞鼠卡边 / 回中提示。
+              SizedBox(
+                height: 76,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const _StatusChips(),
+                        const SizedBox(width: 8),
+                        const _HidChip(),
+                        const SizedBox(width: 8),
+                        Flexible(child: _StreamHint()),
                       ],
                     ),
-                  ),
-                  _SplitHandle(
-                    height: _splitHandleHeight,
-                    active: _draggingSplit,
-                    onDragStart: () => setState(() => _draggingSplit = true),
-                    onDrag: (dy) => setState(() {
-                      final current = (avail * ratio).clamp(minPadH, maxPadH);
-                      final next = (current + dy).clamp(minPadH, maxPadH);
-                      _dragRatio = avail <= 0 ? ratio : next / avail;
-                    }),
-                    onDragEnd: persistSplit,
-                  ),
-                  // 键盘区占满剩余高度，但按键保持固定基准尺寸（不随高度拉大）；
-                  // 贴近输入栏底部对齐，多出的高度留在触控板手柄与键盘之间。
-                  const Expanded(
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: ControlCluster(),
-                    ),
-                  ),
-                  const SizedBox(height: _keyboardInputGap),
-                  const ChatInputBar(),
-                  const SizedBox(height: 6),
-                  // 底栏：未连接胶囊 | HID | 音频流信息 + 最弱网络提示；
-                  // 下方一行仅放飞鼠卡边/回中提示。
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const _StatusChips(),
-                      const SizedBox(width: 8),
-                      const _HidChip(),
-                      const SizedBox(width: 8),
-                      Flexible(child: _StreamHint()),
-                    ],
-                  ),
-                  const _BottomHintBar(showNetwork: false),
-                  if (settings.debugMode && AppConfig.showDebug) ...[
-                    const SizedBox(height: 6),
-                    const DebugHud(),
+                    const _BottomHintBar(showNetwork: false),
                   ],
-                ],
-              );
-            },
+                ),
+              ),
+              if (settings.debugMode && AppConfig.showDebug) ...[
+                const SizedBox(height: 6),
+                const DebugHud(),
+              ],
+            ],
           ),
         ),
       ),
@@ -770,42 +725,24 @@ class _LogoText extends StatelessWidget {
 
 /// 可拖动分割线：上下拖动改变触控板与控制区的高度比例
 class _SplitHandle extends StatelessWidget {
-  const _SplitHandle({
-    required this.height,
-    required this.active,
-    required this.onDragStart,
-    required this.onDrag,
-    required this.onDragEnd,
-  });
+  const _SplitHandle({required this.onDrag});
 
-  final double height;
-  final bool active;
-  final VoidCallback onDragStart;
   final void Function(double dy) onDrag;
-  final VoidCallback onDragEnd;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: (_) => onDragStart(),
       onVerticalDragUpdate: (d) => onDrag(d.delta.dy),
-      onVerticalDragEnd: (_) => onDragEnd(),
-      onVerticalDragCancel: onDragEnd,
-      // 必须撑满整行宽度：Column 默认居中，只给 SizedBox(height) 时命中区
-      // 只有中间小药丸那么大，手指很难按住拖动。
       child: SizedBox(
-        key: const ValueKey('padSplitHandle'),
-        width: double.infinity,
-        height: height,
+        height: 22,
         child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: active ? 56 : 44,
-            height: active ? 5 : 4,
+          child: Container(
+            width: 46,
+            height: 4,
             decoration: BoxDecoration(
-              color: active ? const Color(0xFF4A5262) : const Color(0xFF2C323D),
-              borderRadius: BorderRadius.circular(3),
+              color: const Color(0xFF2C323D),
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
         ),
