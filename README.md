@@ -354,16 +354,18 @@ flutter test
 
 | 触发 | Windows 作业 | macOS 作业 | Android 作业 |
 |---|---|---|---|
-| `push` 到 `main` / Pull Request / 手动触发 | Python 3.13 + 全量 `pytest` + `voxtap.spec` onedir 打包 | Python 3.13 + 跨平台测试子集 + `server.spec` onedir 打包 | Flutter 3.50.1 + JDK 17 + `flutter test` + debug APK 构建 |
-| 打 `v*` 标签 | 三个作业产物合并为 GitHub Release | 同上 | 同上（配置签名 Secrets 时额外发布 signed release APK） |
+| `push` 到 `main` / Pull Request / 手动触发 | Python 3.13 + 全量 `pytest` + `voxtap.spec` 单文件 exe + portable zip | Python 3.13 + 跨平台测试子集 + `server.spec` onedir 打包 | Flutter 3.50.1 + JDK 17 + `flutter test` + debug APK；配置签名 Secrets 时同时构建 signed release APK（正常包） |
+| 打 `v*` 标签 | 三个作业产物合并为 GitHub Release | 同上 | 同上 |
 
 自动更新：Windows 端「检查更新」与 Android 端「设置 → 关于 → 更新」通过 GitHub Releases 最新版本判断是否有更新；有新版时可一键下载并安装（Windows 下载 `szvoxap-windows-v<版本>.zip` 解压后启动新版本，Android 下载 APK 并拉起系统安装器，需允许「安装未知应用」）。Release 由推送 `v*` 标签触发自动创建。
 
-CI 产物从 Actions 运行页的 **Artifacts** 下载：
+CI 产物从 Actions 运行页的 **Artifacts** 下载（每次构建明确区分 4 类安装/使用包，另含 macOS 后端）：
 
-- `szvoxap-windows`：onedir 目录（`szVoxTap_v<版本>_<14位时间戳>/szVoxTap_v<版本>_<14位时间戳>.exe`，含 `webui/`）
+- `windows-x64-exe`：Windows x64 单文件安装版 `szVoxTap_v<版本>_<14位时间戳>.exe`
+- `windows-x64-zip`：Windows x64 便携版 `szVoxTap_v<版本>_<14位时间戳>_portable.zip`（内含 `portable.flag` 与使用说明，配置/日志写在同目录 `SzVoxTapData/`）
+- `android-debug`：Android Debug 包 `szVoxTap_v<版本>_<14位时间戳>_debug.apk`
+- `android-release`：Android 正常包（signed release）`szVoxTap_v<版本>_<14位时间戳>.apk`；需在仓库 Secrets 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`（对应本地 `android/android/key.properties` 与 `release.keystore`），未配置时跳过并输出 warning
 - `szvoxap-macos-server`：跨平台后端 + Web 控制台（`szvoxap-server_v<版本>_<14位时间戳>/`，直接运行同名可执行文件）
-- `szvoxap-android-debug`：`szVoxTap_v<版本>_<14位时间戳>_debug.apk`
 
 > `win/third_party/DoubaoVoiceIME/` 是上游识别引擎与 `opus.dll` 的本地只读引用，按 `.gitignore` 不入库。Windows CI 缺少 `opus.dll` 时会跳过 `tests/test_opus.py` 及 `test_send_ctrl_is_newline_delimited`；云端产物不含第三方 ASR 引擎与 Opus 运行库，macOS 侧依赖系统 libopus（`brew install opus`）。本地完整打包需自行放回该目录后执行 `pyinstaller --clean voxtap.spec`（Windows）或 `pyinstaller --clean server.spec`（macOS）。
 

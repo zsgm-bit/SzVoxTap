@@ -72,25 +72,45 @@ jobs:
           "VOX_PACKAGE_NAME=$name" >> $env:GITHUB_ENV
           Write-Output "package=$name"
 
-      - name: Build Windows exe (onedir)
+      - name: Build Windows exe (x64, single file)
         working-directory: win
         shell: pwsh
+        env:
+          # 打包为单文件安装版 exe（与本地正式包一致）；zip 便携版由下一步生成
+          VOX_ONEFILE: "1"
         run: pyinstaller --noconfirm --clean voxtap.spec
 
-      - name: Verify build output
+      - name: Verify Windows exe
         shell: pwsh
         run: |
-          $dir = "win/dist/$env:VOX_PACKAGE_NAME"
-          if (-not (Test-Path $dir)) { throw "Missing build directory: $dir" }
-          Get-ChildItem -LiteralPath $dir | Select-Object -First 10
+          $exe = "win/dist/$($env:VOX_PACKAGE_NAME).exe"
+          if (-not (Test-Path $exe)) { throw "Missing exe: $exe" }
+          Get-Item $exe | Select-Object Name, Length
 
-      - name: Upload Windows artifact
+      - name: Build Windows portable zip (x64)
+        working-directory: win
+        shell: pwsh
+        run: |
+          python tools/make_portable_zip.py "dist/$($env:VOX_PACKAGE_NAME).exe"
+          $zip = "dist/$($env:VOX_PACKAGE_NAME)_portable.zip"
+          if (-not (Test-Path $zip)) { throw "Missing portable zip: $zip" }
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload Windows x64 exe
         uses: actions/upload-artifact@v4
         with:
-          name: szvoxap-windows
-          path: win/dist/${{ env.VOX_PACKAGE_NAME }}/
+          name: windows-x64-exe
+          path: win/dist/${{ env.VOX_PACKAGE_NAME }}.exe
           if-no-files-found: error
-          compression-level: 9
+          compression-level: 0
+
+      - name: Upload Windows x64 portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-zip
+          path: win/dist/${{ env.VOX_PACKAGE_NAME }}_portable.zip
+          if-no-files-found: error
+          compression-level: 0
 
   macos:
     name: macOS / pytest + server bundle
@@ -219,15 +239,23 @@ jobs:
         working-directory: android
         run: python3 tools/package_apk.py --tag "$VOX_BUILD_TAG"
 
-      - name: Upload APK artifact
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: szvoxap-android-debug
+          name: android-debug
           path: android/build/app/outputs/flutter-apk/szVoxTap_v${{ env.APP_VERSION }}_${{ env.VOX_BUILD_TAG }}_debug.apk
           if-no-files-found: error
 
+      - name: Check release signing secrets
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD，跳过 Android 正常包（release APK）构建"
+          else
+            echo "release signing secrets configured"
+          fi
+
       - name: Build signed release APK
-        if: startsWith(github.ref, 'refs/tags/v') && env.ANDROID_KEYSTORE_BASE64 != ''
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
         working-directory: android
         env:
           VOXTAP_KEYSTORE: app/release.keystore
@@ -239,15 +267,15 @@ jobs:
           flutter build apk --release --dart-define=VOX_BUILD_TAG=$VOX_BUILD_TAG
 
       - name: Package versioned release APK
-        if: startsWith(github.ref, 'refs/tags/v') && env.ANDROID_KEYSTORE_BASE64 != ''
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
         working-directory: android
         run: python3 tools/package_apk.py --tag "$VOX_BUILD_TAG"
 
       - name: Upload release APK artifact
-        if: startsWith(github.ref, 'refs/tags/v') && env.ANDROID_KEYSTORE_BASE64 != ''
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
         uses: actions/upload-artifact@v4
         with:
-          name: szvoxap-android-release
+          name: android-release
           path: android/build/app/outputs/flutter-apk/szVoxTap_v${{ env.APP_VERSION }}_${{ env.VOX_BUILD_TAG }}.apk
           if-no-files-found: error
 
@@ -278,19 +306,22 @@ jobs:
           set -euo pipefail
           find artifacts -maxdepth 3 -type f | sort | head -40
           # Release 资源文件名同样带版本号（GITHUB_REF_NAME 形如 v0.7.3）
-          (cd artifacts/szvoxap-windows && zip -q -r "../szvoxap-windows-${GITHUB_REF_NAME}.zip" .)
-          files="artifacts/szvoxap-windows-${GITHUB_REF_NAME}.zip"
+          cp artifacts/windows-x64-exe/*.exe "artifacts/szvoxap-windows-exe-${GITHUB_REF_NAME}.exe"
+          cp artifacts/windows-x64-zip/*.zip "artifacts/szvoxap-windows-${GITHUB_REF_NAME}.zip"
+          files="artifacts/szvoxap-windows-exe-${GITHUB_REF_NAME}.exe"$'\n'"artifacts/szvoxap-windows-${GITHUB_REF_NAME}.zip"
           if [ -d artifacts/szvoxap-macos-server ]; then
             (cd artifacts/szvoxap-macos-server && zip -q -r "../szvoxap-macos-${GITHUB_REF_NAME}.zip" .)
             files="$files"$'\n'"artifacts/szvoxap-macos-${GITHUB_REF_NAME}.zip"
           else
             echo "::warning::macOS 作业未成功（可能 GitHub macOS runner 容量不足），本次 Release 不包含 macOS 包"
           fi
-          cp artifacts/szvoxap-android-debug/*.apk "artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
+          cp artifacts/android-debug/*.apk "artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
           files="$files"$'\n'"artifacts/szvoxap-android-debug-${GITHUB_REF_NAME}.apk"
-          if ls artifacts/szvoxap-android-release/*.apk >/dev/null 2>&1; then
-            cp artifacts/szvoxap-android-release/*.apk "artifacts/szvoxap-android-release-${GITHUB_REF_NAME}.apk"
+          if ls artifacts/android-release/*.apk >/dev/null 2>&1; then
+            cp artifacts/android-release/*.apk "artifacts/szvoxap-android-release-${GITHUB_REF_NAME}.apk"
             files="$files"$'\n'"artifacts/szvoxap-android-release-${GITHUB_REF_NAME}.apk"
+          else
+            echo "::warning::未生成 Android 正常包（缺少发布签名 Secrets），本次 Release 不包含 release APK"
           fi
           echo "release files:"
           echo "$files"
