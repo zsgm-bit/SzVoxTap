@@ -36,7 +36,9 @@ Write-Output "buildTag=$buildTag"
 # 构建前清掉上一次的原始产物，避免旧版本 APK 被误当成本次产物贴上新版本号
 $apkDir = Join-Path $root 'android\build\app\outputs\flutter-apk'
 if (Test-Path $apkDir) {
-    Get-ChildItem $apkDir -Filter 'app-*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
+    foreach ($f in (Get-ChildItem $apkDir -Filter 'app-*.apk' -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $f.FullName -Force
+    }
 }
 & $flutter build apk --debug --dart-define=VOX_BUILD_TAG=$buildTag
 

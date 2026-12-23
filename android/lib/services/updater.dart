@@ -207,11 +207,13 @@ class UpdateService {
   }
 
   /// 下载 APK 到应用缓存目录，返回本地路径。
+  /// 支持超时重试 + Range 断点续传，弱网下不会因一次卡顿清空全部进度。
   Future<String> downloadApk(
     AppRelease release,
     AppAsset asset, {
     void Function(int received, int total)? onProgress,
     HttpClient? client,
+    int retries = 3,
   }) async {
     final cacheDir = await NativeBridge.instance.updateCacheDir();
     if (cacheDir.isEmpty) {
@@ -223,43 +225,70 @@ class UpdateService {
     final file = File('${dir.path}/szVoxTap_$safeTag.apk');
     final tmp = File('${file.path}.part');
     final c = client ?? _newClient();
-    IOSink? sink;
+    UpdateException? lastError;
     try {
-      final request = await c.getUrl(Uri.parse(asset.url));
-      request.headers.set(HttpHeaders.userAgentHeader, 'szVoxTap-android');
-      final resp = await request.close().timeout(const Duration(seconds: 30));
-      if (resp.statusCode != 200) {
-        throw UpdateException('下载更新失败：HTTP ${resp.statusCode}');
+      for (var attempt = 0; attempt < retries; attempt++) {
+        IOSink? sink;
+        var got = tmp.existsSync() ? tmp.lengthSync() : 0;
+        try {
+          final request = await c.getUrl(Uri.parse(asset.url));
+          request.headers.set(HttpHeaders.userAgentHeader, 'szVoxTap-android');
+          if (got > 0) {
+            request.headers.set(HttpHeaders.rangeHeader, 'bytes=$got-');
+          }
+          final resp = await request.close().timeout(const Duration(seconds: 60));
+          if (resp.statusCode != 200 && resp.statusCode != 206) {
+            throw UpdateException('下载更新失败：HTTP ${resp.statusCode}');
+          }
+          final append = resp.statusCode == 206 && got > 0;
+          if (!append) got = 0;
+          final total = got +
+              (resp.contentLength > 0 ? resp.contentLength : asset.size);
+          sink = append
+              ? tmp.openWrite(mode: FileMode.append)
+              : tmp.openWrite();
+          await for (final chunk in resp) {
+            sink.add(chunk);
+            got += chunk.length;
+            onProgress?.call(got, total);
+          }
+          await sink.flush();
+          await sink.close();
+          sink = null;
+          if (got <= 0) {
+            throw UpdateException('下载更新失败：文件为空');
+          }
+          if (file.existsSync()) file.deleteSync();
+          tmp.renameSync(file.path);
+          return file.path;
+        } on UpdateException catch (e) {
+          lastError = e;
+          rethrow;
+        } on TimeoutException {
+          final err = UpdateException('下载超时，请检查网络后重试');
+          lastError = err;
+          if (attempt == retries - 1) throw err;
+        } on SocketException catch (e) {
+          final err = UpdateException('下载失败：${e.message}');
+          lastError = err;
+          if (attempt == retries - 1) throw err;
+        } on HttpException catch (e) {
+          final err = UpdateException('下载失败：${e.message}');
+          lastError = err;
+          if (attempt == retries - 1) throw err;
+        } on FileSystemException catch (e) {
+          final err = UpdateException('保存安装包失败：${e.message}');
+          lastError = err;
+          if (attempt == retries - 1) throw err;
+        } finally {
+          try {
+            await sink?.close();
+          } catch (_) {}
+        }
       }
-      final total = resp.contentLength > 0 ? resp.contentLength : asset.size;
-      sink = tmp.openWrite();
-      var got = 0;
-      await for (final chunk in resp) {
-        sink.add(chunk);
-        got += chunk.length;
-        onProgress?.call(got, total);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      if (file.existsSync()) file.deleteSync();
-      tmp.renameSync(file.path);
-      return file.path;
-    } on UpdateException {
-      rethrow;
-    } on TimeoutException {
-      throw UpdateException('下载超时，请检查网络后重试');
-    } on SocketException catch (e) {
-      throw UpdateException('下载失败：${e.message}');
-    } on HttpException catch (e) {
-      throw UpdateException('下载失败：${e.message}');
-    } on FileSystemException catch (e) {
-      throw UpdateException('保存安装包失败：${e.message}');
+      throw lastError ?? UpdateException('下载更新失败');
     } finally {
-      try {
-        await sink?.close();
-      } catch (_) {}
-      if (tmp.existsSync()) {
+      if (lastError != null && tmp.existsSync()) {
         try {
           tmp.deleteSync();
         } catch (_) {}

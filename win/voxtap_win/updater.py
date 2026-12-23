@@ -120,32 +120,53 @@ def fetch_latest_release(opener=_urlopen, timeout: float = 15.0) -> Release:
 
 
 def download_file(url: str, dest: Path, progress=None,
-                  timeout: float = 30.0) -> Path:
-    """流式下载到 dest；progress(已下载字节, 总字节) 可为 None。"""
+                  timeout: float = 60.0, retries: int = 3) -> Path:
+    """流式下载到 dest；支持超时重试 + Range 断点续传，不因一次卡顿丢掉全部进度。
+
+    progress(已下载字节, 总字节) 可为 None。
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, \
-                dest.open("wb") as fh:
-            total = int(resp.headers.get("Content-Length") or 0)
-            got = 0
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                got += len(chunk)
-                if progress is not None:
-                    progress(got, total)
-    except urllib.error.HTTPError as exc:
-        _quiet_unlink(dest)
-        raise UpdateError("下载更新失败：HTTP %s" % exc.code) from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        _quiet_unlink(dest)
-        reason = getattr(exc, "reason", exc)
-        raise UpdateError("下载更新失败：%s" % reason) from exc
-    return dest
+    part = dest.with_name(dest.name + ".part")
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        got = part.stat().st_size if part.is_file() else 0
+        headers = {"User-Agent": USER_AGENT}
+        if got > 0:
+            headers["Range"] = "bytes=%d-" % got
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp, \
+                    part.open("ab" if got and resp.status == 206 else "wb") as fh:
+                if resp.status != 206:
+                    got = 0
+                total = int(resp.headers.get("Content-Length") or 0)
+                if resp.status == 206:
+                    total += got
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    got += len(chunk)
+                    if progress is not None:
+                        progress(got, total)
+            if got <= 0:
+                raise UpdateError("下载更新失败：文件为空")
+            part.replace(dest)
+            return dest
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504):
+                _quiet_unlink(part)
+                raise UpdateError("下载更新失败：HTTP %s" % exc.code) from exc
+            last_exc = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+        # 保留 .part，下一次从断点继续；最后一次失败才清理
+        if attempt == max(1, retries) - 1:
+            _quiet_unlink(part)
+    reason = getattr(last_exc, "reason", last_exc) or "网络中断"
+    raise UpdateError("下载更新失败：%s" % reason)
 
 
 def _quiet_unlink(path: Path) -> None:

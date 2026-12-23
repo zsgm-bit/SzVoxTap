@@ -77,6 +77,11 @@ class VoxTapChannel(
     // 下面 tcpClient 的事件回调会用到它。
     private val udp = UdpMedia { emit(it) }
     private val tcpClient = TcpClient { ev -> onTcpEvent(ev) }
+    @Volatile private var discoveryPeers: List<Map<String, Any?>> = emptyList()
+    private val discovery = LanDiscovery(activity.applicationContext) { peers ->
+        discoveryPeers = peers
+        emit(mapOf("type" to "discovery", "peers" to peers))
+    }
     private var audio: AudioEncoder? = null
     private var mode = MODE_AUDIO_STREAM
     // 硬规则（写死）：默认网络模式（tcp），且不持久化蓝牙模式——
@@ -96,6 +101,7 @@ class VoxTapChannel(
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .take(32)
+        discovery.start()
     }
 
     /** 稳定的设备 id：首次生成后一直复用，卸载重装才会换 */
@@ -144,6 +150,7 @@ class VoxTapChannel(
         audio?.stopNow()
         audio = null
         udp.stop()
+        discovery.stop()
         ble.stop()
         tcpServer.stop()
         tcpClient.disconnect()
@@ -360,6 +367,19 @@ class VoxTapChannel(
                 prefs.edit().remove("last_code").apply()
                 result.success(null)
             }
+
+            // 200ms pong 超时 / 手动刷新重连：立即关闭旧 socket 并快速补连
+            "tcp.reconnect" -> {
+                val reason = call.argument<String>("reason") ?: ""
+                tcpClient.reconnect(reason)
+                result.success(null)
+            }
+
+            // 局域网发现（参考 LocalSend）：启动/停止/立即刷新/取当前设备列表
+            "discovery.start" -> result.success(discovery.start())
+            "discovery.stop" -> { discovery.stop(); result.success(null) }
+            "discovery.rescan" -> { discovery.rescan(); result.success(null) }
+            "discovery.peers" -> result.success(ArrayList(discoveryPeers))
 
             "hid.register" -> {
                 // 非蓝牙模式硬闸门：不管 Dart 还是设置页按钮，都不允许注册 HID

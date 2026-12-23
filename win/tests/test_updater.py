@@ -188,6 +188,115 @@ def test_install_update_single_exe_asset(tmp_path, monkeypatch):
     assert exe.read_bytes() == b"MZ"
 
 
+def test_download_resume_after_timeout(tmp_path, monkeypatch):
+    """一次读超时后应保留 .part 并用 Range 续传，而不是从头重下。"""
+    payload = b"ABCDEFGH" * 1024
+    calls = []
+
+    class _Resp:
+        def __init__(self, status, chunk, total):
+            self.status = status
+            self.headers = {"Content-Length": str(len(chunk))}
+            self._chunk = chunk
+            self._total = total
+            self._sent = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, amt):
+            if self.status == 206:
+                if not self._sent:
+                    self._sent = True
+                    return self._chunk
+                return b""
+            if not self._sent:
+                self._sent = True
+                return self._chunk[:4096]
+            raise TimeoutError("stalled")
+
+    def fake_urlopen(req, timeout=60.0):
+        calls.append((req.get_header("Range"), timeout))
+        if len(calls) == 1:
+            return _Resp(200, payload, len(payload))
+        assert req.get_header("Range") == "bytes=4096-"
+        return _Resp(206, payload[4096:], len(payload))
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake_urlopen)
+    dest = tmp_path / "update.zip"
+    out = updater.download_file("https://x/update.zip", dest, timeout=12.0)
+    assert out.read_bytes() == payload
+    assert len(calls) == 2
+    assert calls[0][1] == 12.0
+
+
+def test_one_click_update_end_to_end_over_http(tmp_path):
+    """完整链路：Release API → 资产选择 → HTTP 下载 → 安全解压 → 得到新 exe。"""
+    import http.server
+    import threading
+    import urllib.request
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("szVoxTap_v0.8.0/szVoxTap_v0.8.0.exe", b"MZ-NEW-VERSION")
+    payload = buf.getvalue()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/api/latest":
+                body = json.dumps({
+                    "tag_name": "v0.8.0",
+                    "html_url": "https://example.invalid/release",
+                    "assets": [{"name": "szvoxap-windows-v0.8.0.zip",
+                                "browser_download_url": "http://127.0.0.1:%d/asset.zip"
+                                                        % self.server.server_port,
+                                "size": len(payload)}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/asset.zip":
+                rng = self.headers.get("Range")
+                start = 0
+                if rng and rng.startswith("bytes="):
+                    start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                chunk = payload[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            self.send_error(404)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/api/latest" % srv.server_port) as r:
+            release = updater.parse_release(json.loads(r.read().decode("utf-8")))
+        assert updater.is_newer(release.tag_name, __version__)
+        asset = updater.select_windows_asset(release)
+        assert asset is not None and asset.name == "szvoxap-windows-v0.8.0.zip"
+        exe = updater.install_update(asset, tmp_path / "update")
+        assert exe.name == "szVoxTap_v0.8.0.exe"
+        assert exe.read_bytes() == b"MZ-NEW-VERSION"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2.0)
+
+
 def test_display_version_with_and_without_build_tag(monkeypatch):
     monkeypatch.delenv("VOX_BUILD_TAG", raising=False)
     assert not getattr(sys, "frozen", False)

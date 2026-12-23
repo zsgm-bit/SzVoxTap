@@ -26,6 +26,7 @@ from .pointer_buffer import PointerJitterBuffer
 from .keymap import get_keymap
 from .opus_dec import OpusDecoder, OpusError
 from .protocol import PacketType, StreamParser, pack
+from . import device_blocklist, discovery as discovery_mod
 from .tcp_server import TcpServer
 from .trackpad import normalize_mode, perform as perform_gesture
 from .voice_stream import UtteranceSegmenter, VoiceStreamConfig
@@ -258,6 +259,7 @@ class ServerRuntime:
         self.openmexia_voice = False
 
         self._server: Optional[TcpServer] = None
+        self._discovery: Optional[discovery_mod.DiscoveryService] = None
         self._stats = {"packets": 0, "audio_bytes": 0, "input": 0}
         self._asr: Optional[AsrSession] = None
         self._asr_lock: Optional[asyncio.Lock] = None
@@ -363,6 +365,10 @@ class ServerRuntime:
             "usb_state": self.usb_state,
             "usb_error": self.usb_error,
             "usb_devices": list(self.usb_devices),
+            # 局域网发现到的手机（参考 LocalSend 的 UDP 广播/多播）
+            "discovery_peers": (self._discovery.peers
+                                if self._discovery is not None else []),
+            "blocked_devices": device_blocklist.list_blocked(),
             # 每设备输入模式 / 链路质量 / 指针暂停摘要
             "input_sessions": {
                 did: sess.summary()
@@ -421,6 +427,12 @@ class ServerRuntime:
         state = ev.get("state")
         if state == "auth_rejected":
             self.log("拒绝未授权连接：%s" % ev.get("peer", "?"))
+        elif state == "device_blocked":
+            dev = ev.get("device") or {}
+            self.log("已拒绝禁用/拉黑设备：%s (%s)" %
+                     (dev.get("name") or dev.get("id") or "?",
+                      dev.get("peer") or "?"))
+            self._emit_status()
         elif state == "pin_rotated":
             self.pair_pin = str(ev.get("pin") or self.pair_pin)
             self.log("配对 PIN 已轮换：%s（浏览器配对需用新 PIN）"
@@ -432,6 +444,57 @@ class ServerRuntime:
                      % (dev.get("name") or dev.get("id") or "手机"))
             # 状态行要立刻带上「· UDP」，不用等下一次心跳
             self._emit_status()
+
+    # -------------------------------------------------- 局域网发现
+    def _discovery_messages(self) -> list[dict]:
+        """按每张本地网卡各生成一条宣告（host 与连接码里的 IP 一致）。"""
+        from .tcp_server import get_local_ips, make_connection_code
+
+        ips = get_local_ips() or [self._host or "127.0.0.1"]
+        name = discovery_mod.local_name()
+        out: list[dict] = []
+        for ip in ips:
+            code = make_connection_code(
+                ip, self.port, self.token, uport=self.udp_port)
+            out.append(discovery_mod.make_message(
+                "pc", "announce", name=name, host=ip,
+                port=self.port, code=code))
+        return out
+
+    def _on_discovery_peers(self, peers: list[dict]) -> None:
+        seen = {p["id"] for p in peers if p.get("kind") == "phone"}
+        fresh = seen - getattr(self, "_discovery_seen", set())
+        if fresh:
+            self._discovery_seen = seen
+            for p in peers:
+                if p.get("id") in fresh:
+                    self.log("局域网发现手机：%s (%s)" %
+                             (p.get("name") or "手机", p.get("host") or "?"))
+        else:
+            self._discovery_seen = seen
+        self._emit_status()
+
+    def rescan_discovery(self) -> None:
+        """手动刷新局域网设备列表。"""
+        if self._discovery is not None:
+            self._discovery.rescan()
+            self._emit_status()
+
+    def block_device(self, device_id: str, name: str = "",
+                     mode: str = "blocked", peer: str = "") -> None:
+        """禁用/拉黑设备：持久化并立即踢掉在线连接。"""
+        items = device_blocklist.block_device(device_id, name, mode, peer)
+        if self._server is not None:
+            self._server.kick_device(device_id)
+        self.log("已%s设备：%s" %
+                 ("禁用" if mode == "disabled" else "拉黑",
+                  name or device_id[:8]))
+        self._emit_status()
+
+    def unblock_device(self, device_id: str) -> None:
+        device_blocklist.unblock_device(device_id)
+        self.log("已恢复设备：%s" % device_id[:8])
+        self._emit_status()
 
     async def serve(self) -> None:
         """在当前事件循环里跑服务（CLI 用 await，GUI 用线程）。"""
@@ -486,6 +549,12 @@ class ServerRuntime:
             self.log("UDP 媒体通道不可用，全部走 TCP")
         self.log("配对页 PIN：%s（浏览器扫码时需输入，App 扫码无需）"
                  % self.pair_pin)
+        self._discovery_seen = set()
+        self._discovery = discovery_mod.DiscoveryService(
+            self._discovery_messages, on_peers=self._on_discovery_peers)
+        if self._discovery.start():
+            self.log("局域网发现已启动（UDP %d，参考 LocalSend 广播/多播）"
+                     % discovery_mod.DEFAULT_PORT)
         self._emit_status()
         self._ready.set()
 
@@ -515,6 +584,9 @@ class ServerRuntime:
                 except (asyncio.CancelledError, Exception):
                     pass
             await self._stop_channel_services()
+            if self._discovery is not None:
+                self._discovery.stop()
+                self._discovery = None
             await server.stop()
             self._emit_status()
             self._ready.set()

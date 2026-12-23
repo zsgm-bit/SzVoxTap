@@ -91,7 +91,7 @@ class TcpClient(
 
     /** 用户期望保持连接（连接码 / 自动重连置 true） */
     @Volatile private var wantConnected = false
-    @Volatile private var retryDelayMs = 1500L
+    @Volatile private var retryDelayMs = 600L
     @Volatile private var lastInfo: ConnectionInfo? = null
 
     fun isConnected(): Boolean = connected.get()
@@ -127,8 +127,27 @@ class TcpClient(
         val info = lastInfo ?: return
         if (!wantConnected || connected.get()) return
         Log.i(TAG, "TCP Client 立即补连 ${info.host}:${info.port}")
-        retryDelayMs = 1500L
+        retryDelayMs = 600L
         wake = true
+        ensureLoop()
+    }
+
+    /**
+     * 强制立即重连：关闭当前 socket 并唤醒唯一的重连循环（不等待退避）。
+     * 用于 200ms pong 超时、手动刷新重连、切换电脑等场景。
+     */
+    fun reconnect(reason: String = "") {
+        val wasConnected = connected.get()
+        wantConnected = true
+        gen.incrementAndGet()
+        closeCurrent()
+        retryDelayMs = 600L
+        wake = true
+        if (wasConnected) {
+            onEvent(mapOf(
+                "type" to "tcp", "state" to "disconnected",
+                "reason" to reason.ifEmpty { "重连中" }))
+        }
         ensureLoop()
     }
 
@@ -172,7 +191,7 @@ class TcpClient(
     private fun start(info: ConnectionInfo) {
         wantConnected = true
         lastInfo = info
-        retryDelayMs = 1500L
+        retryDelayMs = 600L
         wake = true
         ensureLoop()
     }
@@ -190,9 +209,10 @@ class TcpClient(
                 wake = false
                 val everConnected = connectOnce(info)
                 if (!wantConnected) break
-                if (everConnected) retryDelayMs = 1500L
-                val delay = if (everConnected) 600L else retryDelayMs
-                if (!everConnected) retryDelayMs = (retryDelayMs * 2).coerceAtMost(30_000L)
+                if (everConnected) retryDelayMs = 600L
+                // 信号弱时积极重连：连上过只等 250ms，未连上最多退避到 3s
+                val delay = if (everConnected) 250L else retryDelayMs
+                if (!everConnected) retryDelayMs = (retryDelayMs * 2).coerceAtMost(3_000L)
                 sleepUnlessWoken(delay)
             }
         } finally {
@@ -246,6 +266,7 @@ class TcpClient(
 
             // 握手：等电脑发 "OK"，再回传一行随机 token（P0-1）
             var authFailed = false
+            var blocked = false
             try {
                 s.soTimeout = 5000
                 val greeting = ByteArray(2)
@@ -281,8 +302,10 @@ class TcpClient(
                     val n = i.read(probe)
                     if (n > 0) {
                         rawIn.unread(probe, 0, n)
-                        if (String(probe, 0, n, Charsets.US_ASCII).startsWith("ERR")) {
+                        val err = String(probe, 0, n, Charsets.US_ASCII)
+                        if (err.startsWith("ERR")) {
                             authFailed = true
+                            blocked = err.startsWith("ERR blocked")
                         }
                     }
                 } catch (_: SocketTimeoutException) {
@@ -296,7 +319,9 @@ class TcpClient(
                 wantConnected = false
                 lastInfo = null
                 onEvent(mapOf("type" to "tcp", "state" to "error",
-                    "message" to "配对码校验失败，请重新扫描电脑上的二维码"))
+                    "message" to if (blocked)
+                        "电脑端已禁用或拉黑此设备，请联系电脑端管理员解除"
+                    else "配对码校验失败，请重新扫描电脑上的二维码"))
                 throw IllegalStateException("TCP token auth rejected")
             }
 
@@ -308,7 +333,7 @@ class TcpClient(
 
             connected.set(true)
             everConnected = true
-            retryDelayMs = 1500L
+            retryDelayMs = 600L
             Log.i(TAG, "TCP Client 已连接 ${info.host}:${info.port}")
             onEvent(mapOf(
                 "type" to "tcp", "state" to "connected",
@@ -405,6 +430,14 @@ class TcpClient(
     }
 
     private fun dispatch(cmd: String) {
+        if (cmd.startsWith("ERR blocked")) {
+            Log.w(TAG, "TCP Client 被电脑端禁用/拉黑: $cmd")
+            wantConnected = false
+            lastInfo = null
+            onEvent(mapOf("type" to "tcp", "state" to "error",
+                "message" to "电脑端已禁用或拉黑此设备，请联系电脑端管理员解除"))
+            return
+        }
         if (cmd.startsWith("ERR auth")) {
             Log.w(TAG, "TCP Client 鉴权被拒: $cmd")
             wantConnected = false

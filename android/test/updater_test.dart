@@ -1,7 +1,13 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:szvoxtap_app/services/updater.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('语义版本解析与比较：忽略 v 前缀与构建元数据', () {
     expect(parseSemver('v0.6.0'), [0, 6, 0]);
     expect(parseSemver('0.7'), [0, 7, 0]);
@@ -99,5 +105,106 @@ void main() {
       ],
     });
     expect(selectApkAsset(none), isNull);
+  });
+
+  test('一键更新完整链路：检查 Release → 下载 APK（含 Range 续传）', () async {
+    final tempDir = await Directory.systemTemp.createTemp('vox_updater_test');
+    final payload = List<int>.generate(8192, (i) => i % 251);
+    int rangeHits = 0;
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      if (req.uri.path == '/release') {
+        final body = jsonEncode({
+          'tag_name': 'v0.9.0',
+          'html_url': 'https://github.com/zsgm-bit/SzVoxTap/releases/tag/v0.9.0',
+          'assets': [
+            {
+              'name': 'szvoxap-android-release-v0.9.0.apk',
+              'browser_download_url':
+                  'http://127.0.0.1:${server.port}/app.apk',
+              'size': payload.length,
+            },
+          ],
+        });
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(body);
+        await req.response.close();
+        return;
+      }
+      if (req.uri.path == '/app.apk') {
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (range != null && range.startsWith('bytes=')) {
+          rangeHits++;
+          final start = int.parse(range.substring(6).split('-').first);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+              HttpHeaders.contentLengthHeader, payload.length - start);
+          req.response.add(payload.sublist(start));
+        } else {
+          req.response.headers.set(
+              HttpHeaders.contentLengthHeader, payload.length);
+          req.response.add(payload);
+        }
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    const channel = MethodChannel('szvoxtap/native');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'update.cacheDir') return tempDir.path;
+      return null;
+    });
+
+    // flutter_test 默认把 HttpClient 全部短路成 400，这里恢复真实本地回环请求
+    HttpOverrides.global = null;
+    final client = HttpClient();
+    try {
+      // 通过注入 client 用本地 Release 地址替换 GitHub，走同一套解析/选择逻辑
+      final release = AppRelease.fromJson({
+        'tag_name': 'v0.9.0',
+        'html_url': 'https://github.com/zsgm-bit/SzVoxTap/releases/tag/v0.9.0',
+        'assets': [
+          {
+            'name': 'szvoxap-android-release-v0.9.0.apk',
+            'browser_download_url': 'http://127.0.0.1:${server.port}/app.apk',
+            'size': payload.length,
+          },
+        ],
+      });
+      final asset = selectApkAsset(release);
+      expect(asset, isNotNull);
+      expect(isNewerVersion(release.tagName, '0.7.3'), isTrue);
+      final path = await UpdateService.instance.downloadApk(
+        release,
+        asset!,
+        client: client,
+        onProgress: (got, total) => expect(got, lessThanOrEqualTo(total)),
+      );
+      expect(File(path).readAsBytesSync(), payload);
+      expect(rangeHits, 0);
+
+      // 预置一个 .part 断点文件：应走 Range 续传并得到完整文件
+      final part = File('$path.part');
+      part.writeAsBytesSync(payload.sublist(0, 2048));
+      final resumed = await UpdateService.instance.downloadApk(
+        release,
+        asset,
+        client: client,
+      );
+      expect(resumed, path);
+      expect(rangeHits, 1);
+      expect(File(resumed).readAsBytesSync(), payload);
+    } finally {
+      client.close(force: true);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      await server.close(force: true);
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    }
   });
 }

@@ -13,6 +13,7 @@ import '../services/debug_log.dart';
 import '../services/haptic_service.dart';
 import '../services/hid_service.dart';
 import '../services/input_mode.dart';
+import '../services/lan_discovery.dart';
 import '../services/native_bridge.dart';
 import '../services/screen_mode.dart';
 import '../services/transport_service.dart';
@@ -68,7 +69,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final code = await Navigator.of(context)
         .push<String>(MaterialPageRoute(builder: (_) => const QrScanPage()));
     if (code == null || !mounted) return;
-    final ok = await _transport.connectAndWait(code);
+    final ok = await _transport.connectAndWait(code, force: true);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -253,6 +254,7 @@ class ConnectionSettingsPage extends StatefulWidget {
 
 class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
   final _transport = TransportService.instance;
+  final _discovery = LanDiscoveryService.instance;
   final _portController = TextEditingController();
   final _codeController = TextEditingController();
 
@@ -263,6 +265,7 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
   void initState() {
     super.initState();
     _transport.addListener(_onChanged);
+    _discovery.addListener(_onChanged);
     _portController.text = _transport.tcpPort.toString();
     _codeController.text = '';
   }
@@ -274,9 +277,37 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
   @override
   void dispose() {
     _transport.removeListener(_onChanged);
+    _discovery.removeListener(_onChanged);
     _portController.dispose();
     _codeController.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshReconnect() async {
+    await _discovery.rescan();
+    await _transport.manualRefreshReconnect();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('已刷新局域网设备并立即重连'),
+        backgroundColor: Color(0xFF00B578),
+      ),
+    );
+  }
+
+  /// 从局域网发现列表里选择一台电脑连接
+  Future<void> _connectHost(DiscoveredHost host) async {
+    final ok = await _transport.connectAndWait(host.code, force: true);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok
+            ? '已连接 ${host.name}（${host.address}）'
+            : '连接 ${host.name} 失败，可能被电脑端禁用或网络不可达'),
+        backgroundColor: ok ? const Color(0xFF00B578) : const Color(0xFFE85D5D),
+      ),
+    );
   }
 
   Future<void> _disconnect() async {
@@ -311,7 +342,7 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
           .showSnackBar(const SnackBar(content: Text('先粘贴或扫描连接码')));
       return false;
     }
-    final ok = await _transport.connectAndWait(code);
+    final ok = await _transport.connectAndWait(code, force: true);
     if (!mounted) return ok;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
@@ -410,7 +441,15 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                           ),
                         ),
                       ),
-                      if (connected)
+                      SizedBox(
+                        height: 32,
+                        child: OutlinedButton(
+                          onPressed: _refreshReconnect,
+                          child: const Text('刷新重连'),
+                        ),
+                      ),
+                      if (connected) ...[
+                        const SizedBox(width: 6),
                         SizedBox(
                           height: 32,
                           child: OutlinedButton(
@@ -418,6 +457,7 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                             child: const Text('断开'),
                           ),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -470,6 +510,60 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
                       ),
                     ],
                   ),
+                ],
+              );
+            },
+          ),
+        ),
+        const _SectionTitle('局域网设备', icon: Icons.wifi_find_rounded),
+        _Card(
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_discovery, _transport]),
+            builder: (context, _) {
+              final hosts = _discovery.hosts;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '自动发现同一局域网内的电脑（参考 LocalSend）',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF7A8290),
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        height: 30,
+                        child: OutlinedButton.icon(
+                          onPressed: () => _discovery.rescan(),
+                          icon: const Icon(Icons.refresh_rounded, size: 14),
+                          label: const Text('扫描'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (hosts.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Text(
+                        '暂未发现电脑：请确认电脑端已启动并处于同一 Wi-Fi；也可使用扫码连接。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF7A8290),
+                          height: 1.4,
+                        ),
+                      ),
+                    )
+                  else ...[
+                    const SizedBox(height: 8),
+                    for (final host in hosts) ...[
+                      _discoveredHostTile(host),
+                      const SizedBox(height: 6),
+                    ],
+                  ],
                 ],
               );
             },
@@ -546,6 +640,70 @@ class _ConnectionSettingsPageState extends State<ConnectionSettingsPage> {
           ),
         ),
       ],
+    );
+  }
+
+  /// 局域网发现到的单台电脑：点击即连接/切换目标
+  Widget _discoveredHostTile(DiscoveredHost host) {
+    final active = _transport.tcpConnected &&
+        (_transport.tcpAddress == host.address ||
+            _transport.tcpAddress == host.host);
+    final accent = active
+        ? const Color(0xFF00B578)
+        : const Color(0xFF2D6BFF);
+    return InkWell(
+      onTap: host.canConnect ? () => _connectHost(host) : null,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0D0F13),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? accent : const Color(0xFF23272F),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.computer_rounded, size: 18, color: accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    host.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFD5DBE5),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    host.address,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF7A8290),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              active ? '已连接' : '连接',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: accent,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

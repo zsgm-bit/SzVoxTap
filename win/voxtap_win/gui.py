@@ -2607,8 +2607,149 @@ class MainWindow(QWidget):
         gap1.setFixedHeight(12)
         lay.addWidget(gap1)
         lay.addWidget(self._connection_panel())
+        gap2 = QWidget()
+        gap2.setFixedHeight(12)
+        lay.addWidget(gap2)
+        lay.addWidget(self._device_security_panel())
         lay.addStretch(1)
         return self._scroll(content)
+
+    def _device_security_panel(self) -> QWidget:
+        """设备管理与局域网发现：在线/已发现设备可禁用或拉黑，黑名单一键恢复。"""
+        card = QFrame()
+        card.setObjectName("qcard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("设备管理与局域网发现")
+        title.setObjectName("qcardTitle")
+        head.addWidget(title, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        btn_scan = self._btn("重新扫描", "btnSm")
+        btn_scan.setToolTip("立即广播并探测同一局域网内的手机和电脑")
+        btn_scan.clicked.connect(self._rescan_discovery)
+        head.addWidget(btn_scan, 0, Qt.AlignVCenter)
+        lay.addLayout(head)
+        self.device_security_box = QVBoxLayout()
+        self.device_security_box.setContentsMargins(0, 0, 0, 0)
+        self.device_security_box.setSpacing(6)
+        lay.addLayout(self.device_security_box)
+        self._device_security_sig = None
+        return card
+
+    def _rescan_discovery(self) -> None:
+        rt = getattr(self, "runtime", None)
+        if rt is not None:
+            rt.rescan_discovery()
+            self._append_log("已重新扫描局域网设备")
+
+    def _block_device(self, device_id: str, name: str, mode: str) -> None:
+        rt = getattr(self, "runtime", None)
+        if rt is None or not device_id:
+            return
+        # 黑名单是全局策略，即使服务未启动也应可写：临时构造路径直接落盘
+        try:
+            from . import device_blocklist
+            items = device_blocklist.block_device(device_id, name, mode)
+            if rt._server is not None:
+                rt._server.kick_device(device_id)
+            rt._emit_status()
+            self._append_log("已%s设备：%s（%s）" %
+                             ("禁用" if mode == "disabled" else "拉黑",
+                              name or device_id[:8], len(items)))
+        except Exception as exc:
+            self._append_log("设备策略保存失败：%s" % exc)
+
+    def _unblock_device(self, device_id: str) -> None:
+        rt = getattr(self, "runtime", None)
+        if rt is None or not device_id:
+            return
+        from . import device_blocklist
+        device_blocklist.unblock_device(device_id)
+        rt._emit_status()
+        self._append_log("已恢复设备：%s" % device_id[:8])
+
+    def _sync_device_security(self, snap: dict) -> None:
+        """按快照刷新设备策略列表（内容不变时不重建，避免按钮闪烁）。"""
+        box = getattr(self, "device_security_box", None)
+        if box is None:
+            return
+        connected = snap.get("devices") or []
+        discovered = snap.get("discovery_peers") or []
+        blocked = snap.get("blocked_devices") or []
+        blocked_ids = {str(b.get("id") or "") for b in blocked}
+        sig = (
+            tuple((d.get("id"), d.get("name")) for d in connected),
+            tuple((d.get("id"), d.get("name"), d.get("host"))
+                  for d in discovered if d.get("kind") == "phone"),
+            tuple((b.get("id"), b.get("mode"), b.get("name")) for b in blocked),
+        )
+        if sig == self._device_security_sig:
+            return
+        self._device_security_sig = sig
+        while box.count():
+            item = box.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+            elif item.layout() is not None:
+                lay = item.layout()
+                while lay.count():
+                    lw = lay.takeAt(0).widget()
+                    if lw is not None:
+                        lw.deleteLater()
+
+        def add_row(text: str, actions: list[tuple[str, object]]) -> None:
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(6)
+            lbl = QLabel(text)
+            lbl.setObjectName("note")
+            rl.addWidget(lbl, 1, Qt.AlignVCenter)
+            for label, cb in actions:
+                b = self._btn(label, "btnSm")
+                b.clicked.connect(cb)
+                rl.addWidget(b, 0, Qt.AlignVCenter)
+            box.addWidget(row)
+
+        seen: set[str] = set()
+        for d in connected:
+            did = str(d.get("id") or "")
+            name = str(d.get("name") or did[:8])
+            seen.add(did)
+            if did in blocked_ids:
+                continue
+            add_row("已接入 · %s" % name, [
+                ("禁用", lambda _d=did, _n=name: self._block_device(_d, _n, "disabled")),
+                ("拉黑", lambda _d=did, _n=name: self._block_device(_d, _n, "blocked")),
+            ])
+        for d in discovered:
+            if d.get("kind") != "phone":
+                continue
+            did = str(d.get("id") or "")
+            if not did or did in seen or did in blocked_ids:
+                continue
+            seen.add(did)
+            name = str(d.get("name") or did[:8])
+            host = str(d.get("host") or "")
+            add_row("已发现 · %s%s" % (name, ("（%s）" % host) if host else ""), [
+                ("禁用", lambda _d=did, _n=name: self._block_device(_d, _n, "disabled")),
+                ("拉黑", lambda _d=did, _n=name: self._block_device(_d, _n, "blocked")),
+            ])
+        for b in blocked:
+            did = str(b.get("id") or "")
+            name = str(b.get("name") or did[:8])
+            mode = "已禁用" if b.get("mode") == "disabled" else "已拉黑"
+            add_row("%s · %s" % (mode, name), [
+                ("恢复", lambda _d=did: self._unblock_device(_d)),
+            ])
+        if not box.count():
+            hint = QLabel("同一局域网内的手机会自动出现在这里；可对单台设备禁用或拉黑。")
+            hint.setObjectName("note")
+            box.addWidget(hint)
 
     def _banner(self) -> QWidget:
         """设备横幅：白底卡片 + 左侧手机实机图 + 绿色状态胶囊。
@@ -6263,6 +6404,7 @@ class MainWindow(QWidget):
         self._set_connected(connected)
         self._sync_devices(snap.get("devices") or [],
                            snap.get("input_sessions") or {})
+        self._sync_device_security(snap)
         self._apply_pipeline(snap.get("voice_pipeline") or {})
         self._refresh_channel_view()
 

@@ -26,6 +26,7 @@ import socket
 from dataclasses import dataclass
 from typing import Optional
 
+from . import device_blocklist
 from .protocol import (
     SESSION_SIZE, StreamParser, UDP_SAFE_PAYLOAD, pack, pack_udp, parse_udp,
     udp_split,
@@ -506,6 +507,14 @@ class TcpServer:
         device_id = (parts[1].strip()[:64] if len(parts) > 1 else "") \
             or "peer:%s" % (peer,)
         name = (parts[2].strip()[:32] if len(parts) > 2 else "") or "手机"
+        # 禁用 / 拉黑名单：token 正确也要拒绝，手机端据此停止重试并明确提示
+        if device_blocklist.is_blocked(device_id, name=name, peer=str(peer)):
+            LOG.warning("拒绝已禁用/拉黑设备: %s (%s)", name, peer)
+            self._on_event({"type": "tcp", "state": "device_blocked",
+                            "device": {"id": device_id, "name": name,
+                                       "peer": str(peer)}})
+            self._reject(writer, b"ERR blocked\n")
+            return
         # 鉴权行第 4 段是能力标记（逗号分隔）。老版本 App 不带这一段，
         # 就完全不发 UDP 会话号——否则它会把这行 JSON 当成业务数据误读。
         caps = (parts[3].strip()[:64] if len(parts) > 3 else "")
@@ -563,6 +572,10 @@ class TcpServer:
             return
         session, pkt = parsed
         client = self._find_client_by_session(session)
+        if client is not None and device_blocklist.is_blocked(
+                client.device_id, name=client.name, peer=client.peer):
+            self.udp_dropped += 1
+            return
         if client is None:
             # 会话号不认识：可能是刚断开那台还在发，也可能是别人瞎打
             self.udp_dropped += 1
@@ -661,9 +674,10 @@ class TcpServer:
         return sent
 
     @staticmethod
-    def _reject(writer: asyncio.StreamWriter) -> None:
+    def _reject(writer: asyncio.StreamWriter,
+                line: bytes = b"ERR auth\n") -> None:
         try:
-            writer.write(b"ERR auth\n")
+            writer.write(line)
         except Exception:
             pass
         try:
@@ -752,6 +766,10 @@ class TcpServer:
         reader, writer = client.reader, client.writer
         try:
             while self._is_current(client):
+                if device_blocklist.is_blocked(
+                        client.device_id, name=client.name, peer=client.peer):
+                    LOG.info("设备已被禁用/拉黑，断开: %s", client.label)
+                    return
                 data = await reader.read(4096)
                 if not data:
                     if self._is_current(client):
@@ -815,6 +833,17 @@ class TcpServer:
             except Exception:
                 pass
         return ok
+
+    def kick_device(self, device_id: str) -> bool:
+        """立即断开指定设备（禁用/拉黑在线设备时调用）。"""
+        c = self._clients.get(device_id)
+        if c is None:
+            return False
+        try:
+            c.writer.close()
+        except Exception:
+            pass
+        return True
 
     async def stop(self):
         if self._pin_task is not None:

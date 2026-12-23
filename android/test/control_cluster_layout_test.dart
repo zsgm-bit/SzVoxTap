@@ -3,13 +3,17 @@ import 'package:material_ui/material_ui.dart';
 import 'package:szvoxtap_app/widgets/control_cluster.dart';
 
 void main() {
-  Future<void> pumpAt(WidgetTester tester, {required double height}) async {
+  Future<void> pumpAt(
+    WidgetTester tester, {
+    required double height,
+    double width = 364,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Center(
             child: SizedBox(
-              width: 364,
+              width: width,
               height: height,
               child: const ControlCluster(),
             ),
@@ -25,10 +29,10 @@ void main() {
       .first;
 
   testWidgets('键盘区高度变化时左右键保持基准大小，不随高度变大；高度不足时等比缩小且不溢出', (tester) async {
-    const baseDpad = 364 * 0.55; // 200.2
-    const baseSideW = (364 - baseDpad - 16) / 2; // 73.9
-    const baseKeyH = (baseDpad - 24) / 4; // 44.05
-    const baseColH = baseKeyH * 4 + 24;
+    const baseDpad = 364 * 0.56; // 203.84
+    const baseSideW = (364 - baseDpad - 12) / 2; // 74.08
+    const baseKeyH = (baseDpad - 18) / 4; // 46.46
+    const baseColH = baseKeyH * 4 + 18;
 
     // 高度充足（触控板缩小）：圆盘与侧键都保持基准尺寸，不放大
     await pumpAt(tester, height: 380);
@@ -62,5 +66,26 @@ void main() {
     expect(tester.takeException(), isNull);
     await pumpAt(tester, height: 0);
     expect(tester.takeException(), isNull);
+
+    // 超宽屏（如平板 800 宽）：键盘区限宽 552 居中，圆盘封顶 300，
+    // 侧键与圆盘等高不再被 Row 拉开
+    await pumpAt(tester, height: 420, width: 800);
+    expect(tester.takeException(), isNull);
+    final wideDpad = tester.getSize(find.byType(MacDpad));
+    final wideHome = tester.getSize(homeKey());
+    expect(wideDpad.width, closeTo(300, 0.1));
+    expect(wideHome.height, closeTo((300 - 18) / 4, 0.1));
+    expect(wideHome.width, closeTo(120, 0.1));
+    final wideDpadRect = tester.getRect(find.byType(MacDpad));
+    expect(wideDpadRect.center.dx, closeTo(400, 0.5));
+    final wideHomeRect = tester.getRect(homeKey());
+    expect(wideHomeRect.left, closeTo((800 - 552) / 2, 0.5));
+    expect(wideHomeRect.top, closeTo(wideDpadRect.top, 0.5));
+    final tabRect = tester.getRect(
+      find
+          .ancestor(of: find.text('Tab'), matching: find.byType(Container))
+          .first,
+    );
+    expect(tabRect.bottom, closeTo(wideDpadRect.bottom, 0.5));
   });
 }

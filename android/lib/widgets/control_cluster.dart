@@ -14,8 +14,8 @@ import 'smart_key.dart';
 ///
 /// - Fn 是一个开关：点亮后方向键变成多媒体键（音量± / 上一首 / 下一首）
 /// - 所有键都走 [SmartKey]，支持单击 / 长按 / 双击（双击需电脑端配置）
-/// - 尺寸按可用宽度自适应：圆盘尽量吃满剩余宽度（相对旧版 168 约放大一倍），
-///   左右侧键列与圆盘等高，按键高度/字号/图标同步放大
+/// - 尺寸按可用宽度自适应：圆盘占可用宽度 56%，左右侧键列与圆盘等高，
+///   按键高度/字号/图标同步放大；配合页面左右 6 的窄留白整体更饱满
 class ControlCluster extends StatefulWidget {
   const ControlCluster({super.key});
 
@@ -47,15 +47,26 @@ class _ControlClusterState extends State<ControlCluster> {
           builder: (context, constraints) {
             final w = constraints.maxWidth;
             final h = constraints.maxHeight;
-            const gap = 8.0;
+            // 列间距从 8 收紧到 6，把宽度让给方向盘与侧键
+            const gap = 6.0;
 
-            // 按键尺寸只按屏幕宽度取基准值（与旧版一致），不随键盘区高度放大：
-            // 左右侧键拉高/拉宽既难看也没有意义。键盘区高度不足时（如输入框
-            // 多行撑高、触控板拖到上限）才按比例整体缩小，保证不溢出。
+            // 超宽屏（平板/折叠屏）限宽：圆盘上限 300 + 两侧侧键上限 120 +
+            // 两道列间距 6 = 552，再宽就居中留白，避免圆盘与侧键被 Row 拉开大缝。
+            const maxClusterWidth = 552.0;
+            final cw = w > maxClusterWidth ? maxClusterWidth : w;
+
+            // 按键尺寸只按屏幕宽度取基准值，不随键盘区高度放大（左右侧键
+            // 拉高/拉宽既难看也没有意义）。键盘区高度不足时（如输入框多行
+            // 撑高、触控板拖到上限）才按比例整体缩小，保证不溢出。
             if (h.isFinite && h < 48) return const SizedBox.shrink();
-            final baseDpad = (w * 0.55).clamp(180.0, 300.0);
-            final baseSideW = ((w - baseDpad - gap * 2) / 2).clamp(64.0, 120.0);
-            final baseKeyH = ((baseDpad - gap * 3) / 4).clamp(36.0, 52.0);
+            final baseDpad = (cw * 0.56).clamp(180.0, 300.0);
+            final baseSideW = ((cw - baseDpad - gap * 2) / 2).clamp(
+              64.0,
+              120.0,
+            );
+            // 上限 72 覆盖圆盘最大 300 时的（300-18)/4 = 70.5，保证侧键列
+            // 与圆盘始终等高对齐（原来上限 52 会在宽屏上让侧键列比圆盘矮）。
+            final baseKeyH = ((baseDpad - gap * 3) / 4).clamp(36.0, 72.0);
             final baseColH = baseKeyH * 4 + gap * 3;
             final scale = h.isFinite && h < baseColH ? h / baseColH : 1.0;
             final dpad = baseDpad * scale;
@@ -72,7 +83,7 @@ class _ControlClusterState extends State<ControlCluster> {
               ),
             );
 
-            return Row(
+            final row = Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -135,6 +146,12 @@ class _ControlClusterState extends State<ControlCluster> {
                 ]),
               ],
             );
+            if (w > maxClusterWidth) {
+              return Center(
+                child: SizedBox(width: cw, child: row),
+              );
+            }
+            return row;
           },
         );
       },

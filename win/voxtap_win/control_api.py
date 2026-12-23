@@ -256,6 +256,38 @@ class ControlServer:
         if path == "/api/control" and method == "POST":
             return self._control(json.loads(body or b"{}"))
 
+        if path == "/api/devices" and method in ("GET", "POST"):
+            if method == "POST" and self.runtime:
+                data = json.loads(body or b"{}")
+                action = str(data.get("action") or "").strip().lower()
+                did = str(data.get("id") or "").strip()
+                if action in ("block", "disable") and did:
+                    self.runtime.block_device(
+                        did, name=str(data.get("name") or ""),
+                        mode="disabled" if action == "disable" else "blocked",
+                        peer=str(data.get("peer") or ""))
+                elif action == "unblock" and did:
+                    self.runtime.unblock_device(did)
+            from .device_blocklist import list_blocked
+            return 200, "application/json", _json_bytes({
+                "ok": True,
+                "connected": (self.runtime._server.devices
+                              if self.runtime and self.runtime._server else []),
+                "discovered": (self.runtime._discovery.peers
+                               if self.runtime and self.runtime._discovery else []),
+                "blocked": list_blocked(),
+            })
+
+        if path == "/api/discovery" and method in ("GET", "POST"):
+            if method == "POST":
+                data = json.loads(body or b"{}")
+                if (data.get("action") or "scan") == "scan" and self.runtime:
+                    self.runtime.rescan_discovery()
+            peers = (self.runtime._discovery.peers
+                     if self.runtime and self.runtime._discovery else [])
+            return 200, "application/json", _json_bytes({
+                "ok": True, "peers": peers})
+
         if path in ("/api/keys", "/api/touchpad", "/api/airmouse"):
             return self._config_route(path, method, body)
 

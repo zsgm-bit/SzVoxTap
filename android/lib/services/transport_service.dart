@@ -23,8 +23,9 @@ class TransportService extends ChangeNotifier {
     _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
       unawaited(_pollStatus());
     });
-    // 端到端时延测量：每 2s 发一次 ping，电脑端原样回 pong。
-    _pingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    // 端到端时延测量：每 600ms 发一次 ping，电脑端原样回 pong。
+    // 200ms 内没回 pong 即视为断连并立即提醒/强制重连（现场弱网要求）。
+    _pingTimer = Timer.periodic(const Duration(milliseconds: 600), (_) {
       if (_tcpListening) unawaited(_ping());
     });
     InputModeController.instance.addListener(_onInputModeChanged);
@@ -53,8 +54,14 @@ class TransportService extends ChangeNotifier {
   Timer? _pingTimer;
   int? _latencyMs;
 
-  /// 弱网判定：ping 超时算丢包，pong 回来记 RTT。
-  static const pingTimeoutMs = 3000;
+  /// 最近一次「意外断开」的原因与事件序号（UI 据此立刻弹提醒）。
+  String? _disconnectReason;
+  int _disconnectEventSeq = 0;
+  String? get disconnectReason => _disconnectReason;
+  int get disconnectEventSeq => _disconnectEventSeq;
+
+  /// 弱网判定：200ms 内无 pong 即视为断连（现场要求「超过 200+ms 即视为断连」）。
+  static const pingTimeoutMs = 200;
   final LinkQualityTracker _linkTracker = LinkQualityTracker();
   LinkQuality _quality = LinkQuality.good;
   int? _pingSentAt;
@@ -168,7 +175,7 @@ class TransportService extends ChangeNotifier {
           _tcpMode = null;
           _latencyMs = null;
           CursorLink.instance.reset();
-          _onLinkLost();
+          _onLinkLost(reason: '与电脑的连接已断开');
         }
         _tcpError = null;
         _scheduleKeepAlive(connected);
@@ -215,6 +222,37 @@ class TransportService extends ChangeNotifier {
     _pingTimeout = null;
     _linkTracker.noteLoss();
     _refreshQuality();
+    // 超过 200ms 没收到 pong：立刻按断连处理并强制重连，不等 TCP 慢慢超时。
+    if (_tcpListening) unawaited(_forceReconnect('响应超时（>200ms）'));
+  }
+
+  /// 立即让原生层关闭当前 socket 并快速补连（不等待默认退避）。
+  Future<void> _forceReconnect(String reason) async {
+    try {
+      await NativeBridge.instance.invoke<void>('tcp.reconnect', {
+        'reason': reason,
+      });
+    } catch (_) {}
+  }
+
+  /// 手动「刷新重连」：刷新局域网发现 + 立即重连/切换目标。
+  ///
+  /// 无论当前是否连着都重新建立一次连接，确认链路真实可用；
+  /// 原生 reconnect 会关闭旧 socket 并唤醒快速重连循环。
+  Future<void> manualRefreshReconnect({String? code}) async {
+    if (bluetoothMode) await select(Transport.tcp);
+    if (code != null && code.isNotEmpty) {
+      final started = await NativeBridge.instance.invoke<bool>(
+        'tcp.connectCode', {'code': code},
+      );
+      if (started != true) return;
+      await _forceReconnect('手动切换设备');
+      return;
+    }
+    await refreshStatus();
+    await _forceReconnect('手动刷新重连');
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (!_tcpListening) await autoReconnect();
   }
 
   /// 链路状态迁移的触觉反馈：只覆盖三个瞬间，程度变化不追加震动。
@@ -304,8 +342,12 @@ class TransportService extends ChangeNotifier {
   ///
   /// 用户要求「重连后飞鼠保持关闭、要手动开」——如果只靠界面置灰而
   /// `AirMouse.active` 还是 true，重连瞬间就会朝电脑发陀螺仪位移。
-  void _onLinkLost() {
+  void _onLinkLost({String? reason, bool manual = false}) {
     _latencyMs = null;
+    if (!manual) {
+      _disconnectReason = reason ?? '与电脑的连接已断开';
+      _disconnectEventSeq++;
+    }
     _pingSentAt = null;
     _pingTimeout?.cancel();
     _pingTimeout = null;
@@ -385,7 +427,7 @@ class TransportService extends ChangeNotifier {
     _tcpAddress = null;
     _tcpMode = null;
     _tcpError = null;
-    _onLinkLost();
+    _onLinkLost(manual: true);
     notifyListeners();
     await HidService.instance.refreshChannel();
   }
@@ -395,12 +437,19 @@ class TransportService extends ChangeNotifier {
   Future<bool> connectAndWait(
     String code, {
     Duration timeout = const Duration(seconds: 10),
+    bool force = false,
   }) async {
     // 扫码/连接码走 TCP：若当前在蓝牙模式，先退出蓝牙模式并停止 BLE/HID。
     if (bluetoothMode) {
       await select(Transport.tcp);
     }
-    if (_tcpListening) return true;
+    if (_tcpListening && !force) return true;
+    if (_tcpListening) {
+      // 切换电脑：先断开旧目标，避免事件尚未到达时误判「已连上」
+      await _forceReconnect('切换设备');
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      _tcpListening = false;
+    }
 
     _tcpError = null;
     final started = await NativeBridge.instance.invoke<bool>(
@@ -619,7 +668,7 @@ class TransportService extends ChangeNotifier {
       }
       _scheduleKeepAlive(false);
       CursorLink.instance.reset();
-      _onLinkLost();
+      _onLinkLost(reason: evt['reason']?.toString() ?? '与电脑的连接已断开');
       notifyListeners();
     }
     // TCP 链路变化会影响输入通道（蓝牙 HID / IP 直连 / USB 网络）

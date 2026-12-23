@@ -12,6 +12,7 @@ import '../services/ble_service.dart';
 import '../services/cursor_link.dart';
 import '../services/hid_service.dart';
 import '../services/input_mode.dart';
+import '../services/lan_discovery.dart';
 import '../services/link_quality.dart';
 import '../services/screen_mode.dart';
 import '../widgets/chat_input_bar.dart';
@@ -32,6 +33,7 @@ class PadPage extends StatefulWidget {
 class _PadPageState extends State<PadPage> {
   /// 触控板所占弹性比例（拖动分割线可调）
   int _topFlex = 120;
+  int _lastDisconnectSeq = 0;
 
   @override
   void initState() {
@@ -39,7 +41,41 @@ class _PadPageState extends State<PadPage> {
     // 默认 WIN 竖屏布局；用户手动选择 MAC 后进入整屏横屏触控板。
     ScreenMode.attach();
     ScreenMode.setPadVisible(true);
+    _lastDisconnectSeq = TransportService.instance.disconnectEventSeq;
+    TransportService.instance.addListener(_onTransportChanged);
     _bootstrap();
+  }
+
+  void _onTransportChanged() {
+    final tcp = TransportService.instance;
+    final seq = tcp.disconnectEventSeq;
+    if (seq == _lastDisconnectSeq) return;
+    _lastDisconnectSeq = seq;
+    if (!mounted) return;
+    final msg = '${tcp.disconnectReason ?? '与电脑连接已断开'}，正在重连…';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: const Color(0xFFE85D5D),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+  }
+
+  /// 手动刷新重连：刷新局域网发现 + 立即重建 TCP 连接。
+  Future<void> _manualRefresh() async {
+    unawaited(LanDiscoveryService.instance.rescan());
+    await TransportService.instance.manualRefreshReconnect();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('已刷新并重连'),
+        backgroundColor: Color(0xFF00B578),
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   Future<void> _bootstrap() async {
@@ -50,6 +86,7 @@ class _PadPageState extends State<PadPage> {
 
   @override
   void dispose() {
+    TransportService.instance.removeListener(_onTransportChanged);
     ScreenMode.setPadVisible(false);
     super.dispose();
   }
@@ -84,6 +121,11 @@ class _PadPageState extends State<PadPage> {
           // 飞鼠开关（MAC 模式禁用飞鼠，不显示入口）
           if (InputModeController.airMouseAllowed) const _AirMouseToggle(),
           IconButton(
+            tooltip: '刷新重连',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _manualRefresh,
+          ),
+          IconButton(
             tooltip: '设置',
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => Navigator.of(context)
@@ -93,7 +135,8 @@ class _PadPageState extends State<PadPage> {
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+          // 左右留白 6（原 14）：把宽度让给按键区，整体放大约 6%~10%
+          padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
           child: Column(
             children: [
               // 触控板（高度可用下方拖动手柄调节）
@@ -115,13 +158,13 @@ class _PadPageState extends State<PadPage> {
                 }),
               ),
               const SizedBox(height: 9),
-              // 按键区与输入栏的间距固定 30
+              // 按键区与输入栏的间距固定 20
               const ControlCluster(),
-              const SizedBox(height: 30),
+              const SizedBox(height: 20),
               const ChatInputBar(),
-              // 输入栏与底栏间距 25；底栏下方到屏幕底部固定 20。
+              // 输入栏与底栏间距 15；底栏下方到屏幕底部固定 15。
               // 底栏：未连接胶囊 | HID | 音频流信息；其下放飞鼠卡边 / 回中提示。
-              const SizedBox(height: 25),
+              const SizedBox(height: 15),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -133,7 +176,7 @@ class _PadPageState extends State<PadPage> {
                 ],
               ),
               const _BottomHintBar(showNetwork: false),
-              const SizedBox(height: 20),
+              const SizedBox(height: 15),
               if (settings.debugMode && AppConfig.showDebug) ...[
                 const SizedBox(height: 6),
                 const DebugHud(),
@@ -181,7 +224,12 @@ class _MacFullPadState extends State<_MacFullPad> {
 
   @override
   Widget build(BuildContext context) {
-    final pad = MediaQuery.of(context).padding;
+    final mq = MediaQuery.of(context);
+    final pad = mq.padding;
+    // MAC 全屏是横屏布局：以手机横屏短边 392.7dp 为基准 1.0，侧键与弹层
+    // 按屏幕短边等比缩放（小屏收窄、平板放大），避免固定像素在别的设备上
+    // 显得过小或过大——与 WIN 键盘按宽度取比例的自适应保持一致。
+    final scale = (mq.size.shortestSide / 392.7).clamp(0.82, 1.8).toDouble();
     return Scaffold(
       backgroundColor: const Color(0xFF0D0F13),
       body: AnimatedBuilder(
@@ -210,15 +258,25 @@ class _MacFullPadState extends State<_MacFullPad> {
                 bottom: pad.bottom + 8,
                 child: Center(
                   child: _MacKeyColumn(
+                    scale: scale,
                     children: [
-                      const _MacPadKey(label: '主页', macroId: 'explorer'),
-                      const _MacPadKey(label: '桌面', macroId: 'show_desktop'),
+                      _MacPadKey(
+                        label: '主页',
+                        macroId: 'explorer',
+                        scale: scale,
+                      ),
+                      _MacPadKey(
+                        label: '桌面',
+                        macroId: 'show_desktop',
+                        scale: scale,
+                      ),
                       _MacPadKey(
                         label: 'Fn',
                         active: _panel == _MacPanel.fn,
                         onTap: () => _togglePanel(_MacPanel.fn),
+                        scale: scale,
                       ),
-                      const _MacPadKey(label: '空格', macroId: 'space'),
+                      _MacPadKey(label: '空格', macroId: 'space', scale: scale),
                     ],
                   ),
                 ),
@@ -230,18 +288,21 @@ class _MacFullPadState extends State<_MacFullPad> {
                 bottom: pad.bottom + 8,
                 child: Center(
                   child: _MacKeyColumn(
+                    scale: scale,
                     children: [
-                      const _MacPadKey(label: 'Esc', macroId: 'esc'),
-                      const _MacPadKey(
+                      _MacPadKey(label: 'Esc', macroId: 'esc', scale: scale),
+                      _MacPadKey(
                         label: 'Backspace',
                         macroId: 'backspace',
+                        scale: scale,
                       ),
                       _MacPadKey(
                         label: '多功能键',
                         active: _panel != _MacPanel.none,
                         onTap: () => _togglePanel(_MacPanel.nav),
+                        scale: scale,
                       ),
-                      const _MacPadKey(label: 'Tab', macroId: 'tab'),
+                      _MacPadKey(label: 'Tab', macroId: 'tab', scale: scale),
                     ],
                   ),
                 ),
@@ -249,7 +310,8 @@ class _MacFullPadState extends State<_MacFullPad> {
               // 弹出面板：右侧浮层（多功能方向键 / Fn 自定义键 + 多媒体层）
               if (_panel != _MacPanel.none)
                 Positioned(
-                  right: pad.right + 96,
+                  // 侧键列宽 76*scale + 20*scale 间隙，避免放大后弹层压到侧键
+                  right: pad.right + 96 * scale,
                   top: pad.top + 8,
                   bottom: pad.bottom + 8,
                   child: Center(
@@ -258,6 +320,7 @@ class _MacFullPadState extends State<_MacFullPad> {
                       labels: settings.keyLabels,
                       fnKeys: settings.macFnKeys,
                       onClose: _closePanel,
+                      scale: scale,
                     ),
                   ),
                 ),
@@ -374,15 +437,18 @@ class _CapsuleItem extends StatelessWidget {
 
 /// MAC 全屏侧键列容器
 class _MacKeyColumn extends StatelessWidget {
-  const _MacKeyColumn({required this.children});
+  const _MacKeyColumn({required this.children, this.scale = 1.0});
 
   final List<Widget> children;
+
+  /// 相对手机横屏基准的等比缩放系数
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
     final out = <Widget>[];
     for (var i = 0; i < children.length; i++) {
-      if (i > 0) out.add(const SizedBox(height: 10));
+      if (i > 0) out.add(SizedBox(height: 10 * scale));
       out.add(children[i]);
     }
     return Column(mainAxisSize: MainAxisSize.min, children: out);
@@ -396,6 +462,7 @@ class _MacPadKey extends StatefulWidget {
     this.macroId,
     this.active = false,
     this.onTap,
+    this.scale = 1.0,
   });
 
   final String label;
@@ -404,6 +471,9 @@ class _MacPadKey extends StatefulWidget {
   final String? macroId;
   final bool active;
   final VoidCallback? onTap;
+
+  /// 相对手机横屏基准的等比缩放系数（键宽 76、键高 68、字号 13/11.5）
+  final double scale;
 
   @override
   State<_MacPadKey> createState() => _MacPadKeyState();
@@ -459,7 +529,8 @@ class _MacPadKeyState extends State<_MacPadKey> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final active = widget.active;
     final label = widget.label;
-    final fontSize = label.length >= 4 ? 11.5 : 13.0;
+    final s = widget.scale;
+    final fontSize = (label.length >= 4 ? 11.5 : 13.0) * s;
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (e) => _press(e.pointer),
@@ -474,15 +545,15 @@ class _MacPadKeyState extends State<_MacPadKey> with WidgetsBindingObserver {
       onPointerCancel: (e) => _release(e.pointer, fire: false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 90),
-        width: 76,
-        height: 68,
+        width: 76 * s,
+        height: 68 * s,
         decoration: BoxDecoration(
           color: _down
               ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
               : (active
                     ? const Color(0xFF2D6BFF).withValues(alpha: 0.18)
                     : const Color(0xFF151922).withValues(alpha: 0.72)),
-          borderRadius: BorderRadius.circular(13),
+          borderRadius: BorderRadius.circular(13 * s),
           border: Border.all(
             color: _down || active
                 ? const Color(0xFF7FA6FF)
@@ -492,7 +563,7 @@ class _MacPadKeyState extends State<_MacPadKey> with WidgetsBindingObserver {
         ),
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 5),
+            padding: EdgeInsets.symmetric(horizontal: 5 * s),
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
@@ -527,6 +598,7 @@ class _MacPopupPanel extends StatelessWidget {
     required this.labels,
     required this.fnKeys,
     required this.onClose,
+    this.scale = 1.0,
   });
 
   final bool fnMode;
@@ -534,24 +606,28 @@ class _MacPopupPanel extends StatelessWidget {
   final List<String> fnKeys;
   final VoidCallback onClose;
 
+  /// 相对手机横屏基准的等比缩放系数
+  final double scale;
+
   @override
   Widget build(BuildContext context) {
+    final s = scale;
     final dpad = MacDpad(
       fnActive: fnMode,
-      size: fnMode ? 172 : 188,
+      size: (fnMode ? 172 : 188) * s,
       labels: labels,
     );
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      padding: EdgeInsets.fromLTRB(12 * s, 10 * s, 12 * s, 12 * s),
       decoration: BoxDecoration(
         color: const Color(0xFF10141B).withValues(alpha: 0.95),
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(22 * s),
         border: Border.all(color: const Color(0xFF2A3140)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.45),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
+            blurRadius: 22 * s,
+            offset: Offset(0, 8 * s),
           ),
         ],
       ),
@@ -564,41 +640,41 @@ class _MacPopupPanel extends StatelessWidget {
             children: [
               Text(
                 fnMode ? 'Fn 自定义键' : '多功能键 · 方向 / OK',
-                style: const TextStyle(
-                  fontSize: 11,
+                style: TextStyle(
+                  fontSize: 11 * s,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFF8B94A3),
+                  color: const Color(0xFF8B94A3),
                 ),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: 10 * s),
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: onClose,
                 child: Container(
-                  width: 24,
-                  height: 24,
+                  width: 24 * s,
+                  height: 24 * s,
                   decoration: BoxDecoration(
                     color: const Color(0xFF1A1F27),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(12 * s),
                     border: Border.all(color: const Color(0xFF2A2F3A)),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.close_rounded,
-                    size: 14,
-                    color: Color(0xFF9AA3B2),
+                    size: 14 * s,
+                    color: const Color(0xFF9AA3B2),
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10 * s),
           Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               if (fnMode) ...[
-                _FnKeyGrid(keys: fnKeys, labels: labels),
-                const SizedBox(width: 14),
+                _FnKeyGrid(keys: fnKeys, labels: labels, scale: s),
+                SizedBox(width: 14 * s),
               ],
               dpad,
             ],
@@ -611,10 +687,15 @@ class _MacPopupPanel extends StatelessWidget {
 
 /// Fn 自定义键选择框：多列自定义按键（如 F4 / F5 / 自定义键），点按即发送对应宏。
 class _FnKeyGrid extends StatelessWidget {
-  const _FnKeyGrid({required this.keys, required this.labels});
+  const _FnKeyGrid({
+    required this.keys,
+    required this.labels,
+    this.scale = 1.0,
+  });
 
   final List<String> keys;
   final Map<String, String> labels;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
@@ -622,15 +703,16 @@ class _FnKeyGrid extends StatelessWidget {
     for (var i = 0; i < keys.length; i += 2) {
       final row = <Widget>[];
       for (var j = i; j < i + 2 && j < keys.length; j++) {
-        if (row.isNotEmpty) row.add(const SizedBox(width: 8));
+        if (row.isNotEmpty) row.add(SizedBox(width: 8 * scale));
         row.add(
           _FnKeyButton(
             id: keys[j],
             label: AppSettings.macFnKeyLabel(keys[j], labels),
+            scale: scale,
           ),
         );
       }
-      if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+      if (rows.isNotEmpty) rows.add(SizedBox(height: 8 * scale));
       rows.add(Row(mainAxisSize: MainAxisSize.min, children: row));
     }
     return Column(mainAxisSize: MainAxisSize.min, children: rows);
@@ -638,10 +720,11 @@ class _FnKeyGrid extends StatelessWidget {
 }
 
 class _FnKeyButton extends StatefulWidget {
-  const _FnKeyButton({required this.id, required this.label});
+  const _FnKeyButton({required this.id, required this.label, this.scale = 1.0});
 
   final String id;
   final String label;
+  final double scale;
 
   @override
   State<_FnKeyButton> createState() => _FnKeyButtonState();
@@ -663,27 +746,27 @@ class _FnKeyButtonState extends State<_FnKeyButton> {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 90),
-        width: 66,
-        height: 46,
+        width: 66 * widget.scale,
+        height: 46 * widget.scale,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: _down
               ? const Color(0xFF2D6BFF).withValues(alpha: 0.42)
               : const Color(0xFF1A1F27),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(12 * widget.scale),
           border: Border.all(
             color: _down ? const Color(0xFF7FA6FF) : const Color(0xFF2A2F3A),
           ),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
+          padding: EdgeInsets.symmetric(horizontal: 4 * widget.scale),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
               widget.label,
               maxLines: 1,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12 * widget.scale,
                 fontWeight: FontWeight.w700,
                 color: _down ? Colors.white : const Color(0xFFC6CEDA),
               ),
@@ -822,7 +905,14 @@ class _StatusChips extends StatelessWidget {
           children: [
             Tooltip(
               message: detail,
-              child: Container(
+              child: GestureDetector(
+                onTap: (anyConnected && error == null)
+                    ? null
+                    : () async {
+                        await LanDiscoveryService.instance.rescan();
+                        await tcp.manualRefreshReconnect();
+                      },
+                child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 5,
@@ -848,6 +938,7 @@ class _StatusChips extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           ],
